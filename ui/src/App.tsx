@@ -6,6 +6,8 @@ import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
 import { MigrationsPage } from "@/components/MigrationsPage";
+import { HooksPage } from "@/components/HooksPage";
+import { hookExecutions, hookFiles, hooksRuntime } from "@/data/hooks";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
 import { CollectionFormDialog, type CollectionFormMode, type CollectionFormResult } from "@/components/CollectionFormDialog";
@@ -46,6 +48,7 @@ function pageFromHash(): Page {
   const h = window.location.hash;
   if (h.startsWith("#/api-explorer")) return "api-explorer";
   if (h.startsWith("#/migrations")) return "migrations";
+  if (h.startsWith("#/hooks")) return "hooks";
   return "collections";
 }
 
@@ -123,7 +126,15 @@ export default function App() {
     <div className="flex h-full overflow-hidden">
       <AppSidebar page={page} env={schemaSettings.env} open={menuOpen} onClose={() => setMenuOpen(false)} />
 
-      {page === "migrations" ? (
+      {page === "hooks" ? (
+        <HooksPage
+          files={hookFiles}
+          executions={hookExecutions}
+          runtime={{ ...hooksRuntime, env: schemaSettings.env, hotReload: schemaSettings.env === "dev" }}
+          onReload={() => setNotice("File di kb_hooks/ dimuat ulang.")}
+          onOpenMenu={() => setMenuOpen(true)}
+        />
+      ) : page === "migrations" ? (
         <MigrationsPage
           collections={collections}
           settings={schemaSettings}

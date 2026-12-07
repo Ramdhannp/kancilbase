@@ -1,0 +1,221 @@
+// Data tiruan halaman JS Hooks. Nanti diganti GET /api/admin/hooks (isi folder kb_hooks/
+// yang dimuat runtime goja) dan GET /api/admin/hooks/executions (log eksekusi terbaru).
+
+export const HOOKS_DIR = "./kb_hooks";
+
+export type RecordEvent =
+  | "onRecordBeforeCreate"
+  | "onRecordAfterCreate"
+  | "onRecordBeforeUpdate"
+  | "onRecordAfterUpdate"
+  | "onRecordBeforeDelete"
+  | "onRecordAfterDelete";
+
+export const RECORD_EVENTS: RecordEvent[] = [
+  "onRecordBeforeCreate",
+  "onRecordAfterCreate",
+  "onRecordBeforeUpdate",
+  "onRecordAfterUpdate",
+  "onRecordBeforeDelete",
+  "onRecordAfterDelete",
+];
+
+export type HookRegistration =
+  | { kind: "record"; event: RecordEvent; collection: string; line: number }
+  | { kind: "route"; method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; path: string; line: number }
+  | { kind: "cron"; name: string; schedule: string; line: number };
+
+export type HookKind = HookRegistration["kind"];
+
+export interface HookFile {
+  /** Path relatif terhadap kb_hooks/, mis. posts.js */
+  path: string;
+  language: "js" | "ts";
+  status: "loaded" | "error";
+  /** Pesan kompilasi/muat bila status error (file lain tetap jalan). */
+  error?: { message: string; line: number; column: number };
+  loadedAt: string;
+  sizeBytes: number;
+  registrations: HookRegistration[];
+  source: string;
+}
+
+export type ExecutionStatus = "ok" | "error" | "timeout" | "skipped";
+
+export interface HookExecution {
+  id: string;
+  at: string;
+  file: string;
+  /** Mis. "onRecordBeforeCreate posts", "GET /api/health-check", "cron cleanup". */
+  target: string;
+  kind: HookKind;
+  status: ExecutionStatus;
+  durationMs: number;
+  /** Ringkasan pesan: error, alasan skipped (pre-check rule gagal), dsb. */
+  message?: string;
+  /** Hook before* yang gagal membuat transaksi di-ROLLBACK. */
+  rolledBack?: boolean;
+}
+
+export interface HooksRuntime {
+  env: "dev" | "production";
+  hotReload: boolean;
+  timeoutMs: number;
+  /** VM goja dibuat saat dibutuhkan (lazy), maksimal sebanyak ini. */
+  poolMax: number;
+  poolActive: number;
+  esbuild: string;
+}
+
+export const hooksRuntime: HooksRuntime = {
+  env: "dev",
+  hotReload: true,
+  timeoutMs: 5000,
+  poolMax: 8,
+  poolActive: 2,
+  esbuild: "0.25 (embedded)",
+};
+
+export const hookFiles: HookFile[] = [
+  {
+    path: "posts.js",
+    language: "js",
+    status: "loaded",
+    loadedAt: "2026-12-07T04:12:09.000Z",
+    sizeBytes: 1184,
+    registrations: [
+      { kind: "record", event: "onRecordBeforeCreate", collection: "posts", line: 3 },
+      { kind: "record", event: "onRecordAfterUpdate", collection: "posts", line: 18 },
+    ],
+    source: `// Slug otomatis + catatan audit di transaksi yang sama dengan INSERT.
+
+onRecordBeforeCreate("posts", (e) => {
+  if (!e.record.get("slug")) {
+    const slug = e.record.get("title").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-")
+    e.record.set("slug", slug)
+  }
+
+  // $app.db() di hook before* ikut transaksi: batal bila rule create gagal.
+  $app.db().exec(
+    "INSERT INTO post_audit (post_id, action) VALUES ($1, 'create')",
+    e.record.id,
+  )
+  e.next()
+})
+
+// Efek samping eksternal di after*: hanya jalan bila data benar-benar tersimpan.
+onRecordAfterUpdate("posts", (e) => {
+  if (e.record.get("status") === "published") {
+    $app.mail().send({
+      to: e.record.expand("author").get("email"),
+      subject: "Artikel kamu sudah terbit",
+    })
+  }
+  e.next()
+})
+`,
+  },
+  {
+    path: "routes/health.ts",
+    language: "ts",
+    status: "loaded",
+    loadedAt: "2026-12-07T04:12:09.000Z",
+    sizeBytes: 612,
+    registrations: [
+      { kind: "route", method: "GET", path: "/api/health-check", line: 3 },
+      { kind: "route", method: "POST", path: "/api/contact", line: 10 },
+    ],
+    source: `// Endpoint kustom. TypeScript dikompilasi esbuild yang di-embed.
+
+routerAdd("GET", "/api/health-check", (c) => {
+  const row = $app.db().one("SELECT count(*)::int AS n FROM posts")
+  return c.json(200, { ok: true, posts: row.n })
+})
+
+type ContactBody = { name: string; message: string }
+
+routerAdd("POST", "/api/contact", (c) => {
+  const body = c.body<ContactBody>()
+  if (!body.message) {
+    return c.json(400, { message: "Pesan wajib diisi." })
+  }
+  $app.db().exec("INSERT INTO messages (name, message) VALUES ($1, $2)", body.name, body.message)
+  return c.json(201, { ok: true })
+})
+`,
+  },
+  {
+    path: "jobs.js",
+    language: "js",
+    status: "loaded",
+    loadedAt: "2026-12-07T04:12:09.000Z",
+    sizeBytes: 402,
+    registrations: [{ kind: "cron", name: "cleanup", schedule: "0 3 * * *", line: 3 }],
+    source: `// Job harian: hapus draft kosong yang lebih tua dari 30 hari.
+
+cronAdd("cleanup", "0 3 * * *", () => {
+  const res = $app.db().exec(
+    "DELETE FROM posts WHERE status = 'draft' AND title = '' AND created_at < now() - interval '30 days'",
+  )
+  console.log("draft dihapus:", res.rowsAffected)
+})
+`,
+  },
+  {
+    path: "orders.ts",
+    language: "ts",
+    status: "error",
+    error: { message: "Expected \")\" but found \"{\"", line: 4, column: 33 },
+    loadedAt: "2026-12-07T04:20:51.000Z",
+    sizeBytes: 355,
+    registrations: [],
+    source: `// Hitung total pesanan sebelum disimpan.
+
+onRecordBeforeCreate("orders", (e) => {
+  const items = e.record.get("items" {
+  e.record.set("total", items.reduce((n, i) => n + i.price * i.qty, 0))
+  e.next()
+})
+`,
+  },
+];
+
+export const hookExecutions: HookExecution[] = [
+  { id: "ex_9", at: "2026-12-07T05:02:41.000Z", file: "routes/health.ts", target: "GET /api/health-check", kind: "route", status: "ok", durationMs: 3 },
+  { id: "ex_8", at: "2026-12-07T05:01:12.000Z", file: "posts.js", target: "onRecordBeforeCreate posts", kind: "record", status: "ok", durationMs: 7 },
+  {
+    id: "ex_7",
+    at: "2026-12-07T04:58:30.000Z",
+    file: "posts.js",
+    target: "onRecordBeforeCreate posts",
+    kind: "record",
+    status: "skipped",
+    durationMs: 0,
+    message: "Pre-check rule create gagal (403): hook tidak dijalankan.",
+  },
+  {
+    id: "ex_6",
+    at: "2026-12-07T04:55:02.000Z",
+    file: "posts.js",
+    target: "onRecordBeforeCreate posts",
+    kind: "record",
+    status: "error",
+    durationMs: 12,
+    message: "TypeError: Cannot read property 'toLowerCase' of null (posts.js:5:38)",
+    rolledBack: true,
+  },
+  { id: "ex_5", at: "2026-12-07T04:40:19.000Z", file: "posts.js", target: "onRecordAfterUpdate posts", kind: "record", status: "ok", durationMs: 184 },
+  {
+    id: "ex_4",
+    at: "2026-12-07T04:31:44.000Z",
+    file: "routes/health.ts",
+    target: "POST /api/contact",
+    kind: "route",
+    status: "timeout",
+    durationMs: 5000,
+    message: "Melebihi batas 5000 ms; VM dihentikan dan diganti.",
+  },
+  { id: "ex_3", at: "2026-12-07T03:00:00.000Z", file: "jobs.js", target: "cron cleanup", kind: "cron", status: "ok", durationMs: 48, message: "draft dihapus: 3" },
+  { id: "ex_2", at: "2026-12-06T22:15:08.000Z", file: "routes/health.ts", target: "POST /api/contact", kind: "route", status: "ok", durationMs: 9 },
+  { id: "ex_1", at: "2026-12-06T03:00:00.000Z", file: "jobs.js", target: "cron cleanup", kind: "cron", status: "ok", durationMs: 51, message: "draft dihapus: 0" },
+];

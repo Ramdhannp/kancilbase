@@ -14,6 +14,10 @@ export interface Endpoint {
   op?: RuleOperation;
   description: string;
   curl: string;
+  /** Contoh pemanggilan dengan fetch bawaan browser/Node. */
+  fetch: string;
+  /** Contoh dengan JS SDK `kancilbase` (rilis v0.5). */
+  sdk: string;
   responseStatus: string;
   response: string | null;
   statuses: { code: number; text: string }[];
@@ -90,6 +94,32 @@ function curl(method: HttpMethod, url: string, opts: { auth?: boolean; body?: un
   return lines.join(" \\\n");
 }
 
+function fetchSnippet(method: HttpMethod, url: string, opts: { auth?: boolean; body?: unknown } = {}) {
+  const headers: string[] = [];
+  if (opts.auth) headers.push("Authorization: `Bearer ${token}`");
+  if (opts.body !== undefined) headers.push('"Content-Type": "application/json"');
+  const init: string[] = [];
+  if (method !== "GET") init.push(`  method: "${method}",`);
+  if (headers.length) init.push(`  headers: { ${headers.join(", ")} },`);
+  if (opts.body !== undefined) init.push(`  body: JSON.stringify(${JSON.stringify(opts.body, null, 2).replace(/\n/g, "\n  ")}),`);
+  const call = init.length ? `await fetch("${url}", {\n${init.join("\n")}\n})` : `await fetch("${url}")`;
+  return `const res = ${call}\nif (!res.ok) throw await res.json() // { code, message, data }${method === "DELETE" ? "" : "\nconst data = await res.json()"}`;
+}
+
+const SDK_INIT = `import KancilBase from "kancilbase"\n\nconst kb = new KancilBase("${BASE_URL}")\n`;
+
+type SdkAuth = false | "superuser" | { collection: string };
+
+function sdkSnippet(lines: string, auth: SdkAuth = false) {
+  const login =
+    auth === "superuser"
+      ? `// Rule kosong: hanya superuser yang boleh.\nawait kb.admins.authWithPassword(email, password)\n\n`
+      : auth
+        ? `// Login dulu; token disimpan & diperbarui otomatis oleh SDK.\nawait kb.collection("${auth.collection}").authWithPassword(email, password)\n\n`
+        : "";
+  return `${SDK_INIT}\n${login}${lines}`;
+}
+
 const UNAUTHORIZED = { code: 401, text: "Belum login, token tidak valid, atau kedaluwarsa" };
 
 export function buildEndpoints(c: Collection): Endpoint[] {
@@ -101,6 +131,9 @@ export function buildEndpoints(c: Collection): Endpoint[] {
   const total = c.records.length;
   const firstEditable = c.fields.find((f) => !f.system && !f.hidden);
   const patchBody = firstEditable ? { [firstEditable.name]: sampleValue(firstEditable) } : {};
+  // Login yang dibutuhkan contoh SDK: tidak ada (publik), superuser (rule kosong), atau akun aplikasi.
+  const sdkAuth = (op: RuleOperation): SdkAuth =>
+    c.rules[op] === null ? "superuser" : needsAuth(op) ? { collection: c.type === "auth" ? c.name : "users" } : false;
 
   const endpoints: Endpoint[] = [
     {
@@ -111,6 +144,8 @@ export function buildEndpoints(c: Collection): Endpoint[] {
       op: "list",
       description: "Daftar record dengan filter, sort, pagination, expand relasi, dan pilihan kolom. Baris yang tidak lolos rule tersaring diam-diam.",
       curl: curl("GET", url(`${base}?page=1&perPage=30&sort=-created_at`), { auth: needsAuth("list") }),
+      fetch: fetchSnippet("GET", url(`${base}?page=1&perPage=30&sort=-created_at`), { auth: needsAuth("list") }),
+      sdk: sdkSnippet(`const list = await kb.collection("${c.name}").getList(1, 30, { sort: "-created_at" })`, sdkAuth("list")),
       responseStatus: "200 OK",
       response: json({ page: 1, perPage: 30, totalItems: total, totalPages: Math.max(1, Math.ceil(total / 30)), items: [record] }),
       statuses: [{ code: 200, text: "Selalu 200; record yang tidak boleh dilihat tidak ikut" }, UNAUTHORIZED],
@@ -123,6 +158,8 @@ export function buildEndpoints(c: Collection): Endpoint[] {
       op: "view",
       description: "Satu record berdasarkan id. Bila rule view tidak lolos, dibalas 404 supaya keberadaan record tidak bocor.",
       curl: curl("GET", url(`${base}/${record.id}`), { auth: needsAuth("view") }),
+      fetch: fetchSnippet("GET", url(`${base}/${record.id}`), { auth: needsAuth("view") }),
+      sdk: sdkSnippet(`const record = await kb.collection("${c.name}").getOne("${record.id}")`, sdkAuth("view")),
       responseStatus: "200 OK",
       response: json(record),
       statuses: [{ code: 200, text: "Record ditemukan" }, UNAUTHORIZED, { code: 404, text: "Tidak ada, atau tidak lolos rule view" }],
@@ -138,6 +175,8 @@ export function buildEndpoints(c: Collection): Endpoint[] {
           ? "Mendaftarkan pengguna baru. Password disimpan sebagai hash argon2id dan tidak pernah dikirim balik."
           : "Membuat record baru. Bila rule create tidak lolos, transaksi di-rollback dan tidak ada baris tersimpan.",
       curl: curl("POST", url(base), { auth: needsAuth("create"), body }),
+      fetch: fetchSnippet("POST", url(base), { auth: needsAuth("create"), body }),
+      sdk: sdkSnippet(`const record = await kb.collection("${c.name}").create(${json(body)})`, c.type === "auth" && c.rules.create !== null ? false : sdkAuth("create")),
       responseStatus: "200 OK",
       response: json(record),
       statuses: [{ code: 200, text: "Record dibuat" }, { code: 400, text: "Validasi field gagal" }, UNAUTHORIZED, { code: 403, text: "Rule create menolak (rollback)" }],
@@ -150,6 +189,8 @@ export function buildEndpoints(c: Collection): Endpoint[] {
       op: "update",
       description: "Mengubah sebagian field. Rule update dinilai terhadap data SEBELUM diubah; nilai baru divalidasi lewat @request.body.*.",
       curl: curl("PATCH", url(`${base}/${record.id}`), { auth: needsAuth("update"), body: patchBody }),
+      fetch: fetchSnippet("PATCH", url(`${base}/${record.id}`), { auth: needsAuth("update"), body: patchBody }),
+      sdk: sdkSnippet(`const record = await kb.collection("${c.name}").update("${record.id}", ${json(patchBody)})`, sdkAuth("update")),
       responseStatus: "200 OK",
       response: json({ ...record, ...patchBody }),
       statuses: [
@@ -168,6 +209,8 @@ export function buildEndpoints(c: Collection): Endpoint[] {
       op: "delete",
       description: "Menghapus record. Gagal bila record masih dirujuk record lain lewat relation.",
       curl: curl("DELETE", url(`${base}/${record.id}`), { auth: needsAuth("delete") }),
+      fetch: fetchSnippet("DELETE", url(`${base}/${record.id}`), { auth: needsAuth("delete") }),
+      sdk: sdkSnippet(`await kb.collection("${c.name}").delete("${record.id}")`, sdkAuth("delete")),
       responseStatus: "204 No Content",
       response: null,
       statuses: [
@@ -189,6 +232,8 @@ export function buildEndpoints(c: Collection): Endpoint[] {
         title: "Login email & password",
         description: "Mengembalikan access token (JWT, berumur pendek) dan refresh token. Dibatasi rate limit per instance.",
         curl: curl("POST", url(`${authBase}/auth-with-password`), { body: { identity: "rani@contoh.id", password: "rahasia123" } }),
+        fetch: fetchSnippet("POST", url(`${authBase}/auth-with-password`), { body: { identity: "rani@contoh.id", password: "rahasia123" } }),
+        sdk: sdkSnippet(`const { token, record } = await kb.collection("${c.name}").authWithPassword("rani@contoh.id", "rahasia123")`),
         responseStatus: "200 OK",
         response: json({ token: "eyJhbGciOiJIUzI1NiIs…", refreshToken: "rt_9f8e7d6c…", record }),
         statuses: [{ code: 200, text: "Login berhasil" }, { code: 400, text: "Email atau password salah" }, { code: 429, text: "Terlalu banyak percobaan" }],
@@ -200,6 +245,8 @@ export function buildEndpoints(c: Collection): Endpoint[] {
         title: "Perbarui token",
         description: "Menukar refresh token dengan access token baru. Refresh token lama dicabut.",
         curl: curl("POST", url(`${authBase}/auth-refresh`), { body: { refreshToken: "rt_9f8e7d6c…" } }),
+        fetch: fetchSnippet("POST", url(`${authBase}/auth-refresh`), { body: { refreshToken: "rt_9f8e7d6c…" } }),
+        sdk: sdkSnippet(`// SDK memperbarui token sendiri sebelum kedaluwarsa; panggil manual bila perlu.\nawait kb.collection("${c.name}").authRefresh()`),
         responseStatus: "200 OK",
         response: json({ token: "eyJhbGciOiJIUzI1NiIs…", refreshToken: "rt_1a2b3c4d…", record }),
         statuses: [{ code: 200, text: "Token baru" }, UNAUTHORIZED],
@@ -211,6 +258,8 @@ export function buildEndpoints(c: Collection): Endpoint[] {
         title: "Logout",
         description: "Mencabut sesi yang sedang dipakai.",
         curl: curl("POST", url(`${authBase}/auth-logout`), { auth: true }),
+        fetch: fetchSnippet("POST", url(`${authBase}/auth-logout`), { auth: true }),
+        sdk: sdkSnippet(`await kb.collection("${c.name}").logout()`),
         responseStatus: "204 No Content",
         response: null,
         statuses: [{ code: 204, text: "Sesi dicabut" }, UNAUTHORIZED],

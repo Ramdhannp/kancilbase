@@ -29,10 +29,15 @@ type sseConn struct {
 // startRealtime menjalankan broker untuk server test.
 func startRealtime(e *testEnv) *realtime.Broker {
 	e.t.Helper()
+	return startRealtimeAs(e, "test-1")
+}
+
+func startRealtimeAs(e *testEnv, instance string) *realtime.Broker {
+	e.t.Helper()
 	b := e.api.NewRealtimeBroker()
 	b.Heartbeat = 150 * time.Millisecond
 	b.MaxTopics = 3
-	b.Instance = "test-1"
+	b.Instance = instance
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = b.Run(ctx); close(done) }()

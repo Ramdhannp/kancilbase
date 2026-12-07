@@ -5,6 +5,8 @@ package realtime
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,6 +131,9 @@ type Broker struct {
 	Buffer           int
 	Logger           *slog.Logger
 	CollectionExists func(ctx context.Context, name string) bool
+	// StaleAfter: baris _realtime_connections (instance mana pun) yang heartbeat-nya lebih tua dari
+	// ini dianggap milik instance mati dan dihapus. Default max(4×Heartbeat, 2 menit).
+	StaleAfter time.Duration
 
 	mu         sync.RWMutex
 	clients    map[string]*Client
@@ -137,9 +142,9 @@ type Broker struct {
 	recentMu   sync.Mutex
 	recent     map[int64]struct{}
 	recentRing []int64
-	seq        atomic.Int64
 	readyOnce  sync.Once
 	ready      chan struct{}
+	listenPID  atomic.Uint32
 	stats      struct{ delivered, filtered, events atomic.Int64 }
 }
 
@@ -213,7 +218,7 @@ func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, 
 		buf = DefaultBuffer
 	}
 	c := &Client{
-		ID: fmt.Sprintf("rt_%x_%d", time.Now().UnixNano()&0xffffff, b.seq.Add(1)), Auth: auth, Topics: topics,
+		ID: newClientID(), Auth: auth, Topics: topics,
 		IP: ip, UserAgent: userAgent, ConnectedAt: time.Now().UTC(),
 		ch: make(chan Message, buf), done: make(chan struct{}),
 	}
@@ -229,9 +234,17 @@ func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, 
 		}
 		b.byTopic[t][c.ID] = c
 	}
+	topicsCopy := append([]string(nil), topics...)
 	b.mu.Unlock()
-	b.mirrorConnect(ctx, c)
+	b.mirrorConnect(ctx, c, topicsCopy)
 	return c
+}
+
+// newClientID id koneksi yang unik di semua instance (baris _realtime_connections dipakai bersama).
+func newClientID() string {
+	var raw [12]byte
+	_, _ = rand.Read(raw[:])
+	return "rt_" + hex.EncodeToString(raw[:])
 }
 
 // Unsubscribe melepas klien dari registry.
@@ -505,6 +518,8 @@ func (b *Broker) listen(ctx context.Context) error {
 	if _, err := conn.Exec(ctx, `LISTEN `+Channel); err != nil {
 		return err
 	}
+	b.listenPID.Store(conn.Conn().PgConn().PID())
+	defer b.listenPID.Store(0)
 	b.readyOnce.Do(func() { close(b.readyChan()) })
 	// Kejar event yang mungkin terlewat selama koneksi putus (atau sebelum LISTEN aktif).
 	b.catchUp(ctx)
@@ -628,7 +643,7 @@ func (b *Broker) catchUp(ctx context.Context) {
 	}
 }
 
-func (b *Broker) mirrorConnect(ctx context.Context, c *Client) {
+func (b *Broker) mirrorConnect(ctx context.Context, c *Client, topics []string) {
 	if b.Pool == nil {
 		return
 	}
@@ -644,13 +659,26 @@ func (b *Broker) mirrorConnect(ctx context.Context, c *Client) {
 	}
 	if _, err := b.Pool.Exec(ctx, `INSERT INTO _realtime_connections
 		(id, instance, auth_collection, auth_id, superuser, topics, ip, user_agent, connected_at)
-		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9)`,
-		c.ID, b.instance(), col, authID, c.Auth.Superuser, c.Topics, c.IP, c.UserAgent, c.ConnectedAt); err != nil {
+		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (id) DO UPDATE SET last_heartbeat_at = now(), topics = EXCLUDED.topics`,
+		c.ID, b.instance(), col, authID, c.Auth.Superuser, topics, c.IP, c.UserAgent, c.ConnectedAt); err != nil {
 		b.logger().Warn("realtime: gagal mencatat koneksi", "err", err)
 	}
 }
 
-// mirrorHeartbeat memperbarui last_heartbeat_at, jumlah event terkirim, dan event terakhir.
+// ListenPID pid backend Postgres koneksi LISTEN yang sedang aktif (0 = tidak tersambung).
+func (b *Broker) ListenPID() uint32 { return b.listenPID.Load() }
+
+func (b *Broker) staleAfter() time.Duration {
+	if b.StaleAfter > 0 {
+		return b.StaleAfter
+	}
+	return max(4*b.HeartbeatInterval(), 2*time.Minute)
+}
+
+// mirrorHeartbeat memperbarui last_heartbeat_at, jumlah event terkirim, dan event terakhir, lalu
+// menghapus baris basi milik instance yang sudah mati. Baris milik klien yang masih hidup tetapi
+// sempat terhapus (mis. heartbeat instance ini tertunda) dicatat ulang.
 func (b *Broker) mirrorHeartbeat(ctx context.Context) {
 	for _, c := range b.Clients() {
 		var last *time.Time
@@ -658,9 +686,22 @@ func (b *Broker) mirrorHeartbeat(ctx context.Context) {
 			t := time.Unix(0, n).UTC()
 			last = &t
 		}
-		_, _ = b.Pool.Exec(ctx, `UPDATE _realtime_connections SET last_heartbeat_at = now(), events_sent = $2, last_event_at = $3 WHERE id = $1`,
+		tag, err := b.Pool.Exec(ctx, `UPDATE _realtime_connections SET last_heartbeat_at = now(), events_sent = $2, last_event_at = $3 WHERE id = $1`,
 			c.ID, c.eventsSent.Load(), last)
+		if err == nil && tag.RowsAffected() == 0 {
+			select {
+			case <-c.done: // sudah Unsubscribe: jangan dicatat ulang
+				continue
+			default:
+			}
+			b.mu.RLock()
+			topics := append([]string(nil), c.Topics...)
+			b.mu.RUnlock()
+			b.mirrorConnect(ctx, c, topics)
+		}
 	}
+	_, _ = b.Pool.Exec(ctx, `DELETE FROM _realtime_connections WHERE last_heartbeat_at < now() - make_interval(secs => $1)`,
+		b.staleAfter().Seconds())
 }
 
 // Stats ringkasan untuk admin/uji beban.

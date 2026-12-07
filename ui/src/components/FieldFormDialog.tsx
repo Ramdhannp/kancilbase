@@ -1,11 +1,12 @@
 import { useId, useState, type FormEvent } from "react";
-import { AlertTriangle, EyeOff, Info } from "lucide-react";
+import { AlertTriangle, ArrowRight, EyeOff, Info } from "lucide-react";
 import type { Collection, Field, FieldType } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogBody, DialogFooter, DialogHeader, SqlPreview } from "@/components/ui/dialog";
 import { FieldTypeIcon } from "@/components/FieldTypeIcon";
 import { addColumnSql, alterColumnSql, NAME_MAX, validateFieldName } from "@/lib/collection";
+import { canConvert, conversionImpact } from "@/lib/fieldType";
 import { cn } from "@/lib/utils";
 
 export type FieldFormMode = { kind: "create" } | { kind: "edit"; field: Field };
@@ -87,9 +88,25 @@ function FieldForm({ mode, collection, collections, onCancel, onSubmit }: FieldF
   const recordCount = collection.records.length;
   const emptyCount = before ? collection.records.filter((r) => r[before.name] === null || r[before.name] === undefined || r[before.name] === "").length : 0;
   const relationTargets = collections.filter((c) => !c.isSystem);
+  const canChangeType = isEdit && fieldTypes.some((t) => t.type !== before.type && canConvert(before.type, t.type));
+
+  function changeType(next: FieldType) {
+    setType(next);
+    // text → select: isi pilihan dari nilai unik yang sudah ada supaya data lama tetap valid.
+    if (isEdit && next === "select" && splitList(options).length === 0) {
+      const distinct = [...new Set(collection.records.map((r) => r[before.name]).filter((v) => v !== null && v !== undefined && v !== "").map(String))];
+      setOptions(distinct.slice(0, 50).join(", "));
+    }
+  }
 
   // ---- Validasi ----
-  const errors: Partial<Record<"name" | "relation" | "options" | "size" | "mime" | "required", string>> = {};
+  const errors: Partial<Record<"name" | "type" | "relation" | "options" | "size" | "mime" | "required", string>> = {};
+  // Ubah tipe field lama: cek apakah semua nilai di data bisa dikonversi (kalau tidak, ALTER di Postgres gagal).
+  const typeChanged = isEdit && type !== before.type;
+  const impact = typeChanged ? conversionImpact(collection.records, before.name, before.type, type, splitList(options)) : null;
+  if (impact && impact.failed > 0) {
+    errors.type = `${impact.failed} record punya nilai yang tidak bisa dikonversi ke ${type}${type === "select" ? " (tidak ada di daftar pilihan)" : ""}. Perbaiki datanya dulu atau pilih tipe lain.`;
+  }
   const nameError = validateFieldName(trimmed, collection.fields, before?.name);
   if (nameError) errors.name = nameError;
   if (type === "relation" && !relationTo) errors.relation = "Pilih collection tujuan.";
@@ -145,7 +162,7 @@ function FieldForm({ mode, collection, collections, onCancel, onSubmit }: FieldF
         description={
           <>
             Di collection <span className="font-mono text-fg">{collection.name}</span>
-            {isEdit && " · tipe field tidak bisa diubah setelah dibuat"}
+            {isEdit && (canChangeType ? " · tipe hanya bisa diubah ke tipe yang kompatibel" : ` · tipe ${before.type} tidak bisa diubah setelah dibuat`)}
           </>
         }
         onClose={onCancel}
@@ -158,7 +175,7 @@ function FieldForm({ mode, collection, collections, onCancel, onSubmit }: FieldF
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {fieldTypes.map((t) => {
               const active = type === t.type;
-              const locked = isEdit && !active;
+              const locked = isEdit && !active && !canConvert(before.type, t.type);
               return (
                 <label
                   key={t.type}
@@ -174,7 +191,7 @@ function FieldForm({ mode, collection, collections, onCancel, onSubmit }: FieldF
                     value={t.type}
                     checked={active}
                     disabled={locked}
-                    onChange={() => setType(t.type)}
+                    onChange={() => changeType(t.type)}
                     className="sr-only"
                   />
                   <span className="flex items-center gap-1.5 text-[13px] font-medium">
@@ -187,6 +204,44 @@ function FieldForm({ mode, collection, collections, onCancel, onSubmit }: FieldF
             })}
           </div>
         </fieldset>
+
+        {impact && (
+          <div
+            role={impact.failed > 0 ? "alert" : "status"}
+            className={cn(
+              "flex gap-2 rounded-md px-3 py-2 text-xs",
+              impact.failed > 0 ? "bg-danger-soft text-danger" : "bg-info-soft text-info",
+            )}
+          >
+            {impact.failed > 0 ? <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" /> : <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />}
+            <div className="min-w-0 space-y-1">
+              <p className="flex flex-wrap items-center gap-1 font-medium">
+                Ubah tipe <span className="font-mono">{before!.type}</span>
+                <ArrowRight className="size-3" aria-hidden="true" />
+                <span className="font-mono">{type}</span>
+              </p>
+              {impact.failed > 0 ? (
+                <>
+                  <p>{errors.type}</p>
+                  <p>
+                    Contoh nilai:{" "}
+                    {impact.failedSamples.map((v, i) => (
+                      <span key={v}>
+                        {i > 0 && ", "}
+                        <span className="font-mono break-all">{v.length > 40 ? `${v.slice(0, 40)}…` : v}</span>
+                      </span>
+                    ))}
+                  </p>
+                </>
+              ) : (
+                <p>
+                  Semua <span className="font-mono">{impact.ok}</span> record bisa dikonversi
+                  {type === "bool" ? "; nilai kosong menjadi false" : ""}. Client yang membaca field ini perlu menyesuaikan tipe datanya.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Nama */}
         <div className="space-y-1.5">
@@ -336,7 +391,7 @@ function FieldForm({ mode, collection, collections, onCancel, onSubmit }: FieldF
 
       <DialogFooter>
         <Button onClick={onCancel}>Batal</Button>
-        <Button type="submit" variant="primary" disabled={unchanged || (submitted && hasErrors)}>
+        <Button type="submit" variant="primary" disabled={unchanged || (submitted && hasErrors) || !!errors.type}>
           {isEdit ? "Simpan perubahan" : "Tambah field"}
         </Button>
       </DialogFooter>

@@ -1,5 +1,6 @@
 // Aturan & helper collection yang dipakai form (validasi nama, field bawaan, pratinjau DDL).
 import type { Collection, CollectionType, Field, FieldType, Rules } from "@/data/types";
+import { alterTypeSql } from "@/lib/fieldType";
 
 export const NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
 export const NAME_MAX = 63; // batas identifier Postgres
@@ -105,13 +106,15 @@ export function dropColumnSql(table: string, column: string): string {
   return `ALTER TABLE ${q(table)} DROP COLUMN ${q(column)};`;
 }
 
-/** SQL untuk mengubah field yang sudah ada (tipe tidak bisa diubah). */
+/** SQL untuk mengubah field yang sudah ada (nama, tipe yang aman, wajib). */
 export function alterColumnSql(table: string, before: Field, after: Field): string {
   const lines: string[] = [];
   if (before.name !== after.name) {
     lines.push(`ALTER TABLE ${q(table)} RENAME COLUMN ${q(before.name)} TO ${q(after.name)};`);
   }
-  if (!!before.required !== !!after.required && after.type !== "bool") {
+  if (before.type !== after.type) lines.push(...alterTypeSql(table, after.name, before.type, after.type));
+  const wasRequired = !!before.required && before.type !== "bool";
+  if (wasRequired !== !!after.required && after.type !== "bool") {
     lines.push(`ALTER TABLE ${q(table)} ALTER COLUMN ${q(after.name)} ${after.required ? "SET" : "DROP"} NOT NULL;`);
   }
   if (lines.length === 0) {

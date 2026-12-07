@@ -404,6 +404,10 @@ func (s *Service) Rename(ctx context.Context, idOrName, newName string, dryRun b
 		if _, err := tx.Exec(ctx, `UPDATE _collections SET name = $1, updated_at = now() WHERE id = $2`, newName, c.ID); err != nil {
 			return err
 		}
+		// Event realtime yang masih bisa di-replay ikut nama baru.
+		if _, err := tx.Exec(ctx, `UPDATE _realtime_outbox SET collection = $1 WHERE collection = $2`, newName, oldName); err != nil {
+			return err
+		}
 		// Sesi/token collection auth menyimpan nama collection.
 		if c.Type == schema.TypeAuth {
 			for _, table := range []string{"_sessions", "_auth_tokens"} {
@@ -483,6 +487,10 @@ func (s *Service) Delete(ctx context.Context, idOrName string, dryRun bool) (*Re
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM _collections WHERE id = $1`, c.ID); err != nil {
+			return err
+		}
+		// Snapshot record dari collection yang dihapus tidak boleh lagi bisa di-replay.
+		if _, err := tx.Exec(ctx, `DELETE FROM _realtime_outbox WHERE collection = $1`, c.Name); err != nil {
 			return err
 		}
 		// Sesi & token milik collection auth ini ikut dibersihkan di transaksi yang sama.

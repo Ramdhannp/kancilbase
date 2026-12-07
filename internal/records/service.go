@@ -623,7 +623,7 @@ func (s *Service) insertChecked(ctx context.Context, c *schema.Collection, value
 		if simulate {
 			return errSimulated
 		}
-		return nil
+		return emit(ctx, tx, c, EventCreate, rec)
 	})
 	if errors.Is(err, errSimulated) {
 		return rec, nil
@@ -774,8 +774,11 @@ func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, b
 			values = v
 		}
 		r, err := updateRow(ctx, tx, c, id, values, check)
+		if err != nil {
+			return err
+		}
 		rec = r
-		return err
+		return emit(ctx, tx, c, EventUpdate, rec)
 	})
 	if err != nil {
 		return nil, err
@@ -836,9 +839,15 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 				}
 			}
 		}
-		tag, err := tx.Exec(ctx,
-			`DELETE FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+check.param(1)+` AND `+check.sql(),
+		// RETURNING memberi snapshot baris sebelum hilang, untuk event delete realtime.
+		rows, err := tx.Query(ctx,
+			`DELETE FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+check.param(1)+` AND `+check.sql()+
+				` RETURNING `+selectList(c),
 			append(append([]any{}, check.Args...), id)...)
+		var items []Record
+		if err == nil {
+			items, err = scanRecords(rows)
+		}
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
@@ -846,8 +855,14 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 			}
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		if len(items) == 0 {
 			return ErrNotFound
+		}
+		if deleted == nil {
+			deleted = items[0]
+		}
+		if err := emit(ctx, tx, c, EventDelete, items[0]); err != nil {
+			return err
 		}
 		if c.Type == schema.TypeAuth {
 			for _, table := range []string{"_sessions", "_auth_tokens"} {
@@ -861,8 +876,6 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 	if err != nil {
 		return err
 	}
-	if deleted != nil {
-		s.runAfter(ctx, c, HookDelete, deleted, deleted)
-	}
+	s.runAfter(ctx, c, HookDelete, deleted, deleted)
 	return nil
 }

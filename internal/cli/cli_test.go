@@ -286,6 +286,9 @@ func TestDevStartsLocalPostgres(t *testing.T) {
 	delete(env, "DATABASE_URL")
 	wd := env["_WD"]
 	os.WriteFile(filepath.Join(wd, ".gitignore"), []byte("node_modules/\n"), 0o644)
+	// File migrasi tertunda (mis. setelah git pull) dijalankan otomatis oleh kancil dev.
+	os.MkdirAll(filepath.Join(wd, "migrations"), 0o755)
+	os.WriteFile(filepath.Join(wd, "migrations", "20260101000000_devnotes.sql"), []byte("CREATE TABLE devnotes (id int);\n"), 0o644)
 
 	var got devpg.Options
 	stopped := false
@@ -313,6 +316,9 @@ func TestDevStartsLocalPostgres(t *testing.T) {
 	code := <-done
 	if err != nil || code != 0 {
 		t.Fatalf("dev: code=%d err=%v stderr=%s", code, err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "✓ migrasi 20260101000000_devnotes.sql") || !strings.Contains(stdout.String(), "semua sudah dijalankan") {
+		t.Errorf("migrasi otomatis dev:\nstdout=%s\nstderr=%s", stdout.String(), stderr.String())
 	}
 	if got.DataDir != filepath.Join(wd, "kb_data") || got.Port != 6000 {
 		t.Errorf("opsi: %+v", got)

@@ -10,3 +10,7 @@
 
 # Data Postgres lokal kancil dev
 /kb_data/
+
+# Hasil build admin UI yang di-embed (npm run build:embed)
+/internal/webui/dist/*
+!/internal/webui/dist/.gitkeep

@@ -264,6 +264,7 @@ func (a *App) dev(ctx context.Context, args []string) error {
 		}
 	}
 	if dsn != "" {
+		a.devMigrate(ctx, f, dsn)
 		return a.runServer(ctx, f, dsn)
 	}
 	if *pgPort > 65535 {
@@ -294,6 +295,7 @@ func (a *App) dev(ctx context.Context, args []string) error {
 		}
 	}
 	fmt.Fprintf(a.Stderr, "Postgres lokal siap (data: %s)\n", dir)
+	a.devMigrate(ctx, f, db.ConnString())
 	return a.runServerWith(ctx, f, db.ConnString(), "lokal, data di "+relPath(a.WorkDir, dir))
 }
 
@@ -309,4 +311,39 @@ func devPostgresError(err error) error {
 		return err
 	}
 	return fmt.Errorf("%w\nTanpa internet atau unduhan gagal? %s", err, alt)
+}
+
+// devMigrate menjalankan file migrasi proyek yang tertunda saat kancil dev start (mis. setelah
+// git pull). File destruktif atau yang metadatanya bentrok tidak dijalankan: cukup diberi tahu,
+// server tetap menyala dan "kancil migrate up" bisa dijalankan manual.
+func (a *App) devMigrate(ctx context.Context, f serverFlags, dsn string) {
+	warn := func(format string, args ...any) {
+		fmt.Fprintf(a.Stderr, "kancil dev: "+format+"\n", args...)
+	}
+	cfg, err := a.loadConfig(f.cfg)
+	if err != nil {
+		return // runServer melaporkan error konfigurasi
+	}
+	migs, err := cfg.Migrations()
+	if err != nil || len(migs) == 0 {
+		return
+	}
+	pool, err := openDB(ctx, dsn)
+	if err != nil {
+		return
+	}
+	defer pool.Close()
+	ran, err := migrate.UpChecked(ctx, pool, migs, migrate.UpOptions{})
+	for _, name := range ran {
+		fmt.Fprintf(a.Stderr, "✓ migrasi %s\n", name)
+	}
+	var need *migrate.ConfirmationRequired
+	switch {
+	case errors.As(err, &need):
+		for _, fp := range need.Files {
+			warn("%s tidak dijalankan otomatis (%s); periksa lalu jalankan: kancil migrate up --confirm %s", fp.File, describe(fp), fp.File)
+		}
+	case err != nil:
+		warn("migrasi tertunda gagal dijalankan: %v", err)
+	}
 }

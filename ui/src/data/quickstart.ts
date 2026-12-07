@@ -27,7 +27,7 @@ export const PATHS: Record<QuickstartPath, { label: string; tagline: string; ste
     tagline: "Satu binary. Postgres lokal diunduh sekali ke cache global, data tetap milik proyek.",
     steps: [
       { title: "Jalankan", body: "Pemakaian pertama mengunduh binary Postgres (butuh internet sekali) ke ~/.kancilbase/postgres/, lalu menyalakannya dengan data di ./kb_data/.", command: "kancil dev" },
-      { title: "Admin UI terbuka sendiri", body: "Migrasi dijalankan otomatis. ./kb_data/ otomatis masuk .gitignore. Pemakaian berikutnya langsung start, tanpa internet pun jalan.", command: "kancil dev --data-dir ./kb_data" },
+      { title: "Buka admin UI", body: "Alamatnya dicetak saat start (http://localhost:8090 diarahkan ke /_/). File migrasi yang tertunda dijalankan otomatis; yang destruktif menunggu konfirmasi lewat kancil migrate up. ./kb_data/ otomatis masuk .gitignore. Pemakaian berikutnya langsung start, tanpa internet pun jalan.", command: "http://localhost:8090" },
       { title: "Buat superuser", body: "Lewat halaman setup, atau CLI di terminal lain.", command: "kancil superuser create --email admin@contoh.id" },
     ],
   },
@@ -47,8 +47,8 @@ export const COMMON_STEPS: QuickstartStep[] = [
   },
   {
     title: "Coba API",
-    body: "Tab API Preview berisi contoh curl siap salin. Jalankan → data pertama terbuat.",
-    command: `curl -X POST http://localhost:8090/api/collections/posts/records -H "Content-Type: application/json" -d '{"title":"Halo KancilBase"}'`,
+    body: "Dengan rule di atas, create butuh login (tanpa token jawabannya 401). Collection users juga terkunci: buat user pertama dari admin UI, atau buka pendaftaran dengan rule create users = @public. Login lewat POST /api/collections/users/auth-with-password, lalu kirim token sebagai header Authorization. Membaca daftar (list = @public) tidak perlu token. Tab API Preview berisi contoh curl siap salin.",
+    command: `curl -X POST http://localhost:8090/api/collections/posts/records -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d '{"title":"Halo KancilBase"}'`,
     link: { label: "Buka API Explorer", href: "#/api-explorer" },
   },
 ];

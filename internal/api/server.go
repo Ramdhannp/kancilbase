@@ -25,6 +25,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/rules"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
+	"github.com/Ramdhannp/kancilbase/internal/webui"
 )
 
 // Server menyusun semua route.
@@ -184,6 +185,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+oauthCallbackPath, s.oauthCallback)
 
 	// Endpoint kustom (routerAdd) mengisi semua path yang tidak dipakai route bawaan.
+	ui := webui.Handler()
+	mux.Handle(webui.Prefix, ui)
+	mux.HandleFunc("GET /_", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, webui.Prefix, http.StatusMovedPermanently)
+	})
 	mux.HandleFunc("/", s.customRoutes)
 	return withSecurityHeaders(withRequestID(withIdentityCache(mux)))
 }

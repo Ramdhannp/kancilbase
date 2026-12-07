@@ -8,11 +8,23 @@ import (
 	"strings"
 
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
+	"github.com/Ramdhannp/kancilbase/internal/webui"
 )
 
 // customRoutes melayani endpoint dari routerAdd(). Path bawaan selalu menang karena sudah
 // terdaftar lebih dulu di mux dan prefix-nya ditolak registry. Tidak ada yang cocok → 404 JSON.
 func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
+	// "/" tanpa route hooks: arahkan ke admin UI supaya http://localhost:8090 langsung terbuka.
+	if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if s.Hooks == nil {
+			http.Redirect(w, r, webui.Prefix, http.StatusFound)
+			return
+		}
+		if _, _, found, _ := s.Hooks.Current().MatchRoute(r.Method, "/"); !found {
+			http.Redirect(w, r, webui.Prefix, http.StatusFound)
+			return
+		}
+	}
 	if s.Hooks == nil {
 		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
 		return

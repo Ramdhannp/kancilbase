@@ -2,7 +2,7 @@
 # Image KancilBase: satu binary statis + folder migrations. Build:
 #   docker build -t kancilbase --build-arg VERSION=v0.1.0 .
 
-# 1) Admin UI (Vite). Hasilnya ui/dist, disalin ke tahap Go.
+# 1) Admin UI (Vite). Hasilnya ui/dist, di-embed binary lewat internal/webui/dist.
 FROM node:22-alpine AS ui
 WORKDIR /src/ui
 COPY ui/package.json ui/package-lock.json ./
@@ -18,7 +18,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
-COPY --from=ui /src/ui/dist ui/dist
+COPY --from=ui /src/ui/dist internal/webui/dist
 ARG VERSION=dev
 RUN go build -trimpath -ldflags "-s -w -X github.com/Ramdhannp/kancilbase/internal/cli.Version=${VERSION}" \
       -o /out/kancil ./cmd/kancil

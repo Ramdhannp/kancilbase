@@ -7,6 +7,7 @@ import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
 import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
+import { RealtimePage } from "@/components/RealtimePage";
 import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
@@ -58,6 +59,7 @@ function pageFromHash(): Page {
   if (h.startsWith("#/api-explorer")) return "api-explorer";
   if (h.startsWith("#/migrations")) return "migrations";
   if (h.startsWith("#/hooks")) return "hooks";
+  if (h.startsWith("#/realtime")) return "realtime";
   return "collections";
 }
 
@@ -191,6 +193,8 @@ export default function App() {
           onBaselineChange={setSnapshotBaseline}
           onOpenMenu={() => setMenuOpen(true)}
         />
+      ) : page === "realtime" ? (
+        <RealtimePage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "api-explorer" ? (
         <ApiExplorer collections={collections} onCollectionsChange={setCollections} onOpenMenu={() => setMenuOpen(true)} />
       ) : (

@@ -1,0 +1,284 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, Filter, Layers, Menu, Pause, Play, Radio, Server, Users, Zap, type LucideIcon } from "lucide-react";
+import {
+  realtimeConnections,
+  realtimeEvents,
+  realtimeRuntime,
+  simulatedEvents,
+  type AuthContext,
+  type RealtimeAction,
+  type RealtimeConnection,
+  type RealtimeEvent,
+  type RealtimeRuntime,
+} from "@/data/realtime";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { authLabel, durationSince, eventsPerMinute, groupByAuth, matchesTopic } from "@/lib/realtime";
+import { cn } from "@/lib/utils";
+
+/** Jam tiruan agar waktu relatif cocok dengan data mock; maju bersama aliran event. */
+const MOCK_NOW = "2026-12-07T05:04:50.000Z";
+const TICK_MS = 3000;
+const MAX_EVENTS = 50;
+
+export const ACTION_META: Record<RealtimeAction, { label: string; tone: "primary" | "info" | "danger" }> = {
+  create: { label: "create", tone: "primary" },
+  update: { label: "update", tone: "info" },
+  delete: { label: "delete", tone: "danger" },
+};
+
+const RULE_MODE_LABEL: Record<RealtimeEvent["ruleMode"], string> = {
+  public: "tanpa rule (@public)",
+  memory: "rule dihitung di memori",
+  query: "rule lewat query",
+};
+
+function fmtTime(iso: string) {
+  return new Date(iso).toISOString().slice(11, 19);
+}
+
+function StatCard({ label, value, hint, icon: Icon, tone = "text-fg" }: { label: string; value: string | number; hint?: string; icon: LucideIcon; tone?: string }) {
+  return (
+    <div className="rounded-lg border border-border bg-surface px-4 py-3">
+      <p className="flex items-center gap-1.5 text-xs text-fg-muted">
+        <Icon className="size-3.5" aria-hidden="true" />
+        {label}
+      </p>
+      <p className={cn("font-mono text-2xl font-semibold", tone)}>{value}</p>
+      {hint && <p className="text-[11px] text-fg-muted">{hint}</p>}
+    </div>
+  );
+}
+
+export function AuthBadge({ auth }: { auth: AuthContext }) {
+  const tone = auth.kind === "anon" ? "neutral" : auth.kind === "superuser" ? "accent" : "info";
+  return (
+    <Badge tone={tone} className="font-mono">
+      {authLabel(auth)}
+    </Badge>
+  );
+}
+
+function EventRow({ ev, open, onToggle, fresh }: { ev: RealtimeEvent; open: boolean; onToggle: () => void; fresh: boolean }) {
+  const meta = ACTION_META[ev.action];
+  return (
+    <li className={cn("border-b border-border last:border-b-0", fresh && "bg-primary-soft/40")}>
+      <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-surface-muted">
+        <ChevronRight className={cn("size-3.5 shrink-0 text-fg-muted transition-transform", open && "rotate-90")} aria-hidden="true" />
+        <span className="w-16 shrink-0 font-mono text-fg-muted">{fmtTime(ev.at)}</span>
+        <Badge tone={meta.tone} className="w-14 justify-center font-mono">
+          {meta.label}
+        </Badge>
+        <span className="min-w-0 flex-1 truncate font-mono">
+          {ev.collection}/<span className="text-fg-muted">{ev.recordId}</span>
+        </span>
+        <span className="shrink-0 font-mono text-fg-muted" title="Terkirim / disaring rule view">
+          → {ev.delivered}
+          {ev.filtered > 0 && <span className="text-danger"> · ✕{ev.filtered}</span>}
+        </span>
+      </button>
+      {open && (
+        <div className="space-y-2 px-3 pb-3 pl-9 text-xs">
+          <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">
+            <dt className="text-fg-muted">Outbox id</dt>
+            <dd className="font-mono">#{ev.outboxId}</dd>
+            <dt className="text-fg-muted">Kelompok auth</dt>
+            <dd>
+              {ev.groups} kelompok · {RULE_MODE_LABEL[ev.ruleMode]}
+            </dd>
+            <dt className="text-fg-muted">Terkirim</dt>
+            <dd>
+              {ev.delivered} koneksi{ev.filtered > 0 && <span className="text-danger"> · {ev.filtered} disaring rule view</span>}
+            </dd>
+          </dl>
+          <pre className="overflow-auto rounded-md bg-sidebar p-2.5 font-mono text-[11px] leading-relaxed text-sidebar-text">
+            {JSON.stringify({ action: ev.action, record: ev.data }, null, 2)}
+          </pre>
+          {ev.action === "delete" && <p className="text-fg-muted">Data diambil dari snapshot outbox yang dicatat sebelum DELETE, jadi isinya tetap utuh.</p>}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function ConnectionRow({ conn, runtime, now }: { conn: RealtimeConnection; runtime: RealtimeRuntime; now: Date }) {
+  const sinceBeat = (now.getTime() - new Date(conn.lastHeartbeatAt).getTime()) / 1000;
+  const stale = sinceBeat > runtime.heartbeatSeconds * 2;
+  return (
+    <li className="space-y-1.5 border-b border-border px-3 py-2.5 text-xs last:border-b-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono font-medium">{conn.id}</span>
+        <AuthBadge auth={conn.auth} />
+        <span className="ml-auto font-mono text-fg-muted">{conn.eventsSent} event</span>
+      </div>
+      <div className="flex flex-wrap gap-1">
+        {conn.topics.map((t) => (
+          <span key={t} className="rounded-sm border border-border bg-surface-muted px-1.5 py-0.5 font-mono text-[11px]">
+            {t}
+          </span>
+        ))}
+        <span className="px-1 py-0.5 text-[11px] text-fg-muted">
+          {conn.topics.length}/{runtime.maxTopicsPerConnection} topik
+        </span>
+      </div>
+      <p className="flex flex-wrap gap-x-3 text-fg-muted">
+        <span>{conn.userAgent}</span>
+        <span className="font-mono">{conn.ip}</span>
+        <span>terhubung {durationSince(conn.connectedAt, now)}</span>
+        <span className={cn(stale && "text-danger")}>heartbeat {durationSince(conn.lastHeartbeatAt, now)} lalu</span>
+      </p>
+    </li>
+  );
+}
+
+export function RealtimePage({ onOpenMenu }: { onOpenMenu: () => void }) {
+  const runtime = realtimeRuntime;
+  const [now, setNow] = useState(() => new Date(MOCK_NOW));
+  const [events, setEvents] = useState<RealtimeEvent[]>(realtimeEvents);
+  const [connections, setConnections] = useState<RealtimeConnection[]>(realtimeConnections);
+  const [paused, setPaused] = useState(false);
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [freshId, setFreshId] = useState<number | null>(null);
+  const [collection, setCollection] = useState("all");
+
+  const clock = useRef({ now: new Date(MOCK_NOW).getTime(), next: 0, outboxId: realtimeEvents[0]?.outboxId ?? 0 });
+
+  // Tiruan aliran SSE: nanti EventSource ke /api/admin/realtime/stream.
+  useEffect(() => {
+    if (paused) return;
+    const t = window.setInterval(() => {
+      const c = clock.current;
+      c.now += TICK_MS;
+      c.outboxId += 1;
+      const tpl = simulatedEvents[c.next++ % simulatedEvents.length];
+      const ev: RealtimeEvent = { ...tpl, outboxId: c.outboxId, at: new Date(c.now).toISOString() };
+      setNow(new Date(c.now));
+      setFreshId(ev.outboxId);
+      setEvents((evs) => [ev, ...evs].slice(0, MAX_EVENTS));
+      setConnections((cs) => cs.map((cn) => (cn.topics.some((tp) => matchesTopic(tp, ev)) ? { ...cn, eventsSent: cn.eventsSent + 1, lastEventAt: ev.at, lastHeartbeatAt: ev.at } : cn)));
+    }, TICK_MS);
+    return () => window.clearInterval(t);
+  }, [paused]);
+
+  const groups = useMemo(() => groupByAuth(connections), [connections]);
+  const topicCount = connections.reduce((n, c) => n + c.topics.length, 0);
+  const rate = eventsPerMinute(events, now);
+  const collections = [...new Set(events.map((e) => e.collection))].sort();
+  const visible = collection === "all" ? events : events.filter((e) => e.collection === collection);
+  const delivered = events.reduce((n, e) => n + e.delivered, 0);
+  const filtered = events.reduce((n, e) => n + e.filtered, 0);
+
+  return (
+    <main className="flex min-w-0 flex-1 flex-col">
+      <header className="flex flex-wrap items-center gap-2 border-b border-border bg-surface px-4 py-3">
+        <button type="button" onClick={onOpenMenu} className="rounded-md p-1.5 text-fg-muted hover:bg-surface-muted hover:text-fg lg:hidden" aria-label="Buka menu">
+          <Menu className="size-5" />
+        </button>
+        <Radio className="size-5 text-fg-muted" aria-hidden="true" />
+        <h1 className="text-xl font-semibold">Realtime</h1>
+        <Badge tone={runtime.listen === "connected" ? "primary" : "danger"}>
+          <span className={cn("size-1.5 rounded-full", runtime.listen === "connected" ? "bg-primary" : "bg-danger")} aria-hidden="true" />
+          {runtime.listen === "connected" ? `LISTEN ${runtime.channel}` : "LISTEN terputus, menyambung ulang…"}
+        </Badge>
+        <span className="ml-auto flex items-center gap-1 text-xs text-fg-muted">
+          <Server className="size-3.5" aria-hidden="true" />
+          Instance <span className="font-mono text-fg">{runtime.instance}</span> dari {runtime.instances.length}
+        </span>
+        <Button size="sm" onClick={() => setPaused((p) => !p)} aria-pressed={paused}>
+          {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
+          {paused ? "Lanjutkan aliran" : "Jeda aliran"}
+        </Button>
+      </header>
+
+      <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
+        <p className="max-w-3xl text-[13px] text-fg-muted">
+          Klien berlangganan lewat <span className="font-mono">GET /api/realtime?topics=posts,posts/&lt;id&gt;</span> (SSE). Setiap perubahan data dicatat ke{" "}
+          <span className="font-mono">_realtime_outbox</span> di transaksi yang sama, lalu <span className="font-mono">NOTIFY</span> membawa id outbox saat COMMIT.
+          Angka di halaman ini hanya untuk instance <span className="font-mono">{runtime.instance}</span>; setiap instance punya koneksi LISTEN dan fan-out sendiri.
+        </p>
+
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+          <StatCard label="Koneksi SSE" value={connections.length} icon={Radio} tone="text-primary" hint={`heartbeat tiap ${runtime.heartbeatSeconds} dtk`} />
+          <StatCard label="Kelompok auth" value={groups.length} icon={Users} tone="text-info" hint="rule view dievaluasi sekali per kelompok" />
+          <StatCard label="Topik terpasang" value={topicCount} icon={Layers} hint={`maks ${runtime.maxTopicsPerConnection} per koneksi`} />
+          <StatCard label="Event / menit" value={rate} icon={Zap} tone="text-accent" hint="rata-rata 5 menit terakhir" />
+          <StatCard label="Disaring rule view" value={filtered} icon={Filter} tone={filtered ? "text-danger" : "text-fg"} hint={`dari ${delivered + filtered} pengiriman`} />
+        </div>
+
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
+          <section aria-labelledby="rt-events-title" className="rounded-lg border border-border bg-surface">
+            <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2.5">
+              <h2 id="rt-events-title" className="text-sm font-semibold">
+                Aliran event
+              </h2>
+              <span className={cn("flex items-center gap-1 text-xs", paused ? "text-fg-muted" : "text-primary")} role="status">
+                <span className={cn("size-1.5 rounded-full", paused ? "bg-fg-muted" : "animate-pulse bg-primary")} aria-hidden="true" />
+                {paused ? "dijeda" : "live"}
+              </span>
+              <label className="ml-auto flex items-center gap-1.5 text-xs text-fg-muted">
+                Collection
+                <select value={collection} onChange={(e) => setCollection(e.target.value)} className="h-7 rounded-md border border-border bg-surface px-1.5 font-mono text-xs text-fg">
+                  <option value="all">semua</option>
+                  {collections.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {visible.length === 0 ? (
+              <p className="px-3 py-8 text-center text-xs text-fg-muted">Belum ada event untuk collection ini.</p>
+            ) : (
+              <ol aria-live={paused ? "off" : "polite"} className="max-h-[32rem] overflow-auto">
+                {visible.map((ev) => (
+                  <EventRow key={ev.outboxId} ev={ev} fresh={ev.outboxId === freshId} open={openId === ev.outboxId} onToggle={() => setOpenId((o) => (o === ev.outboxId ? null : ev.outboxId))} />
+                ))}
+              </ol>
+            )}
+          </section>
+
+          <section aria-labelledby="rt-conn-title" className="rounded-lg border border-border bg-surface">
+            <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
+              <h2 id="rt-conn-title" className="text-sm font-semibold">
+                Koneksi aktif
+              </h2>
+              <span className="text-xs text-fg-muted">{connections.length}</span>
+            </div>
+            <ul className="max-h-[32rem] overflow-auto">
+              {connections.map((c) => (
+                <ConnectionRow key={c.id} conn={c} runtime={runtime} now={now} />
+              ))}
+            </ul>
+          </section>
+        </div>
+
+        <section aria-labelledby="rt-flow-title" className="rounded-lg border border-border bg-surface p-4">
+          <h2 id="rt-flow-title" className="text-sm font-semibold">
+            Alur satu event
+          </h2>
+          <ol className="mt-2 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-5">
+            {[
+              ["COMMIT", "Snapshot record ditulis ke _realtime_outbox, field hidden sudah disaring."],
+              ["NOTIFY", `Payload hanya id outbox di channel ${runtime.channel} (aman dari batas 8 KB).`],
+              ["Ambil sekali", "Instance membaca snapshot satu kali untuk semua subscriber."],
+              ["Per kelompok", "Rule view dievaluasi sekali per konteks auth; rule sederhana di memori."],
+              ["Kirim SSE", `Hanya yang lolos menerima event. Outbox dibersihkan setelah ${runtime.outboxTtlSeconds / 60} menit.`],
+            ].map(([title, text], i) => (
+              <li key={title} className="flex gap-2 rounded-md bg-surface-muted p-2.5">
+                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-surface font-mono text-[11px] font-semibold">{i + 1}</span>
+                <span>
+                  <span className="font-medium">{title}</span>
+                  <span className="block text-fg-muted">{text}</span>
+                </span>
+              </li>
+            ))}
+          </ol>
+          <p className="mt-3 text-xs text-fg-muted">
+            Baris outbox saat ini: <span className="font-mono text-fg">{runtime.outboxRows}</span> · TTL {runtime.outboxTtlSeconds} dtk
+          </p>
+        </section>
+      </div>
+    </main>
+  );
+}

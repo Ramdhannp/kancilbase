@@ -4,6 +4,7 @@ go 1.24.0
 
 require (
 	github.com/dop251/goja v0.0.0-20260603125802-cfe4039cb6d7
+	github.com/evanw/esbuild v0.28.2
 	github.com/jackc/pgx/v5 v5.7.5
 	golang.org/x/crypto v0.43.0
 )

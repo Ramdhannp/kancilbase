@@ -217,15 +217,10 @@ type posErr struct{ line, col int }
 func (e posErr) Error() string        { return "Expected \")\" but found \"{\"" }
 func (e posErr) Position() (int, int) { return e.line, e.col }
 
-func TestTypeScriptNeedsTranspiler(t *testing.T) {
+func TestTypeScriptTranspiler(t *testing.T) {
 	dir := writeHooks(t, map[string]string{"orders.ts": `onRecordBeforeCreate("orders", (e: any) => e.next())`})
-	r, _ := Load(Options{Dir: dir})
-	if f := fileByPath(t, r, "orders.ts"); f.Status != "error" || !strings.Contains(f.Error.Message, "transpiler") {
-		t.Fatalf("tanpa transpiler: %+v", f.Error)
-	}
-
 	strip := func(_, src string) (string, error) { return strings.ReplaceAll(src, ": any", ""), nil }
-	r, _ = Load(Options{Dir: dir, Transpile: strip})
+	r, _ := Load(Options{Dir: dir, Transpile: strip})
 	if f := fileByPath(t, r, "orders.ts"); f.Status != "loaded" || f.Language != "ts" || len(f.Registrations) != 1 {
 		t.Fatalf("dengan transpiler: %+v", f)
 	}
@@ -246,5 +241,27 @@ func TestFileTooLarge(t *testing.T) {
 	r, _ := Load(Options{Dir: dir, MaxFileBytes: 64})
 	if f := fileByPath(t, r, "big.js"); f.Status != "error" || !strings.Contains(f.Error.Message, "terlalu besar") {
 		t.Fatalf("big.js: %+v", f.Error)
+	}
+}
+
+func TestRecordHookCollectionForms(t *testing.T) {
+	dir := writeHooks(t, map[string]string{"a.js": `
+onRecordAfterCreate("posts", (e) => {});
+onRecordAfterCreate((e) => {}, "posts", "comments");
+onRecordAfterCreate((e) => {});
+`, "b.js": `onRecordAfterCreate((e) => {}, 42);`})
+	r, _ := Load(Options{Dir: dir})
+	var cols []string
+	for _, reg := range fileByPath(t, r, "a.js").Registrations {
+		cols = append(cols, reg.Collection)
+	}
+	if strings.Join(cols, ",") != "posts,posts,comments,*" {
+		t.Fatalf("collections: %v", cols)
+	}
+	if n := len(r.RecordHooks("onRecordAfterCreate", "comments")); n != 2 {
+		t.Fatalf("comments chain: %d", n)
+	}
+	if f := fileByPath(t, r, "b.js"); f.Status != "error" || !strings.Contains(f.Error.Message, "harus string") {
+		t.Fatalf("b.js: %+v", f.Error)
 	}
 }

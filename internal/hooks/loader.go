@@ -29,7 +29,7 @@ type PositionedError interface {
 type Options struct {
 	// Dir folder hooks; kosong = DefaultDir.
 	Dir string
-	// Transpile untuk file .ts; nil berarti file .ts ditandai gagal dimuat.
+	// Transpile untuk file .ts; nil = Esbuild (esbuild yang di-embed).
 	Transpile Transpiler
 	// LoadTimeout batas waktu menjalankan kode tingkat atas satu file (default 2 detik).
 	LoadTimeout time.Duration
@@ -47,6 +47,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxFileBytes <= 0 {
 		o.MaxFileBytes = 1 << 20
+	}
+	if o.Transpile == nil {
+		o.Transpile = Esbuild
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -133,10 +136,6 @@ func loadFile(opts Options, rel string) (FileStatus, *goja.Program) {
 	}
 	src := string(raw)
 	if st.Language == "ts" {
-		if opts.Transpile == nil {
-			st.Error = &LoadError{Message: "File TypeScript butuh transpiler (esbuild) yang belum aktif."}
-			return st, nil
-		}
 		js, err := opts.Transpile(rel, src)
 		if err != nil {
 			st.Error = &LoadError{Message: err.Error()}
@@ -239,19 +238,36 @@ func installGlobals(vm *goja.Runtime, env *vmEnv) {
 	for _, ev := range RecordEvents {
 		ev := ev
 		_ = vm.Set(ev, func(call goja.FunctionCall) goja.Value {
-			// onRecordX("posts", fn) atau onRecordX(fn) untuk semua collection.
-			col, fnv := "*", call.Argument(0)
+			// onRecordX("posts", fn), onRecordX(fn, "posts", "comments"), atau onRecordX(fn)
+			// untuk semua collection.
+			var cols []string
+			fnv := call.Argument(0)
 			if s, ok := call.Argument(0).Export().(string); ok {
-				col, fnv = strings.TrimSpace(s), call.Argument(1)
+				cols, fnv = []string{s}, call.Argument(1)
+			} else {
+				for _, a := range call.Arguments[1:] {
+					s, ok := a.Export().(string)
+					if !ok {
+						throw("%s: nama collection harus string", ev)
+					}
+					cols = append(cols, s)
+				}
 			}
-			if col == "" {
-				throw("%s: nama collection tidak boleh kosong", ev)
+			if len(cols) == 0 {
+				cols = []string{"*"}
 			}
 			fn, ok := goja.AssertFunction(fnv)
 			if !ok {
 				throw("%s: argumen handler harus fungsi", ev)
 			}
-			add(Registration{Kind: KindRecord, Event: ev, Collection: col}, fn)
+			for _, col := range cols {
+				if col = strings.TrimSpace(col); col == "" {
+					throw("%s: nama collection tidak boleh kosong", ev)
+				}
+			}
+			for _, col := range cols {
+				add(Registration{Kind: KindRecord, Event: ev, Collection: strings.TrimSpace(col)}, fn)
+			}
 			return goja.Undefined()
 		})
 	}

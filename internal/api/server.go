@@ -1,0 +1,125 @@
+// Package api berisi HTTP handler KancilBase (net/http + pola route Go 1.22).
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Ramdhannp/kancilbase/internal/collections"
+	"github.com/Ramdhannp/kancilbase/internal/schema"
+)
+
+// Server menyusun semua route.
+type Server struct {
+	Pool        *pgxpool.Pool
+	Collections *collections.Service
+	Logger      *slog.Logger
+	// RequireAdmin membungkus semua route /api/admin/*. nil = semua permintaan admin ditolak (401),
+	// supaya endpoint admin tidak pernah terbuka tanpa sengaja.
+	RequireAdmin func(http.Handler) http.Handler
+}
+
+// Handler mengembalikan http.Handler untuk seluruh API.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", s.health)
+
+	admin := http.NewServeMux()
+	admin.HandleFunc("GET /api/admin/collections", s.listCollections)
+	admin.HandleFunc("POST /api/admin/collections", s.createCollection)
+	admin.HandleFunc("GET /api/admin/collections/{id}", s.getCollection)
+	admin.HandleFunc("PATCH /api/admin/collections/{id}", s.updateCollection)
+	admin.HandleFunc("DELETE /api/admin/collections/{id}", s.deleteCollection)
+	mux.Handle("/api/admin/", s.adminGuard(admin))
+
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
+	})
+	return mux
+}
+
+func (s *Server) adminGuard(next http.Handler) http.Handler {
+	if s.RequireAdmin == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeError(w, http.StatusUnauthorized, "Butuh sesi superuser.", nil)
+		})
+	}
+	return s.RequireAdmin(next)
+}
+
+func (s *Server) logger() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	if err := s.Pool.Ping(r.Context()); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Database tidak bisa dihubungi.", nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"code": 200, "message": "OK"})
+}
+
+// ---- helper respons ----
+
+// ErrorBody adalah format error baku: { code, message, data }.
+type ErrorBody struct {
+	Code    int            `json:"code"`
+	Message string         `json:"message"`
+	Data    map[string]any `json:"data"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, message string, data map[string]any) {
+	if data == nil {
+		data = map[string]any{}
+	}
+	writeJSON(w, status, ErrorBody{Code: status, Message: message, Data: data})
+}
+
+// handleError memetakan error domain ke status HTTP. Error tak terduga dicatat
+// dan dibalas 500 tanpa membocorkan detailnya.
+func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) {
+	var verr *schema.ValidationError
+	var conflict *collections.ConflictError
+	switch {
+	case errors.As(err, &verr):
+		writeError(w, http.StatusBadRequest, verr.Message, map[string]any{verr.Field: map[string]string{"message": verr.Message}})
+	case errors.As(err, &conflict):
+		writeError(w, http.StatusConflict, conflict.Message, nil)
+	case errors.Is(err, collections.ErrNotFound):
+		writeError(w, http.StatusNotFound, err.Error(), nil)
+	case errors.Is(err, collections.ErrSchemaLocked):
+		writeError(w, http.StatusForbidden, err.Error(), nil)
+	default:
+		s.logger().Error("request gagal", "method", r.Method, "path", r.URL.Path, "err", err)
+		writeError(w, http.StatusInternalServerError, "Terjadi kesalahan di server.", nil)
+	}
+}
+
+const maxBodyBytes = 1 << 20
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		return &schema.ValidationError{Field: "body", Message: "Body harus JSON yang valid."}
+	}
+	return nil
+}
+
+func isDryRun(r *http.Request) bool {
+	v, _ := strconv.ParseBool(r.URL.Query().Get("dryRun"))
+	return v
+}

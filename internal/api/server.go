@@ -72,6 +72,8 @@ type Server struct {
 	// LoginLimiter pembatas login gagal (nil = bawaan: 5 kali per 60 detik per IP + email).
 	LoginLimiter *auth.LoginLimiter
 	limiterOnce  sync.Once
+	// HTTPClient untuk memanggil provider OAuth2 (nil = klien bawaan, timeout 10 detik).
+	HTTPClient *http.Client
 }
 
 // NewRealtimeBroker broker SSE yang memakai rule view collection (lewat compiler SQL) untuk
@@ -147,6 +149,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/migrations/preview", s.previewMigrations)
 	admin.HandleFunc("POST /api/admin/migrations/run", s.runMigrations)
 	admin.HandleFunc("GET /api/admin/settings/schema", s.getSchemaSettings)
+	admin.HandleFunc("GET /api/admin/settings/oauth2", s.getOAuthSettings)
+	admin.HandleFunc("PATCH /api/admin/settings/oauth2", s.updateOAuthSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/schema", s.updateSchemaSettings)
 	admin.HandleFunc("GET /api/admin/migrations/lock", s.migrationLock)
 	admin.HandleFunc("POST /api/admin/migrations/snapshot", s.snapshotMigration)
@@ -171,6 +175,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-with-password", s.authWithPassword)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-refresh", s.authRefresh)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-logout", s.authLogout)
+	mux.HandleFunc("GET "+collectionPrefix+"/auth-methods", s.authMethods)
+	mux.HandleFunc("GET "+collectionPrefix+"/auth-with-oauth2/{provider}", s.oauthStart)
+	mux.HandleFunc("POST "+collectionPrefix+"/auth-with-oauth2-code", s.oauthExchangeCode)
+	mux.HandleFunc("GET "+oauthCallbackPath, s.oauthCallback)
 
 	// Endpoint kustom (routerAdd) mengisi semua path yang tidak dipakai route bawaan.
 	mux.HandleFunc("/", s.customRoutes)

@@ -77,6 +77,9 @@ func NewRefreshToken() (token, hash string) {
 	return token, HashToken(token)
 }
 
+// RandomToken string acak 256-bit (base64url), mis. untuk password akun hasil OAuth2.
+func RandomToken() string { return randomString(32) }
+
 // HashToken SHA-256 heksadesimal. Token berentropi tinggi, jadi tidak perlu hash lambat.
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))

@@ -3,6 +3,7 @@ import { Clock, FlaskConical, History, Loader2, Menu, Send, Trash2 } from "lucid
 import type { Collection, RecordValue } from "@/data/types";
 import { AccessBadge, CodeBlock, MethodBadge, statusTone } from "@/components/ApiParts";
 import { CopyButton } from "@/components/CopyButton";
+import { FilterSortControls } from "@/components/FilterSortControls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -80,6 +81,15 @@ function initialBody(endpoint: Endpoint, c: Collection, collections: Collection[
   return JSON.stringify(body, null, 2);
 }
 
+/** URL untuk dibaca manusia: query di-decode (yang dikirim tetap ter-encode). */
+function readableUrl(url: string): string {
+  try {
+    return decodeURIComponent(url.replace(/\+/g, " "));
+  } catch {
+    return url;
+  }
+}
+
 const DEFAULT_QUERY: Record<string, string> = { page: "1", perPage: "30", filter: "", sort: "-created_at", expand: "", fields: "" };
 
 interface ApiExplorerProps {
@@ -102,10 +112,12 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
   const [pending, setPending] = useState(false);
   const [response, setResponse] = useState<MockResponse | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [resetKey, setResetKey] = useState(0);
 
   // Ganti collection/endpoint → isi ulang contoh request.
   useEffect(() => {
     setQuery(DEFAULT_QUERY);
+    setResetKey((k) => k + 1); // builder filter/sort ikut mulai dari awal
     setBody(initialBody(endpoint, collection, collections));
     setRecordId((id) => (collection.records.some((r) => r.id === id) ? id : (collection.records[0]?.id ?? "")));
     setResponse(null);
@@ -253,8 +265,8 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
 
               <div className="flex min-w-0 items-center gap-2 rounded-md border border-border bg-surface-muted px-2 py-1.5">
                 <MethodBadge method={endpoint.method} />
-                <code className="min-w-0 flex-1 font-mono text-[13px] break-all" aria-label="URL request">
-                  {url}
+                <code className="min-w-0 flex-1 font-mono text-[13px] break-all" aria-label="URL request" title={url}>
+                  {readableUrl(url)}
                 </code>
               </div>
 
@@ -302,23 +314,33 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
               )}
 
               {endpoint.id === "list" && (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {LIST_PARAMS.map((p) => (
-                    <div key={p.name} className={cn(p.name === "filter" && "sm:col-span-2")}>
-                      <label htmlFor={`q-${p.name}`} className="mb-1 flex items-baseline justify-between gap-2 text-xs">
-                        <span className="font-mono font-semibold">{p.name}</span>
-                        <span className="truncate text-fg-muted">{p.text}</span>
-                      </label>
-                      <Input
-                        id={`q-${p.name}`}
-                        value={query[p.name] ?? ""}
-                        onChange={(e) => setQuery((q) => ({ ...q, [p.name]: e.target.value }))}
-                        placeholder={p.example}
-                        className="font-mono"
-                        inputMode={p.name === "page" || p.name === "perPage" ? "numeric" : undefined}
-                      />
-                    </div>
-                  ))}
+                <div className="space-y-4">
+                  <FilterSortControls
+                    key={resetKey}
+                    collection={collection}
+                    filter={query.filter}
+                    sort={query.sort}
+                    onFilterChange={(filter) => setQuery((q) => ({ ...q, filter }))}
+                    onSortChange={(sort) => setQuery((q) => ({ ...q, sort }))}
+                  />
+                  <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
+                    {LIST_PARAMS.filter((p) => p.name !== "filter" && p.name !== "sort").map((p) => (
+                      <div key={p.name}>
+                        <label htmlFor={`q-${p.name}`} className="mb-1 flex items-baseline justify-between gap-2 text-xs">
+                          <span className="font-mono font-semibold">{p.name}</span>
+                          <span className="truncate text-fg-muted">{p.text}</span>
+                        </label>
+                        <Input
+                          id={`q-${p.name}`}
+                          value={query[p.name] ?? ""}
+                          onChange={(e) => setQuery((q) => ({ ...q, [p.name]: e.target.value }))}
+                          placeholder={p.example}
+                          className="font-mono"
+                          inputMode={p.name === "page" || p.name === "perPage" ? "numeric" : undefined}
+                        />
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

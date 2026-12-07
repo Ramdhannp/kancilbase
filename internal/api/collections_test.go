@@ -15,6 +15,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/api"
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/testutil"
 )
 
@@ -25,7 +26,10 @@ type testEnv struct {
 	svc  *collections.Service
 }
 
-func passthrough(next http.Handler) http.Handler { return next }
+// superuserHeader menandai request test sebagai superuser.
+const superuserHeader = "X-Test-Superuser"
+
+func isSuperuser(r *http.Request) bool { return r.Header.Get(superuserHeader) == "1" }
 
 func newEnv(t *testing.T) *testEnv {
 	t.Helper()
@@ -34,13 +38,25 @@ func newEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	svc := &collections.Service{Pool: pool, AllowSchemaChanges: true}
-	s := &api.Server{Pool: pool, Collections: svc, RequireAdmin: passthrough}
+	s := &api.Server{Pool: pool, Collections: svc, Records: &records.Service{Pool: pool}, IsSuperuser: isSuperuser}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	return &testEnv{t: t, pool: pool, srv: srv, svc: svc}
 }
 
+// do mengirim request sebagai superuser.
 func (e *testEnv) do(method, path string, body any) (int, map[string]any) {
+	e.t.Helper()
+	return e.request(method, path, body, true)
+}
+
+// anon mengirim request tanpa sesi.
+func (e *testEnv) anon(method, path string, body any) (int, map[string]any) {
+	e.t.Helper()
+	return e.request(method, path, body, false)
+}
+
+func (e *testEnv) request(method, path string, body any, superuser bool) (int, map[string]any) {
 	e.t.Helper()
 	var r io.Reader
 	if body != nil {
@@ -49,6 +65,9 @@ func (e *testEnv) do(method, path string, body any) (int, map[string]any) {
 	}
 	req, _ := http.NewRequest(method, e.srv.URL+path, r)
 	req.Header.Set("Content-Type", "application/json")
+	if superuser {
+		req.Header.Set(superuserHeader, "1")
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		e.t.Fatal(err)

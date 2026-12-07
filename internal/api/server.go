@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/collections"
+	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
@@ -18,10 +19,16 @@ import (
 type Server struct {
 	Pool        *pgxpool.Pool
 	Collections *collections.Service
+	Records     *records.Service
 	Logger      *slog.Logger
-	// RequireAdmin membungkus semua route /api/admin/*. nil = semua permintaan admin ditolak (401),
-	// supaya endpoint admin tidak pernah terbuka tanpa sengaja.
-	RequireAdmin func(http.Handler) http.Handler
+	// IsSuperuser memeriksa apakah request membawa sesi superuser yang sah.
+	// nil = tidak ada yang dianggap superuser: semua /api/admin/* ditolak (401) dan
+	// collection dengan rule kosong tertutup, supaya tidak pernah terbuka tanpa sengaja.
+	IsSuperuser func(*http.Request) bool
+}
+
+func (s *Server) superuser(r *http.Request) bool {
+	return s.IsSuperuser != nil && s.IsSuperuser(r)
 }
 
 // Handler mengembalikan http.Handler untuk seluruh API.
@@ -40,6 +47,12 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
 	mux.Handle("/api/admin/", s.adminGuard(admin))
 
+	mux.HandleFunc("GET /api/collections/{collection}/records", s.listRecords)
+	mux.HandleFunc("POST /api/collections/{collection}/records", s.createRecord)
+	mux.HandleFunc("GET /api/collections/{collection}/records/{id}", s.viewRecord)
+	mux.HandleFunc("PATCH /api/collections/{collection}/records/{id}", s.updateRecord)
+	mux.HandleFunc("DELETE /api/collections/{collection}/records/{id}", s.deleteRecord)
+
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
 	})
@@ -47,12 +60,13 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) adminGuard(next http.Handler) http.Handler {
-	if s.RequireAdmin == nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.superuser(r) {
 			writeError(w, http.StatusUnauthorized, "Butuh sesi superuser.", nil)
-		})
-	}
-	return s.RequireAdmin(next)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) logger() *slog.Logger {
@@ -97,13 +111,24 @@ func writeError(w http.ResponseWriter, status int, message string, data map[stri
 func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	var verr *schema.ValidationError
 	var conflict *collections.ConflictError
+	var ferrs records.FieldErrors
 	switch {
+	case errors.As(err, &ferrs):
+		data := map[string]any{}
+		for k, msg := range ferrs {
+			data[k] = map[string]string{"message": msg}
+		}
+		writeError(w, http.StatusBadRequest, "Data tidak valid: "+ferrs.Error(), data)
 	case errors.As(err, &verr):
 		writeError(w, http.StatusBadRequest, verr.Message, map[string]any{verr.Field: map[string]string{"message": verr.Message}})
 	case errors.As(err, &conflict):
 		writeError(w, http.StatusConflict, conflict.Message, nil)
-	case errors.Is(err, collections.ErrNotFound), errors.Is(err, collections.ErrFieldNotFound):
+	case errors.Is(err, collections.ErrNotFound), errors.Is(err, collections.ErrFieldNotFound), errors.Is(err, records.ErrNotFound):
 		writeError(w, http.StatusNotFound, err.Error(), nil)
+	case errors.Is(err, records.ErrReferenced):
+		writeError(w, http.StatusConflict, err.Error(), nil)
+	case errors.Is(err, errRuleDenied):
+		writeError(w, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, collections.ErrSchemaLocked):
 		writeError(w, http.StatusForbidden, err.Error(), nil)
 	default:

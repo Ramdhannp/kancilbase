@@ -1,0 +1,629 @@
+// Package records menjalankan CRUD record pada tabel collection dengan pagination,
+// sort, pilihan kolom, dan expand relasi. Field hidden tidak pernah ikut dibaca.
+package records
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Ramdhannp/kancilbase/internal/auth"
+	"github.com/Ramdhannp/kancilbase/internal/schema"
+)
+
+// Record adalah satu baris dalam bentuk JSON.
+type Record = map[string]any
+
+var (
+	// ErrNotFound: record tidak ada.
+	ErrNotFound = errors.New("Record tidak ditemukan.")
+	// ErrReferenced: record masih dirujuk lewat relation (foreign key).
+	ErrReferenced = errors.New("Record masih dirujuk record lain. Hapus atau ubah record yang merujuk terlebih dahulu.")
+)
+
+// FieldErrors adalah kesalahan validasi per field (HTTP 400).
+type FieldErrors map[string]string
+
+func (e FieldErrors) Error() string {
+	for _, k := range e.keys() {
+		return e[k]
+	}
+	return "Data tidak valid."
+}
+
+func (e FieldErrors) keys() []string {
+	keys := make([]string, 0, len(e))
+	for k := range e {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // urutan stabil untuk pesan utama
+	return keys
+}
+
+// Service menjalankan query record.
+type Service struct {
+	Pool *pgxpool.Pool
+}
+
+// Paging.
+const (
+	DefaultPerPage = 30
+	MaxPerPage     = 500
+)
+
+// ListQuery adalah parameter list.
+type ListQuery struct {
+	Page    int
+	PerPage int
+	Sort    string
+	Fields  []string
+	Expand  []string
+}
+
+// ListResult adalah format respons list: { page, perPage, totalItems, totalPages, items }.
+type ListResult struct {
+	Page       int      `json:"page"`
+	PerPage    int      `json:"perPage"`
+	TotalItems int64    `json:"totalItems"`
+	TotalPages int      `json:"totalPages"`
+	Items      []Record `json:"items"`
+}
+
+// Expander memutuskan apakah relasi ke collection target boleh di-expand
+// (mis. sesuai rule view collection target), dan menyediakan metadatanya.
+type Expander func(ctx context.Context, relationTo string) (*schema.Collection, bool)
+
+// ---- kolom ----
+
+func visibleFields(c *schema.Collection) []schema.Field {
+	var out []schema.Field
+	for _, f := range c.Fields {
+		if !f.Hidden {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func selectList(c *schema.Collection) string {
+	fields := visibleFields(c)
+	cols := make([]string, len(fields))
+	for i, f := range fields {
+		col := schema.Ident(f.Name)
+		if f.Name == "id" || f.Type == schema.FieldRelation {
+			col += "::text"
+		}
+		cols[i] = col + " AS " + schema.Ident(f.Name)
+	}
+	return strings.Join(cols, ", ")
+}
+
+func scanRecords(rows pgx.Rows) ([]Record, error) {
+	defer rows.Close()
+	descs := rows.FieldDescriptions()
+	var out []Record
+	for rows.Next() {
+		vals, err := rows.Values()
+		if err != nil {
+			return nil, err
+		}
+		rec := make(Record, len(vals))
+		for i, d := range descs {
+			rec[d.Name] = vals[i]
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// IsUUID memeriksa format id record.
+func IsUUID(s string) bool { return uuidPattern.MatchString(s) }
+
+// ---- list ----
+
+// ParseSort mengubah "-created_at,title" menjadi ORDER BY yang aman (hanya field yang terlihat).
+func ParseSort(c *schema.Collection, sort string) (string, error) {
+	visible := map[string]bool{}
+	for _, f := range visibleFields(c) {
+		visible[f.Name] = true
+	}
+	var parts []string
+	hasID := false
+	for _, item := range strings.Split(sort, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		dir := "ASC"
+		if strings.HasPrefix(item, "-") {
+			dir, item = "DESC", item[1:]
+		} else if strings.HasPrefix(item, "+") {
+			item = item[1:]
+		}
+		if !visible[item] {
+			return "", &schema.ValidationError{Field: "sort", Message: fmt.Sprintf("Tidak bisa mengurutkan berdasarkan “%s”.", item)}
+		}
+		if item == "id" {
+			hasID = true
+		}
+		parts = append(parts, schema.Ident(item)+" "+dir+" NULLS LAST")
+	}
+	if len(parts) == 0 {
+		parts = append(parts, schema.Ident("created_at")+" DESC")
+	}
+	if !hasID {
+		parts = append(parts, schema.Ident("id")+" ASC") // tie-breaker agar pagination stabil
+	}
+	return strings.Join(parts, ", "), nil
+}
+
+// List mengambil satu halaman record. denyAll=true berarti rule menolak semua baris:
+// hasilnya tetap 200 dengan daftar kosong (keberadaan data tidak bocor).
+func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, denyAll bool, expand Expander) (*ListResult, error) {
+	if q.Page == 0 {
+		q.Page = 1
+	}
+	if q.PerPage == 0 {
+		q.PerPage = DefaultPerPage
+	}
+	if q.Page < 1 {
+		return nil, &schema.ValidationError{Field: "page", Message: "page minimal 1."}
+	}
+	if q.PerPage < 1 || q.PerPage > MaxPerPage {
+		return nil, &schema.ValidationError{Field: "perPage", Message: fmt.Sprintf("perPage harus 1–%d.", MaxPerPage)}
+	}
+	orderBy, err := ParseSort(c, q.Sort)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateProjection(c, q); err != nil {
+		return nil, err
+	}
+
+	res := &ListResult{Page: q.Page, PerPage: q.PerPage, Items: []Record{}}
+	if !denyAll {
+		table := schema.Ident(c.Name)
+		if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&res.TotalItems); err != nil {
+			return nil, err
+		}
+		rows, err := s.Pool.Query(ctx,
+			`SELECT `+selectList(c)+` FROM `+table+` ORDER BY `+orderBy+` LIMIT $1 OFFSET $2`,
+			q.PerPage, (q.Page-1)*q.PerPage)
+		if err != nil {
+			return nil, err
+		}
+		items, err := scanRecords(rows)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.expand(ctx, c, items, q.Expand, expand); err != nil {
+			return nil, err
+		}
+		for _, it := range items {
+			res.Items = append(res.Items, project(it, q.Fields))
+		}
+	}
+	res.TotalPages = int(math.Ceil(float64(res.TotalItems) / float64(q.PerPage)))
+	return res, nil
+}
+
+func validateProjection(c *schema.Collection, q ListQuery) error {
+	visible := map[string]schema.Field{}
+	for _, f := range visibleFields(c) {
+		visible[f.Name] = f
+	}
+	for _, name := range q.Fields {
+		if _, ok := visible[name]; !ok {
+			return &schema.ValidationError{Field: "fields", Message: fmt.Sprintf("Field “%s” tidak ada.", name)}
+		}
+	}
+	for _, name := range q.Expand {
+		if f, ok := visible[name]; !ok || f.Type != schema.FieldRelation {
+			return &schema.ValidationError{Field: "expand", Message: fmt.Sprintf("“%s” bukan field relation.", name)}
+		}
+	}
+	return nil
+}
+
+func project(rec Record, fields []string) Record {
+	if len(fields) == 0 {
+		return rec
+	}
+	out := Record{}
+	for _, f := range fields {
+		out[f] = rec[f]
+	}
+	if e, ok := rec["expand"]; ok {
+		out["expand"] = e
+	}
+	return out
+}
+
+// expand mengisi rec["expand"][field] dengan record relasi (satu query per field relation).
+func (s *Service) expand(ctx context.Context, c *schema.Collection, items []Record, names []string, allow Expander) error {
+	if len(names) == 0 || len(items) == 0 || allow == nil {
+		return nil
+	}
+	for _, name := range names {
+		f, _ := c.Field(name)
+		target, ok := allow(ctx, f.RelationTo)
+		if !ok {
+			continue // tidak boleh dilihat: relasi tidak di-expand, tanpa error
+		}
+		idSet := map[string]bool{}
+		var ids []string
+		for _, it := range items {
+			if id, ok := it[name].(string); ok && !idSet[id] {
+				idSet[id] = true
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		rows, err := s.Pool.Query(ctx, `SELECT `+selectList(target)+` FROM `+schema.Ident(target.Name)+` WHERE id = ANY($1::uuid[])`, ids)
+		if err != nil {
+			return err
+		}
+		related, err := scanRecords(rows)
+		if err != nil {
+			return err
+		}
+		byID := map[string]Record{}
+		for _, r := range related {
+			byID[r["id"].(string)] = r
+		}
+		for _, it := range items {
+			id, _ := it[name].(string)
+			rel, ok := byID[id]
+			if !ok {
+				continue
+			}
+			exp, _ := it["expand"].(map[string]any)
+			if exp == nil {
+				exp = map[string]any{}
+				it["expand"] = exp
+			}
+			exp[name] = rel
+		}
+	}
+	return nil
+}
+
+// ---- view ----
+
+// Get mengambil satu record berdasarkan id.
+func (s *Service) Get(ctx context.Context, c *schema.Collection, id string, expandNames []string, allow Expander) (Record, error) {
+	if !IsUUID(id) {
+		return nil, ErrNotFound
+	}
+	if err := validateProjection(c, ListQuery{Expand: expandNames}); err != nil {
+		return nil, err
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT `+selectList(c)+` FROM `+schema.Ident(c.Name)+` WHERE id = $1`, id)
+	if err != nil {
+		return nil, err
+	}
+	items, err := scanRecords(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, ErrNotFound
+	}
+	if err := s.expand(ctx, c, items, expandNames, allow); err != nil {
+		return nil, err
+	}
+	return items[0], nil
+}
+
+// ---- tulis ----
+
+var emailPattern = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
+
+// writable menentukan field yang boleh diisi lewat API.
+func writable(c *schema.Collection, f schema.Field, superuser bool) bool {
+	switch {
+	case f.Name == "id" || f.Name == "created_at" || f.Name == "updated_at" || f.Name == "password_hash":
+		return false
+	case !f.System:
+		return true
+	case c.Type == schema.TypeAuth && f.Name == "email":
+		return true
+	case c.Type == schema.TypeAuth && f.Name == "verified":
+		return superuser
+	}
+	return false
+}
+
+// convert mengubah nilai JSON menjadi nilai SQL sesuai tipe field.
+func convert(f schema.Field, v any) (any, string) {
+	if v == nil {
+		if f.Type == schema.FieldBool {
+			return false, ""
+		}
+		return nil, ""
+	}
+	switch f.Type {
+	case schema.FieldText:
+		s, ok := v.(string)
+		if !ok {
+			return nil, "Harus berupa teks."
+		}
+		if f.Name == "email" {
+			s = strings.TrimSpace(s)
+			if s != "" && !emailPattern.MatchString(s) {
+				return nil, "Format email tidak valid."
+			}
+		}
+		if s == "" {
+			return nil, ""
+		}
+		return s, ""
+	case schema.FieldNumber:
+		switch n := v.(type) {
+		case float64:
+			return n, ""
+		case string:
+			if n == "" {
+				return nil, ""
+			}
+			if x, err := strconv.ParseFloat(n, 64); err == nil {
+				return x, ""
+			}
+		}
+		return nil, "Harus berupa angka."
+	case schema.FieldBool:
+		b, ok := v.(bool)
+		if !ok {
+			return nil, "Harus true atau false."
+		}
+		return b, ""
+	case schema.FieldDate:
+		s, ok := v.(string)
+		if !ok {
+			return nil, "Tanggal harus string RFC 3339."
+		}
+		if s == "" {
+			return nil, ""
+		}
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			return nil, "Format tanggal tidak valid (RFC 3339)."
+		}
+		return t, ""
+	case schema.FieldJSON:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, "JSON tidak valid."
+		}
+		return string(b), ""
+	case schema.FieldRelation:
+		s, ok := v.(string)
+		if !ok {
+			return nil, "Harus berupa id record."
+		}
+		if s == "" {
+			return nil, ""
+		}
+		if !IsUUID(s) {
+			return nil, "Id record tidak valid."
+		}
+		return s, ""
+	case schema.FieldSelect:
+		s, ok := v.(string)
+		if !ok {
+			return nil, "Harus berupa teks."
+		}
+		if s == "" {
+			return nil, ""
+		}
+		for _, o := range f.Options {
+			if o == s {
+				return s, ""
+			}
+		}
+		return nil, "Pilih salah satu opsi: " + strings.Join(f.Options, ", ") + "."
+	case schema.FieldFile:
+		s, ok := v.(string)
+		if !ok {
+			return nil, "Harus berupa nama file."
+		}
+		if s == "" {
+			return nil, ""
+		}
+		return s, ""
+	}
+	return nil, "Tipe field tidak dikenal."
+}
+
+// prepare memvalidasi body dan menghasilkan kolom → nilai. create=true mewajibkan field required.
+func prepare(c *schema.Collection, body map[string]any, create, superuser bool) (map[string]any, FieldErrors) {
+	errs := FieldErrors{}
+	values := map[string]any{}
+	known := map[string]bool{}
+
+	for _, f := range c.Fields {
+		known[f.Name] = true
+		raw, present := body[f.Name]
+		if !writable(c, f, superuser) {
+			if present && f.Name != "id" && f.Name != "created_at" && f.Name != "updated_at" {
+				errs[f.Name] = "Field ini tidak bisa diisi lewat API."
+			}
+			continue
+		}
+		if !present {
+			if create && f.Required && f.Type != schema.FieldBool {
+				errs[f.Name] = "Wajib diisi."
+			}
+			continue
+		}
+		v, msg := convert(f, raw)
+		if msg != "" {
+			errs[f.Name] = msg
+			continue
+		}
+		if v == nil && f.Required {
+			errs[f.Name] = "Wajib diisi."
+			continue
+		}
+		values[f.Name] = v
+	}
+
+	if c.Type == schema.TypeAuth {
+		known["password"], known["passwordConfirm"] = true, true
+		pw, hasPw := body["password"].(string)
+		if create && !hasPw {
+			errs["password"] = "Password wajib diisi."
+		} else if hasPw {
+			if len(pw) < auth.MinPasswordLen {
+				errs["password"] = fmt.Sprintf("Password minimal %d karakter.", auth.MinPasswordLen)
+			} else if confirm, ok := body["passwordConfirm"]; ok && confirm != pw {
+				errs["passwordConfirm"] = "Konfirmasi password tidak sama."
+			} else {
+				hash, err := auth.HashPassword(pw)
+				if err != nil {
+					errs["password"] = "Gagal memproses password."
+				} else {
+					values["password_hash"] = hash
+				}
+			}
+		}
+	}
+
+	for k := range body {
+		if !known[k] {
+			errs[k] = "Field tidak dikenal."
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errs
+	}
+	return values, nil
+}
+
+func translateWriteError(c *schema.Collection, err error) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return err
+	}
+	switch pgErr.Code {
+	case "23505": // unique_violation
+		if strings.Contains(pgErr.ConstraintName, "email") {
+			return FieldErrors{"email": "Email sudah dipakai."}
+		}
+		return FieldErrors{"id": "Nilai harus unik."}
+	case "23503": // foreign_key_violation
+		for _, f := range c.Fields {
+			if f.Type == schema.FieldRelation && strings.Contains(pgErr.ConstraintName, f.Name) {
+				return FieldErrors{f.Name: "Record tujuan tidak ditemukan."}
+			}
+		}
+		return FieldErrors{"relation": "Record tujuan tidak ditemukan."}
+	case "23502": // not_null_violation
+		return FieldErrors{pgErr.ColumnName: "Wajib diisi."}
+	}
+	return err
+}
+
+// Create menyimpan record baru.
+func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[string]any, superuser bool) (Record, error) {
+	values, errs := prepare(c, body, true, superuser)
+	if errs != nil {
+		return nil, errs
+	}
+	cols := make([]string, 0, len(values))
+	marks := make([]string, 0, len(values))
+	args := make([]any, 0, len(values))
+	for col, v := range values {
+		args = append(args, v)
+		cols = append(cols, schema.Ident(col))
+		marks = append(marks, fmt.Sprintf("$%d", len(args)))
+	}
+	q := `INSERT INTO ` + schema.Ident(c.Name)
+	if len(cols) == 0 {
+		q += ` DEFAULT VALUES`
+	} else {
+		q += ` (` + strings.Join(cols, ", ") + `) VALUES (` + strings.Join(marks, ", ") + `)`
+	}
+	rows, err := s.Pool.Query(ctx, q+` RETURNING `+selectList(c), args...)
+	if err != nil {
+		return nil, translateWriteError(c, err)
+	}
+	items, err := scanRecords(rows)
+	if err != nil {
+		return nil, translateWriteError(c, err)
+	}
+	return items[0], nil
+}
+
+// Update mengubah sebagian field record.
+func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, body map[string]any, superuser bool) (Record, error) {
+	if !IsUUID(id) {
+		return nil, ErrNotFound
+	}
+	values, errs := prepare(c, body, false, superuser)
+	if errs != nil {
+		return nil, errs
+	}
+	sets := []string{schema.Ident("updated_at") + " = now()"}
+	args := []any{id}
+	for col, v := range values {
+		args = append(args, v)
+		sets = append(sets, fmt.Sprintf("%s = $%d", schema.Ident(col), len(args)))
+	}
+	rows, err := s.Pool.Query(ctx,
+		`UPDATE `+schema.Ident(c.Name)+` SET `+strings.Join(sets, ", ")+` WHERE id = $1 RETURNING `+selectList(c), args...)
+	if err != nil {
+		return nil, translateWriteError(c, err)
+	}
+	items, err := scanRecords(rows)
+	if err != nil {
+		return nil, translateWriteError(c, err)
+	}
+	if len(items) == 0 {
+		return nil, ErrNotFound
+	}
+	return items[0], nil
+}
+
+// Delete menghapus record. Sesi & token milik record auth ikut dihapus di transaksi yang sama.
+func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string) error {
+	if !IsUUID(id) {
+		return ErrNotFound
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM `+schema.Ident(c.Name)+` WHERE id = $1`, id)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+				return ErrReferenced
+			}
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		if c.Type == schema.TypeAuth {
+			for _, table := range []string{"_sessions", "_auth_tokens"} {
+				if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE collection = $1 AND record_id = $2`, c.Name, id); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}

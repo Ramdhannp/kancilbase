@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"path"
 	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -107,26 +108,36 @@ func Applied(ctx context.Context, q interface {
 // Migrasi pengguna dijalankan lewat UpChecked.
 // Mengembalikan nama migrasi yang baru dijalankan.
 func Up(ctx context.Context, pool *pgxpool.Pool, migs []Migration) ([]string, error) {
-	return up(ctx, pool, migs, nil)
+	return up(ctx, pool, migs, runOptions{})
 }
 
 // check dijalankan di transaksi tiap file sebelum DDL-nya; error membatalkan file itu.
 type checkFunc func(ctx context.Context, tx pgx.Tx, m Migration, meta []MetaChange) error
 
-func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, check checkFunc) ([]string, error) {
+type runOptions struct {
+	// lockTimeout: batas menunggu migrasi lain; 0 = DefaultLockTimeout, <0 = tanpa batas.
+	lockTimeout time.Duration
+	// locked dijalankan sekali setelah lock didapat, sebelum file apa pun.
+	locked func(ctx context.Context, conn *pgxpool.Conn) error
+	check  checkFunc
+}
+
+func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts runOptions) ([]string, error) {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Release()
 
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, LockKey); err != nil {
-		return nil, fmt.Errorf("gagal mengambil advisory lock migrasi: %w", err)
+	timeout := opts.lockTimeout
+	if timeout == 0 {
+		timeout = DefaultLockTimeout
 	}
-	defer func() {
-		// Pakai context baru supaya lock tetap dilepas walau ctx dibatalkan.
-		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, LockKey)
-	}()
+	// Pemegang lock dibaca lewat pool (koneksi lain) bila waktu tunggu habis.
+	if err := acquireSessionLock(ctx, conn, timeout, pool); err != nil {
+		return nil, err
+	}
+	defer releaseSessionLock(conn)
 
 	if _, err := conn.Exec(ctx, createMigrationsTable); err != nil {
 		return nil, fmt.Errorf("gagal membuat tabel _migrations: %w", err)
@@ -134,6 +145,11 @@ func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, check checkFu
 	applied, err := Applied(ctx, conn)
 	if err != nil {
 		return nil, err
+	}
+	if opts.locked != nil {
+		if err := opts.locked(ctx, conn); err != nil {
+			return nil, err
+		}
 	}
 
 	var ran []string
@@ -152,8 +168,8 @@ func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, check checkFu
 		// Satu file = satu transaksi: DDL, metadata _collections, dan catatan _migrations
 		// berhasil bersama atau batal bersama, jadi file tidak pernah setengah jalan.
 		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if check != nil {
-				if err := check(ctx, tx, m, meta); err != nil {
+			if opts.check != nil {
+				if err := opts.check(ctx, tx, m, meta); err != nil {
 					return err
 				}
 			}

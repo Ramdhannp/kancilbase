@@ -44,6 +44,9 @@ type Service struct {
 	// nil = tidak menulis file (production: skema dikunci, rule dicatat di _logs).
 	Migrations *migrate.Generator
 	Logger     *slog.Logger
+	// LockTimeout: batas menunggu migrasi yang sedang berjalan sebelum perubahan skema
+	// ditolak dengan migrate.LockedError (0 = DefaultSchemaLockTimeout, <0 = tanpa batas).
+	LockTimeout time.Duration
 
 	cache cache
 }
@@ -53,6 +56,16 @@ func (s *Service) logger() *slog.Logger {
 		return s.Logger
 	}
 	return slog.Default()
+}
+
+// DefaultSchemaLockTimeout: batas menunggu migrasi lain untuk perubahan skema dari admin UI.
+const DefaultSchemaLockTimeout = 10 * time.Second
+
+func (s *Service) lockTimeout() time.Duration {
+	if s.LockTimeout != 0 {
+		return s.LockTimeout
+	}
+	return DefaultSchemaLockTimeout
 }
 
 // Result adalah hasil perubahan skema: collection terbaru dan SQL yang (akan) dijalankan.
@@ -183,7 +196,9 @@ func (s *Service) schemaTx(ctx context.Context, dryRun bool, res *Result, fn fun
 	}
 	defer func() { _ = raw.Rollback(ctx) }()
 	tx := &recordingTx{Tx: raw}
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrate.LockKey); err != nil {
+	// Menunggu migrasi yang sedang berjalan, tapi tidak tanpa batas: request admin UI
+	// dibalas "sedang dikunci" daripada menggantung.
+	if err := migrate.AcquireXactLock(ctx, raw, s.lockTimeout(), s.Pool); err != nil {
 		return err
 	}
 	record := s.Migrations != nil && !dryRun

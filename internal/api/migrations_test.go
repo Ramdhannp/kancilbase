@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/config"
+	"github.com/Ramdhannp/kancilbase/internal/migrate"
 )
 
 func TestRunMigrationsEndpointConfirmation(t *testing.T) {
@@ -103,5 +105,45 @@ func TestSchemaSettingsCustomMigrationsDir(t *testing.T) {
 	}
 	if code, _ := e.anon("GET", "/api/admin/settings/schema", nil); code != 401 {
 		t.Errorf("guard: %d", code)
+	}
+}
+
+func TestSchemaChangeWaitsForMigrationLock(t *testing.T) {
+	e := newEnv(t)
+	e.svc.LockTimeout = 150 * time.Millisecond
+	ctx := context.Background()
+	holder, err := e.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrate.LockKey); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.do("GET", "/api/admin/migrations/lock", nil); code != 200 || body["locked"] != true {
+		t.Fatalf("lock status: %d %v", code, body)
+	}
+
+	code, body := e.do("POST", "/api/admin/collections", map[string]any{"name": "posts"})
+	data, _ := body["data"].(map[string]any)
+	if code != 409 || data["code"] != "migration_locked" || data["holder"] == nil || e.tableExists("posts") {
+		t.Fatalf("locked create: %d %v", code, body)
+	}
+	if code, body := e.do("PATCH", "/api/admin/collections/users/rules", map[string]any{"rules": map[string]any{"list": "@public"}}); code != 409 {
+		t.Fatalf("locked rule update: %d %v", code, body)
+	}
+	// Dry run tidak butuh lock migrasi untuk rule.
+	if code, _ := e.do("PATCH", "/api/admin/collections/users/rules?dryRun=true", map[string]any{"rules": map[string]any{"list": "@public"}}); code != 200 {
+		t.Errorf("dry run rule update: %d", code)
+	}
+
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_unlock($1)`, migrate.LockKey); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := e.do("POST", "/api/admin/collections", map[string]any{"name": "posts"}); code != 201 {
+		t.Fatalf("after unlock: %d", code)
+	}
+	if code, body := e.do("GET", "/api/admin/migrations/lock", nil); code != 200 || body["locked"] != false {
+		t.Errorf("free: %d %v", code, body)
 	}
 }

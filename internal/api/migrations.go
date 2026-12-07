@@ -111,3 +111,14 @@ func (s *Server) runMigrations(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ran": ran})
 }
+
+// GET /api/admin/migrations/lock — apakah ada migrasi atau perubahan skema yang sedang
+// memegang lock, dan sesi mana yang memegangnya.
+func (s *Server) migrationLock(w http.ResponseWriter, r *http.Request) {
+	h, err := migrate.LockStatus(r.Context(), s.Pool)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"locked": h != nil, "holder": h})
+}

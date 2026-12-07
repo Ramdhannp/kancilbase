@@ -64,8 +64,16 @@ type Report struct {
 // DDL dengan jumlah baris dari data saat ini, perbandingan metadata "sebelum" dengan
 // _collections, lalu dry-run semua file berurutan di satu transaksi yang selalu di-ROLLBACK.
 func Preview(ctx context.Context, pool *pgxpool.Pool, migs []Migration) (*Report, error) {
+	return preview(ctx, pool, migs)
+}
+
+type beginner interface {
+	Begin(context.Context) (pgx.Tx, error)
+}
+
+func preview(ctx context.Context, db beginner, migs []Migration) (*Report, error) {
 	rep := &Report{Files: []FilePreview{}}
-	tx, err := pool.Begin(ctx)
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}

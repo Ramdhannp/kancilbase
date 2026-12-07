@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -52,6 +53,8 @@ type UpOptions struct {
 	ConfirmAll bool
 	// Force menjalankan file walau metadata "sebelum" berbeda dengan database.
 	Force bool
+	// LockTimeout: batas menunggu migrasi lain; 0 = DefaultLockTimeout, <0 = tanpa batas.
+	LockTimeout time.Duration
 }
 
 func (o UpOptions) confirmed(name string) bool {
@@ -81,41 +84,50 @@ func (o UpOptions) needsGuard(fp FilePreview) string {
 	return ""
 }
 
-// UpChecked menjalankan migrasi pengguna dengan pengaman: semua file pending dipratinjau
-// dulu (dry-run). Bila ada file yang akan gagal, drift, destruktif tanpa konfirmasi, atau
-// konflik metadata tanpa Force, tidak ada satu file pun yang dijalankan. Pemeriksaan
-// diulang di transaksi tiap file supaya perubahan database di antara pratinjau dan
-// eksekusi tetap tertangkap.
+// UpChecked menjalankan migrasi pengguna dengan pengaman: setelah lock migrasi didapat,
+// semua file pending dipratinjau dulu (dry-run). Bila ada file yang akan gagal, drift,
+// destruktif tanpa konfirmasi, atau konflik metadata tanpa Force, tidak ada satu file pun
+// yang dijalankan. Pemeriksaan diulang di transaksi tiap file.
 func UpChecked(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts UpOptions) ([]string, error) {
-	rep, err := Preview(ctx, pool, migs)
-	if err != nil {
-		return nil, err
-	}
-	var held []FilePreview
-	for _, fp := range rep.Files {
-		switch {
-		case fp.Status == "drift":
-			return nil, fmt.Errorf("%w: %s", ErrChecksumMismatch, fp.File)
-		case fp.DryRun == "failed":
-			return nil, fmt.Errorf("%w: %s: %s", ErrWouldFail, fp.File, fp.Error)
-		case opts.needsGuard(fp) != "":
-			held = append(held, fp)
-		}
-	}
-	if len(held) > 0 {
-		return nil, &ConfirmationRequired{Files: held}
-	}
-	return up(ctx, pool, migs, func(ctx context.Context, tx pgx.Tx, m Migration, meta []MetaChange) error {
-		fp := FilePreview{File: m.Name}
-		_, fp.Destructive = headerInfo(m.SQL)
-		fp.Impacts = analyzeDDL(ctx, tx, m.SQL)
-		fp.Conflicts, _ = compareMetadata(ctx, tx, meta)
-		if HasDanger(fp.Impacts) {
-			fp.Destructive = true
-		}
-		if opts.needsGuard(fp) != "" {
-			return &ConfirmationRequired{Files: []FilePreview{fp}}
-		}
-		return nil
+	return up(ctx, pool, migs, runOptions{
+		lockTimeout: opts.LockTimeout,
+		// Pratinjau berjalan di bawah lock yang sama dengan eksekusi, jadi tidak ada migrasi
+		// lain yang bisa menyelip di antaranya.
+		locked: func(ctx context.Context, conn *pgxpool.Conn) error {
+			rep, err := preview(ctx, conn, migs)
+			if err != nil {
+				return err
+			}
+			var held []FilePreview
+			for _, fp := range rep.Files {
+				switch {
+				case fp.Status == "drift":
+					return fmt.Errorf("%w: %s", ErrChecksumMismatch, fp.File)
+				case fp.DryRun == "failed":
+					return fmt.Errorf("%w: %s: %s", ErrWouldFail, fp.File, fp.Error)
+				case opts.needsGuard(fp) != "":
+					held = append(held, fp)
+				}
+			}
+			if len(held) > 0 {
+				return &ConfirmationRequired{Files: held}
+			}
+			return nil
+		},
+		// Diperiksa ulang di transaksi file: perubahan skema dari luar migrasi (mis. SQL
+		// manual) tetap tertangkap.
+		check: func(ctx context.Context, tx pgx.Tx, m Migration, meta []MetaChange) error {
+			fp := FilePreview{File: m.Name}
+			_, fp.Destructive = headerInfo(m.SQL)
+			fp.Impacts = analyzeDDL(ctx, tx, m.SQL)
+			fp.Conflicts, _ = compareMetadata(ctx, tx, meta)
+			if HasDanger(fp.Impacts) {
+				fp.Destructive = true
+			}
+			if opts.needsGuard(fp) != "" {
+				return &ConfirmationRequired{Files: []FilePreview{fp}}
+			}
+			return nil
+		},
 	})
 }

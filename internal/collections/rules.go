@@ -133,6 +133,13 @@ func (s *Service) UpdateRulesWithMigration(ctx context.Context, idOrName string,
 		return nil, nil, "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if !dryRun {
+		// Lock migrasi diambil sebelum row lock _collections (urutan yang sama dengan migrasi)
+		// supaya perubahan rule tidak menyelip di tengah migrasi dan tidak deadlock.
+		if err := migrate.AcquireXactLock(ctx, tx, s.lockTimeout(), s.Pool); err != nil {
+			return nil, nil, "", err
+		}
+	}
 
 	c, err := scan(tx.QueryRow(ctx, `SELECT `+selectCols+` FROM _collections WHERE id::text = $1 OR name = $1 FOR UPDATE`, idOrName))
 	if errors.Is(err, pgx.ErrNoRows) {

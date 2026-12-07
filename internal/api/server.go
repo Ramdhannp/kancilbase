@@ -95,6 +95,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/migrations/preview", s.previewMigrations)
 	admin.HandleFunc("POST /api/admin/migrations/run", s.runMigrations)
 	admin.HandleFunc("GET /api/admin/settings/schema", s.getSchemaSettings)
+	admin.HandleFunc("GET /api/admin/migrations/lock", s.migrationLock)
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
@@ -163,7 +164,12 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 	var ferrs records.FieldErrors
 	var needConfirm *collections.ConfirmationRequiredError
 	var needMigConfirm *migrate.ConfirmationRequired
+	var locked *migrate.LockedError
 	switch {
+	case errors.As(err, &locked):
+		// Sementara: klien boleh mencoba lagi setelah migrasi yang memegang lock selesai.
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusConflict, locked.Error(), map[string]any{"code": "migration_locked", "holder": locked.Holder})
 	case errors.As(err, &needConfirm):
 		res := needConfirm.Result
 		writeError(w, http.StatusConflict, needConfirm.Error(), map[string]any{

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus } from "lucide-react";
+import { CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus, Trash2 } from "lucide-react";
 import { initialCollections, initialRuleLogs } from "@/data/mock";
 import { migrations as initialMigrations, type Migration } from "@/data/migrations";
 import type { Collection, RuleLogEntry } from "@/data/types";
@@ -18,6 +18,7 @@ import { AdminLayout } from "@/components/AdminLayout";
 import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
+import { DeleteCollectionDialog } from "@/components/DeleteCollectionDialog";
 import { CollectionFormDialog, type CollectionFormMode, type CollectionFormResult } from "@/components/CollectionFormDialog";
 import { RecordsTable } from "@/components/RecordsTable";
 import { FieldsView } from "@/components/FieldsView";
@@ -80,6 +81,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("records");
   const [menuOpen, setMenuOpen] = useState(false);
   const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
+  const [deleting, setDeleting] = useState<Collection | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [session, setSession] = useState<AdminSession | null>(loadSession);
   const [setupNeeded, setSetupNeeded] = useState(needsSetup);
@@ -178,6 +180,17 @@ export default function App() {
       setNotice(`Collection ${old.name} diganti menjadi ${result.name}.`);
     }
     setFormMode(null);
+  }
+
+  function handleDelete(target: Collection) {
+    const rest = collections.filter((c) => c.id !== target.id);
+    setCollections(rest);
+    if (selectedId === target.id) {
+      setSelectedId((rest.find((c) => !c.isSystem) ?? rest[0]).id);
+      setTab("records");
+    }
+    setDeleting(null);
+    setNotice(`Collection ${target.name} dihapus.`);
   }
 
   // Semua halaman admin butuh sesi superuser; hash tujuan dipertahankan sampai login berhasil.
@@ -412,6 +425,15 @@ export default function App() {
                   <Pencil aria-hidden="true" />
                   Ubah nama
                 </Button>
+                <Button
+                  className="text-danger hover:text-danger"
+                  onClick={() => setDeleting(selected)}
+                  disabled={selected.isSystem || !canEditSchema}
+                  title={selected.isSystem ? "Collection sistem tidak bisa dihapus" : !canEditSchema ? SCHEMA_LOCKED_REASON : undefined}
+                >
+                  <Trash2 aria-hidden="true" />
+                  Hapus
+                </Button>
               </div>
               <div role="tablist" aria-label="Bagian collection" className="mt-3 -mb-px flex gap-1 overflow-x-auto">
                 {tabs.map((t) => (
@@ -478,6 +500,7 @@ export default function App() {
         </>
       )}
 
+      <DeleteCollectionDialog collection={deleting} collections={collections} env={schemaSettings.env} onClose={() => setDeleting(null)} onConfirm={handleDelete} />
       <CollectionFormDialog mode={formMode} collections={collections} onClose={() => setFormMode(null)} onSubmit={handleFormSubmit} />
 
       <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-50">

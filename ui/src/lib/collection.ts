@@ -73,6 +73,15 @@ export function renameTableSql(from: string, to: string): string {
   return `ALTER TABLE ${q(from)} RENAME TO ${q(to)};`;
 }
 
+export function dropTableSql(name: string): string {
+  return `DROP TABLE ${q(name)};`;
+}
+
+/** Field relation di collection lain yang menunjuk ke `name` (mencegah DROP TABLE karena foreign key). */
+export function incomingRelations(name: string, collections: Collection[]): { collection: string; field: string }[] {
+  return collections.flatMap((c) => (c.name === name ? [] : c.fields.filter((f) => f.type === "relation" && f.relationTo === name).map((f) => ({ collection: c.name, field: f.name }))));
+}
+
 // ---- Field ----
 
 export const FIELD_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;

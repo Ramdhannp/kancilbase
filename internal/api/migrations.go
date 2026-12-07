@@ -1,11 +1,14 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
 func (s *Server) migrationsDir() string {
@@ -23,30 +26,40 @@ func (s *Server) userMigrations() ([]migrate.Migration, error) {
 	return config.ReadMigrations(s.migrationsDir())
 }
 
-// schemaSettings adalah pengaturan skema yang berlaku (hanya-baca; diatur lewat flag, env,
-// atau kancil.json saat server dijalankan).
+// schemaSettings adalah pengaturan skema yang berlaku. Mode lingkungan dan folder migrasi
+// diatur lewat flag, env, atau kancil.json; hanya izin perubahan skema di production yang
+// bisa diubah dari admin UI.
 type schemaSettings struct {
-	Env                 string `json:"env"`
-	AllowSchemaChanges  bool   `json:"allowSchemaChanges"`
-	WriteMigrationFiles bool   `json:"writeMigrationFiles"`
-	MigrationsDir       string `json:"migrationsDir"`
-	MigrationsDirSource string `json:"migrationsDirSource"`
-	MigrationsDirExists bool   `json:"migrationsDirExists"`
-	MigrationFiles      int    `json:"migrationFiles"`
-	ConfigFile          string `json:"configFile,omitempty"`
+	Env                            string     `json:"env"`
+	AllowSchemaChanges             bool       `json:"allowSchemaChanges"`
+	AllowSchemaChangesInProduction bool       `json:"allowSchemaChangesInProduction"`
+	ChangedAt                      *time.Time `json:"changedAt,omitempty"`
+	ChangedBy                      string     `json:"changedBy,omitempty"`
+	WriteMigrationFiles            bool       `json:"writeMigrationFiles"`
+	MigrationsDir                  string     `json:"migrationsDir"`
+	MigrationsDirSource            string     `json:"migrationsDirSource"`
+	MigrationsDirExists            bool       `json:"migrationsDirExists"`
+	MigrationFiles                 int        `json:"migrationFiles"`
+	ConfigFile                     string     `json:"configFile,omitempty"`
 }
 
-// GET /api/admin/settings/schema — mode lingkungan dan folder migrasi yang dipakai server.
-func (s *Server) getSchemaSettings(w http.ResponseWriter, r *http.Request) {
+func (s *Server) schemaSettings(r *http.Request) (schemaSettings, error) {
+	lock, err := s.Collections.SchemaLock(r.Context())
+	if err != nil {
+		return schemaSettings{}, err
+	}
 	out := schemaSettings{
-		Env:                 config.EnvDev,
-		AllowSchemaChanges:  s.Collections.AllowSchemaChanges,
-		WriteMigrationFiles: s.Collections.Migrations != nil,
-		MigrationsDir:       s.migrationsDir(),
-		MigrationsDirSource: "default",
+		Env:                            lock.Env,
+		AllowSchemaChanges:             lock.Allowed,
+		AllowSchemaChangesInProduction: lock.AllowInProduction,
+		ChangedAt:                      lock.ChangedAt,
+		ChangedBy:                      lock.ChangedBy,
+		WriteMigrationFiles:            s.Collections.Migrations != nil,
+		MigrationsDir:                  s.migrationsDir(),
+		MigrationsDirSource:            "default",
 	}
 	if c := s.Config; c != nil {
-		out.Env, out.MigrationsDirSource, out.ConfigFile = c.Env, c.MigrationsDirSource, c.ConfigFile
+		out.MigrationsDirSource, out.ConfigFile = c.MigrationsDirSource, c.ConfigFile
 	} else if s.MigrationsDir != "" {
 		out.MigrationsDirSource = "server"
 	}
@@ -55,11 +68,48 @@ func (s *Server) getSchemaSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	migs, err := s.userMigrations()
 	if err != nil {
+		return schemaSettings{}, err
+	}
+	out.MigrationFiles = len(migs)
+	return out, nil
+}
+
+// GET /api/admin/settings/schema — mode lingkungan, kunci skema, dan folder migrasi.
+func (s *Server) getSchemaSettings(w http.ResponseWriter, r *http.Request) {
+	out, err := s.schemaSettings(r)
+	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
-	out.MigrationFiles = len(migs)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// PATCH /api/admin/settings/schema  body: { "allowSchemaChangesInProduction": true }
+// Membuka/mengunci perubahan skema dari admin UI di production (dicatat di _logs). Setting
+// lain dibaca dari konfigurasi server dan ditolak di sini.
+func (s *Server) updateSchemaSettings(w http.ResponseWriter, r *http.Request) {
+	var body map[string]json.RawMessage
+	if err := decodeJSON(w, r, &body); err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	raw, ok := body["allowSchemaChangesInProduction"]
+	for k := range body {
+		if k != "allowSchemaChangesInProduction" {
+			s.handleError(w, r, &schema.ValidationError{Field: k, Message: "“" + k + "” diatur lewat flag, variabel lingkungan, atau kancil.json, bukan dari admin UI."})
+			return
+		}
+	}
+	var allow bool
+	if !ok || json.Unmarshal(raw, &allow) != nil {
+		s.handleError(w, r, &schema.ValidationError{Field: "allowSchemaChangesInProduction", Message: "Wajib diisi true atau false."})
+		return
+	}
+	if _, err := s.Collections.SetAllowInProduction(r.Context(), allow, s.actor(r)); err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	s.getSchemaSettings(w, r)
 }
 
 // GET /api/admin/migrations/preview — dampak migrasi yang belum dijalankan (dry-run, tanpa

@@ -25,7 +25,7 @@ var (
 	// ErrFieldNotFound: field tidak ada di collection.
 	ErrFieldNotFound = errors.New("Field tidak ditemukan.")
 	// ErrSchemaLocked: perubahan skema dimatikan (mode production).
-	ErrSchemaLocked = errors.New("Perubahan skema dimatikan di mode production. Jalankan migrasi lewat `kancil migrate up`.")
+	ErrSchemaLocked = errors.New("Perubahan skema dimatikan di mode production. Jalankan migrasi lewat `kancil migrate up`, atau aktifkan sementara di Migrasi → Pengaturan mode.")
 )
 
 // ConflictError: permintaan valid tapi bertentangan dengan keadaan data (HTTP 409).
@@ -36,7 +36,10 @@ func (e *ConflictError) Error() string { return e.Message }
 // Service adalah akses ke collection.
 type Service struct {
 	Pool *pgxpool.Pool
-	// AllowSchemaChanges false = create/rename/delete ditolak (default di production).
+	// Env: "dev" (skema bebas diubah) atau "production" (dikunci kecuali diizinkan eksplisit
+	// lewat SetAllowInProduction). Kosong = pakai AllowSchemaChanges.
+	Env string
+	// AllowSchemaChanges false = create/rename/delete ditolak. Hanya dipakai bila Env kosong.
 	AllowSchemaChanges bool
 	// CacheTTL umur maksimum cache collection untuk jalur REST (0 = DefaultCacheTTL).
 	CacheTTL time.Duration
@@ -187,8 +190,13 @@ type recordingTx struct {
 // Bila Migrations diisi (mode dev), DDL yang dijalankan beserta diff metadata _collections
 // ditulis menjadi file migrasi setelah COMMIT; path-nya dikembalikan di res.Migration.
 func (s *Service) schemaTx(ctx context.Context, dryRun bool, res *Result, fn func(tx pgx.Tx) error) error {
-	if !s.AllowSchemaChanges && !dryRun {
-		return ErrSchemaLocked
+	// Cek cepat sebelum menunggu lock; dicek ulang di dalam transaksi.
+	if !dryRun {
+		if ok, err := s.schemaChangesAllowed(ctx, s.Pool); err != nil {
+			return err
+		} else if !ok {
+			return ErrSchemaLocked
+		}
 	}
 	raw, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -200,6 +208,13 @@ func (s *Service) schemaTx(ctx context.Context, dryRun bool, res *Result, fn fun
 	// dibalas "sedang dikunci" daripada menggantung.
 	if err := migrate.AcquireXactLock(ctx, raw, s.lockTimeout(), s.Pool); err != nil {
 		return err
+	}
+	if !dryRun {
+		if ok, err := s.schemaChangesAllowed(ctx, tx); err != nil {
+			return err
+		} else if !ok {
+			return ErrSchemaLocked
+		}
 	}
 	record := s.Migrations != nil && !dryRun
 	var before []*schema.Collection

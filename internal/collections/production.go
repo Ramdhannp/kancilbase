@@ -1,0 +1,142 @@
+package collections
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/jackc/pgx/v5"
+)
+
+// Mode lingkungan (sama dengan config.EnvDev / config.EnvProduction).
+const (
+	EnvDev        = "dev"
+	EnvProduction = "production"
+)
+
+// SchemaSettingsKey adalah kunci di _settings untuk izin perubahan skema di production.
+const SchemaSettingsKey = "schema"
+
+// SchemaLockChangeKind menandai entri _logs saat izin perubahan skema di production diubah.
+const SchemaLockChangeKind = "schema_lock_change"
+
+// SchemaLockState adalah status kunci perubahan skema saat ini.
+type SchemaLockState struct {
+	Env string `json:"env"`
+	// Allowed: perubahan collection/field dari admin UI diizinkan sekarang.
+	Allowed bool `json:"allowed"`
+	// AllowInProduction: setting eksplisit di _settings (hanya berlaku di production).
+	AllowInProduction bool       `json:"allowInProduction"`
+	ChangedAt         *time.Time `json:"changedAt,omitempty"`
+	ChangedBy         string     `json:"changedBy,omitempty"`
+}
+
+type schemaSetting struct {
+	AllowChangesInProduction bool       `json:"allowChangesInProduction"`
+	ChangedAt                *time.Time `json:"changedAt,omitempty"`
+	ChangedBy                string     `json:"changedBy,omitempty"`
+}
+
+func readSchemaSetting(ctx context.Context, q queryer) (schemaSetting, error) {
+	var raw []byte
+	var st schemaSetting
+	err := q.QueryRow(ctx, `SELECT value FROM _settings WHERE key = $1`, SchemaSettingsKey).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	// Nilai rusak dibaca sebagai "tidak diizinkan": kunci production gagal tertutup.
+	_ = json.Unmarshal(raw, &st)
+	return st, nil
+}
+
+// env: mode lingkungan efektif. Env kosong = perilaku lama berdasarkan AllowSchemaChanges.
+func (s *Service) env() string {
+	switch s.Env {
+	case EnvDev, EnvProduction:
+		return s.Env
+	}
+	if s.AllowSchemaChanges {
+		return EnvDev
+	}
+	return EnvProduction
+}
+
+// schemaChangesAllowed dibaca di transaksi perubahan (setelah lock migrasi), jadi izin yang
+// dicabut saat request sedang menunggu tetap dihormati.
+func (s *Service) schemaChangesAllowed(ctx context.Context, q queryer) (bool, error) {
+	if s.Env == "" {
+		return s.AllowSchemaChanges, nil
+	}
+	if s.Env == EnvDev {
+		return true, nil
+	}
+	st, err := readSchemaSetting(ctx, q)
+	return st.AllowChangesInProduction, err
+}
+
+// SchemaLock mengembalikan status kunci perubahan skema.
+func (s *Service) SchemaLock(ctx context.Context) (SchemaLockState, error) {
+	out := SchemaLockState{Env: s.env()}
+	st, err := readSchemaSetting(ctx, s.Pool)
+	if err != nil {
+		return out, err
+	}
+	out.AllowInProduction, out.ChangedAt, out.ChangedBy = st.AllowChangesInProduction, st.ChangedAt, st.ChangedBy
+	out.Allowed, err = s.schemaChangesAllowed(ctx, s.Pool)
+	return out, err
+}
+
+// SetAllowInProduction menyimpan izin perubahan skema dari admin UI di production dan
+// mencatatnya di _logs (level warn saat dibuka). Di dev setting tetap disimpan tetapi
+// tidak berpengaruh sampai server berjalan sebagai production.
+func (s *Service) SetAllowInProduction(ctx context.Context, allow bool, actor Actor) (SchemaLockState, error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return SchemaLockState{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Lock migrasi: perubahan skema yang sedang berjalan selesai dulu dengan izin lama.
+	if err := migrate.AcquireXactLock(ctx, tx, s.lockTimeout(), s.Pool); err != nil {
+		return SchemaLockState{}, err
+	}
+	prev, err := readSchemaSetting(ctx, tx)
+	if err != nil {
+		return SchemaLockState{}, err
+	}
+	if prev.AllowChangesInProduction != allow {
+		now := time.Now().UTC()
+		st := schemaSetting{AllowChangesInProduction: allow, ChangedAt: &now, ChangedBy: actor.Display}
+		raw, _ := json.Marshal(st)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO _settings (key, value, updated_at) VALUES ($1, $2, now())
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, SchemaSettingsKey, raw); err != nil {
+			return SchemaLockState{}, err
+		}
+		level, msg := "info", "Perubahan skema dari admin UI di production dikunci kembali"
+		if allow {
+			level, msg = "warn", "Perubahan skema dari admin UI di production diizinkan"
+		}
+		data, _ := json.Marshal(map[string]any{"kind": SchemaLockChangeKind, "allow": allow, "env": s.env(), "actor": actor.Display})
+		var actorID any
+		if actor.ID != "" {
+			actorID = actor.ID
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO _logs (level, message, actor_collection, actor_id, data) VALUES ($1, $2, NULLIF($3, ''), $4::uuid, $5)`,
+			level, msg, actor.Collection, actorID, data); err != nil {
+			return SchemaLockState{}, err
+		}
+		if _, err := tx.Exec(ctx, `SELECT pg_notify($1, '')`, SchemaChannel); err != nil {
+			return SchemaLockState{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return SchemaLockState{}, err
+	}
+	return s.SchemaLock(ctx)
+}

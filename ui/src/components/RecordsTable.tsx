@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, KeyRound, Plus, Search, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, KeyRound, ListFilter, Plus, Search, Trash2, X } from "lucide-react";
 import type { Collection, CollectionRecord, Field, RecordValue } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,6 +7,8 @@ import { FieldTypeIcon } from "@/components/FieldTypeIcon";
 import { RecordCell } from "@/components/RecordCell";
 import { RecordFormSheet, type RecordFormMode } from "@/components/RecordFormSheet";
 import { DeleteRecordsDialog } from "@/components/DeleteRecordsDialog";
+import { FilterSortControls } from "@/components/FilterSortControls";
+import { evalRule, parseRule, RuleSyntaxError, type Node } from "@/lib/ruleEval";
 import { cn } from "@/lib/utils";
 
 const PER_PAGE_OPTIONS = [10, 25, 50];
@@ -48,20 +50,36 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortState>({ field: "created_at", dir: "desc" });
   const [page, setPage] = useState(1);
+  // Filter tiruan dengan sintaks parameter ?filter= API (mis. status = 'published' && views > 10).
+  const [filter, setFilter] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
   const [perPage, setPerPage] = useState(PER_PAGE_OPTIONS[0]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [formMode, setFormMode] = useState<RecordFormMode | null>(null);
   const [deleting, setDeleting] = useState<CollectionRecord[] | null>(null);
 
+  const { filterNode, filterError } = useMemo((): { filterNode: Node | null; filterError: string | null } => {
+    if (!filter.trim()) return { filterNode: null, filterError: null };
+    try {
+      const node = parseRule(filter);
+      // Cek nama field sekali dengan record kosong; error field tak dikenal muncul di sini, bukan saat render.
+      evalRule(node, { collections, collection, record: {} as CollectionRecord, auth: null });
+      return { filterNode: node, filterError: null };
+    } catch (e) {
+      return { filterNode: null, filterError: e instanceof RuleSyntaxError ? e.message : "Filter tidak valid." };
+    }
+  }, [filter, collection, collections]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const rows = q ? collection.records.filter((r) => matchesQuery(r, columns, q)) : [...collection.records];
+    let rows = q ? collection.records.filter((r) => matchesQuery(r, columns, q)) : [...collection.records];
+    if (filterNode) rows = rows.filter((r) => evalRule(filterNode, { collections, collection, record: r, auth: null }));
     rows.sort((a, b) => {
       const result = compareValues(a[sort.field], b[sort.field]);
       return sort.dir === "asc" ? result : -result;
     });
     return rows;
-  }, [collection.records, columns, query, sort]);
+  }, [collection, collections, columns, query, sort, filterNode]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / perPage));
   const currentPage = Math.min(page, totalPages);
@@ -142,8 +160,18 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
             className="pl-8"
           />
         </div>
+        <Button
+          onClick={() => setFilterOpen((o) => !o)}
+          aria-expanded={filterOpen}
+          aria-controls="records-filter"
+          className={cn(filterNode && "border-primary/40 text-primary")}
+        >
+          <ListFilter aria-hidden="true" />
+          Filter
+          {filterNode && <span className="rounded-full bg-primary-soft px-1.5 font-mono text-[11px]">aktif</span>}
+        </Button>
         <p className="text-xs text-fg-muted">
-          {query ? (
+          {query || filterNode ? (
             <>
               <span className="font-mono text-fg">{filtered.length}</span> dari {collection.records.length} record cocok
             </>
@@ -171,6 +199,45 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
           </Button>
         </div>
       </div>
+
+      {filterOpen && (
+        <div id="records-filter" className="space-y-3 border-b border-border bg-surface-muted px-4 py-3">
+          <FilterSortControls
+            key={collection.id}
+            collection={collection}
+            filter={filter}
+            sort=""
+            showSort={false}
+            onFilterChange={(v) => {
+              setFilter(v);
+              setPage(1);
+            }}
+            onSortChange={() => {}}
+          />
+          {filterError && (
+            <p role="alert" className="text-xs text-danger">
+              {filterError}
+            </p>
+          )}
+        </div>
+      )}
+      {!filterOpen && filterNode && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-primary-soft/50 px-4 py-1.5 text-xs">
+          <ListFilter className="size-3.5 text-primary" aria-hidden="true" />
+          <code className="min-w-0 flex-1 truncate font-mono text-fg">{filter}</code>
+          <button
+            type="button"
+            onClick={() => {
+              setFilter("");
+              setPage(1);
+            }}
+            className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+          >
+            <X className="size-3" aria-hidden="true" />
+            Hapus filter
+          </button>
+        </div>
+      )}
 
       {/* Grid: scroll horizontal & vertikal hanya di dalam area ini */}
       <div className="min-h-0 flex-1 overflow-auto bg-surface">
@@ -268,9 +335,9 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
 
         {pageRows.length === 0 && (
           <div className="flex flex-col items-center justify-center gap-1 px-4 py-16 text-center">
-            <p className="text-sm font-medium text-fg">{query ? "Tidak ada record yang cocok" : "Belum ada record"}</p>
+            <p className="text-sm font-medium text-fg">{query || filterNode ? "Tidak ada record yang cocok" : "Belum ada record"}</p>
             <p className="text-xs text-fg-muted">
-              {query ? "Coba kata kunci lain atau kosongkan pencarian." : `Collection ${collection.name} masih kosong.`}
+              {query || filterNode ? "Coba kata kunci atau filter lain, atau kosongkan keduanya." : `Collection ${collection.name} masih kosong.`}
             </p>
           </div>
         )}

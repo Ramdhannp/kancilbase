@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -65,4 +66,30 @@ func VerifyPassword(password, encoded string) (bool, error) {
 	}
 	got := argon2.IDKey([]byte(password), salt, time, memory, threads, uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
+}
+
+// MaxPasswordBytes batas panjang password yang diproses (mencegah input raksasa ke argon2).
+const MaxPasswordBytes = 1024
+
+// NeedsRehash true bila hash dibuat dengan parameter selain yang sekarang dipakai: setelah
+// login berhasil hash sebaiknya diperbarui.
+func NeedsRehash(encoded string) bool {
+	parts := strings.Split(encoded, "$")
+	if len(parts) != 6 || parts[1] != "argon2id" {
+		return true
+	}
+	return parts[2] != fmt.Sprintf("v=%d", argon2.Version) ||
+		parts[3] != fmt.Sprintf("m=%d,t=%d,p=%d", argonMemory, argonTime, argonThreads)
+}
+
+var (
+	dummyOnce sync.Once
+	dummyHash string
+)
+
+// VerifyDummy menghabiskan waktu yang sama dengan VerifyPassword untuk akun yang tidak ada,
+// supaya keberadaan email tidak bisa ditebak dari lama respons.
+func VerifyDummy(password string) {
+	dummyOnce.Do(func() { dummyHash, _ = HashPassword("kancilbase-dummy-password") })
+	_, _ = VerifyPassword(password, dummyHash)
 }

@@ -27,3 +27,14 @@ func TestHashAndVerify(t *testing.T) {
 		t.Fatal("expected error for bad hash")
 	}
 }
+
+func TestNeedsRehash(t *testing.T) {
+	h, _ := HashPassword("abc")
+	if NeedsRehash(h) {
+		t.Fatal("hash baru tidak perlu rehash")
+	}
+	if !NeedsRehash(strings.Replace(h, "t=2", "t=1", 1)) || !NeedsRehash("bcrypt$xx") {
+		t.Fatal("parameter lama harus rehash")
+	}
+}
+

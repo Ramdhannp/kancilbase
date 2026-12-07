@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Ramdhannp/kancilbase/internal/auth"
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
@@ -60,6 +61,14 @@ type Server struct {
 	HookTimeout time.Duration
 	// Realtime broker SSE (nil = /api/realtime tidak aktif). Buat dengan NewRealtimeBroker.
 	Realtime *realtime.Broker
+	// JWTSecret penandatangan access token (≥ 32 byte). Kosong = secret bersama di _settings,
+	// dibuat otomatis sekali dan dipakai semua instance.
+	JWTSecret []byte
+	secretMu  sync.Mutex
+	secret    []byte
+	// LoginLimiter pembatas login gagal (nil = bawaan: 5 kali per 60 detik per IP + email).
+	LoginLimiter *auth.LoginLimiter
+	limiterOnce  sync.Once
 }
 
 // NewRealtimeBroker broker SSE yang memakai rule view collection (lewat compiler SQL) untuk
@@ -141,6 +150,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/admin/", s.adminGuard(withConfirmation(admin)))
 
 	s.registerCollectionRoutes(mux)
+	mux.HandleFunc("POST "+collectionPrefix+"/auth-with-password", s.authWithPassword)
 
 	// Endpoint kustom (routerAdd) mengisi semua path yang tidak dipakai route bawaan.
 	mux.HandleFunc("/", s.customRoutes)

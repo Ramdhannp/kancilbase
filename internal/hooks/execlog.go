@@ -18,6 +18,7 @@ const (
 	ExecOK      = "ok"
 	ExecError   = "error"
 	ExecTimeout = "timeout"
+	ExecSkipped = "skipped"
 )
 
 // Execution satu pemanggilan handler hook, endpoint kustom, atau job cron.
@@ -105,7 +106,7 @@ func (l *ExecLog) List(status, file string, limit int) []Execution {
 // HookExecKind penanda baris _logs berisi eksekusi hook yang gagal.
 const HookExecKind = "hook_exec"
 
-// LogsSink menulis eksekusi yang gagal (error/timeout) ke _logs memakai pool, bukan transaksi
+// LogsSink menulis eksekusi yang gagal (error/timeout; skipped sebagai warn) ke _logs memakai pool, bukan transaksi
 // operasi, sehingga catatannya tetap ada walau operasinya di-ROLLBACK. Eksekusi sukses hanya
 // disimpan di memori supaya tidak menambah tulisan di setiap request.
 func LogsSink(pool *pgxpool.Pool, logger *slog.Logger) func(context.Context, Execution) {
@@ -122,8 +123,12 @@ func LogsSink(pool *pgxpool.Pool, logger *slog.Logger) func(context.Context, Exe
 		}{HookExecKind, ex})
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		if _, err := pool.Exec(c, `INSERT INTO _logs (level, message, latency_ms, data) VALUES ('error', $1, $2, $3)`,
-			"hook "+ex.Status+": "+ex.Target, ex.DurationMs, data); err != nil {
+		level := "error"
+		if ex.Status == ExecSkipped {
+			level = "warn"
+		}
+		if _, err := pool.Exec(c, `INSERT INTO _logs (level, message, latency_ms, data) VALUES ($1, $2, $3, $4)`,
+			level, "hook "+ex.Status+": "+ex.Target, ex.DurationMs, data); err != nil {
 			logger.Error("gagal menulis log hook", "err", err)
 		}
 	}

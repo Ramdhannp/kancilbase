@@ -238,7 +238,11 @@ func (rt *Runtime) RunCron(ctx context.Context, job Registration, scheduledAt ti
 	e := ex.vm.NewObject()
 	_ = e.Set("name", job.Name)
 	_ = e.Set("scheduledAt", scheduledAt.UTC().Format(time.RFC3339))
-	err = rt.track(ctx, ex, job, Execution{Target: "cron " + job.Name, Actor: "cron"}, func() error {
+	actor := metaFrom(ctx).Actor // "superuser" bila dipicu "Jalankan sekarang"
+	if actor == "" {
+		actor = "cron"
+	}
+	err = rt.track(ctx, ex, job, Execution{Target: "cron " + job.Name, Actor: actor}, func() error {
 		_, err := fns[job.Index](goja.Undefined(), e)
 		return err
 	}, true)

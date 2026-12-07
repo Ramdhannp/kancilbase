@@ -34,6 +34,8 @@ type CronResult struct {
 	Error       string
 	Output      []string
 	Duration    time.Duration
+	Trigger     string
+	Warning     string
 }
 
 // Scheduler menjalankan job cronAdd setiap menit. Aman dijalankan di banyak instance:
@@ -146,14 +148,63 @@ func (s *Scheduler) Tick(ctx context.Context, at time.Time) []CronResult {
 
 // RunJob mengklaim lalu menjalankan satu job untuk menit `at`.
 func (s *Scheduler) RunJob(ctx context.Context, job Registration, at time.Time) CronResult {
-	res := CronResult{Job: job.Name, ScheduledAt: at}
+	return s.runJob(ctx, job, at, TriggerSchedule)
+}
+
+// Pemicu job cron.
+const (
+	TriggerSchedule = "schedule"
+	// TriggerRunNow tombol "Jalankan sekarang" di admin; disimpan sebagai "manual".
+	TriggerRunNow = "manual"
+)
+
+// ErrJobNotFound job dengan nama itu tidak terdaftar di registry aktif.
+var ErrJobNotFound = errors.New("job cron tidak ditemukan")
+
+// RunNow menjalankan job di luar jadwal. Tetap memakai kunci advisory: bila job yang sama
+// sedang berjalan, hasilnya CronSkipped. Job dengan jadwal tidak valid tetap boleh dicoba.
+func (s *Scheduler) RunNow(ctx context.Context, name string) (CronResult, error) {
+	for _, job := range s.Store.Current().CronJobs() {
+		if job.Name == name {
+			job.ScheduleError = ""
+			// Presisi mikrodetik: unik terhadap jadwal menit dan klik berulang.
+			return s.runJob(ctx, job, s.now().UTC().Truncate(time.Microsecond), TriggerRunNow), nil
+		}
+	}
+	return CronResult{}, ErrJobNotFound
+}
+
+// SlowRatio durasi job di atas bagian ini dari jarak antar jadwal memicu peringatan.
+const SlowRatio = 0.8
+
+// slowWarning peringatan bila durasi mendekati jarak ke jadwal berikutnya (jadwal bisa terlewat
+// karena kunci advisory masih dipegang).
+func slowWarning(schedule string, at time.Time, d time.Duration) string {
+	sched, err := ParseCron(schedule)
+	if err != nil {
+		return ""
+	}
+	first := sched.Next(at.Add(-time.Minute))
+	second := sched.Next(first)
+	if first.IsZero() || second.IsZero() {
+		return ""
+	}
+	gap := second.Sub(first)
+	if float64(d) < SlowRatio*float64(gap) {
+		return ""
+	}
+	return fmt.Sprintf("Durasi %s mendekati jarak antar jadwal (%s); jadwal berikutnya bisa dilewati.", d.Round(time.Millisecond), gap)
+}
+
+func (s *Scheduler) runJob(ctx context.Context, job Registration, at time.Time, trigger string) CronResult {
+	res := CronResult{Job: job.Name, ScheduledAt: at, Trigger: trigger}
 	if job.ScheduleError != "" {
 		res.Status, res.Error = CronInvalid, job.ScheduleError
 		return res
 	}
 	tag, err := s.Pool.Exec(ctx,
-		`INSERT INTO _cron_runs (job, scheduled_at, instance) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-		job.Name, at, s.instance())
+		`INSERT INTO _cron_runs (job, scheduled_at, instance, trigger) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+		job.Name, at, s.instance(), trigger)
 	if err != nil {
 		res.Status, res.Error = CronError, err.Error()
 		s.logger().Error("cron: gagal mengklaim jadwal", "job", job.Name, "err", err)
@@ -181,23 +232,31 @@ func (s *Scheduler) RunJob(ctx context.Context, job Registration, at time.Time) 
 	switch {
 	case errors.Is(err, errStillRunning):
 		res.Status, res.Error = CronSkipped, "jadwal sebelumnya masih berjalan"
+		// Handler tidak dijalankan, jadi track() tidak mencatatnya: catat di sini.
+		s.Store.Executions().Add(ctx, Execution{
+			At: start.UTC(), File: job.File, Line: job.Line, Target: "cron " + job.Name, Kind: KindCron,
+			Status: ExecSkipped, Message: "Dilewati: " + res.Error + ".", Actor: "cron",
+		})
 	case err != nil:
 		res.Status, res.Error = CronError, err.Error() // HookError: "hook file:baris: pesan"
-		s.logger().Error("cron: job gagal", "job", job.Name, "file", job.File, "err", res.Error)
+		s.logger().Error("cron: job gagal", "job", job.Name, "file", job.File, "err", res.Error, "duration_ms", res.Duration.Milliseconds())
 	default:
 		res.Status = CronOK
+		s.logger().Info("cron: job selesai", "job", job.Name, "trigger", trigger, "duration_ms", res.Duration.Milliseconds())
+	}
+	if res.Status != CronSkipped {
+		if res.Warning = slowWarning(job.Schedule, at, res.Duration); res.Warning != "" {
+			s.logger().Warn("cron: job lambat", "job", job.Name, "duration_ms", res.Duration.Milliseconds(), "warning", res.Warning)
+		}
 	}
 
 	// Catat hasil walau ctx sudah dibatalkan (mis. server berhenti).
 	done, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	var errText *string
-	if res.Error != "" {
-		errText = &res.Error
-	}
 	if _, err := s.Pool.Exec(done,
-		`UPDATE _cron_runs SET status = $3, finished_at = now(), duration_ms = $4, error = $5 WHERE job = $1 AND scheduled_at = $2`,
-		job.Name, at, res.Status, res.Duration.Milliseconds(), errText); err != nil {
+		`UPDATE _cron_runs SET status = $3, finished_at = now(), duration_ms = $4, error = NULLIF($5, ''), warning = NULLIF($6, '')
+		 WHERE job = $1 AND scheduled_at = $2`,
+		job.Name, at, res.Status, res.Duration.Milliseconds(), res.Error, res.Warning); err != nil {
 		s.logger().Error("cron: gagal mencatat hasil", "job", job.Name, "err", err)
 	}
 	return res

@@ -120,6 +120,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
 	admin.HandleFunc("POST /api/admin/hooks/reload", s.reloadHooks)
 	admin.HandleFunc("GET /api/admin/hooks/logs", s.hookLogs)
+	admin.HandleFunc("GET /api/admin/hooks/cron/{name}/runs", s.cronRuns)
+	admin.HandleFunc("POST /api/admin/hooks/cron/{name}/run", s.runCronNow)
 	mux.Handle("/api/admin/", s.adminGuard(withConfirmation(admin)))
 
 	s.registerCollectionRoutes(mux)

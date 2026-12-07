@@ -51,3 +51,19 @@ func TestParseCronAndNext(t *testing.T) {
 		}
 	}
 }
+
+func TestSlowWarning(t *testing.T) {
+	at := time.Date(2026, 12, 7, 10, 5, 0, 0, time.UTC)
+	if w := slowWarning("* * * * *", at, 50*time.Second); !strings.Contains(w, "mendekati jarak antar jadwal (1m0s)") {
+		t.Fatalf("tiap menit 50 detik: %q", w)
+	}
+	if w := slowWarning("* * * * *", at, 10*time.Second); w != "" {
+		t.Fatalf("10 detik tidak lambat: %q", w)
+	}
+	if w := slowWarning("0 3 * * *", at, 50*time.Second); w != "" {
+		t.Fatalf("harian: %q", w)
+	}
+	if w := slowWarning("0 25 * * *", at, time.Hour); w != "" {
+		t.Fatalf("jadwal salah: %q", w)
+	}
+}

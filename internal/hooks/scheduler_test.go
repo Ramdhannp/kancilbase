@@ -153,6 +153,18 @@ func TestSchedulerSkipsOverlap(t *testing.T) {
 	if n := countRows(t, pool, `SELECT count(*) FROM _cron_runs WHERE job = 'lambat' AND status = 'skipped' AND instance = 'b'`); n != 1 {
 		t.Fatalf("skipped tidak tercatat: %d", n)
 	}
+	if l := store.Executions().List(hooks.ExecSkipped, "", 0); len(l) != 1 || l[0].Target != "cron lambat" {
+		t.Fatalf("log eksekusi skipped: %+v", l)
+	}
+	ok := store.Executions().List(hooks.ExecOK, "", 1)
+	if len(ok) != 1 || ok[0].DurationMs < 350 || ok[0].Actor != "cron" {
+		t.Fatalf("durasi job harus tercatat: %+v", ok)
+	}
+	var ms int
+	_ = pool.QueryRow(context.Background(), `SELECT duration_ms FROM _cron_runs WHERE job = 'lambat' AND status = 'ok'`).Scan(&ms)
+	if ms < 350 {
+		t.Fatalf("duration_ms: %d", ms)
+	}
 }
 
 // Run berhenti bersih saat context dibatalkan.
@@ -166,5 +178,25 @@ func TestSchedulerRunStops(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run tidak berhenti")
+	}
+}
+
+// "Jalankan sekarang": tercatat sebagai trigger manual, job tak dikenal → ErrJobNotFound.
+func TestSchedulerRunNow(t *testing.T) {
+	pool, store := cronEnv(t, jobsSrc)
+	s := &hooks.Scheduler{Store: store, Pool: pool, Instance: "a"}
+	r, err := s.RunNow(context.Background(), "tiap-menit")
+	if err != nil || r.Status != hooks.CronOK || r.Trigger != "manual" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	r2, _ := s.RunNow(context.Background(), "tiap-menit")
+	if r2.Status != hooks.CronOK {
+		t.Fatalf("klik kedua harus jalan juga: %+v", r2)
+	}
+	if n := countRows(t, pool, `SELECT count(*) FROM _cron_runs WHERE job = 'tiap-menit' AND trigger = 'manual' AND duration_ms IS NOT NULL`); n != 2 {
+		t.Fatalf("riwayat manual: %d", n)
+	}
+	if _, err := s.RunNow(context.Background(), "tidak-ada"); err != hooks.ErrJobNotFound {
+		t.Fatalf("err: %v", err)
 	}
 }

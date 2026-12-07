@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 )
 
 func TestCustomRoutes(t *testing.T) {
@@ -116,5 +117,50 @@ func TestHooksListIncludesCronRuns(t *testing.T) {
 	regs := body["files"].([]any)[0].(map[string]any)["registrations"].([]any)
 	if regs[1].(map[string]any)["scheduleError"] == nil {
 		t.Fatalf("scheduleError: %v", regs)
+	}
+}
+
+func TestCronRunNowAndHistory(t *testing.T) {
+	e := newEnv(t)
+	withHooks(e, map[string]string{"jobs.js": `
+cronAdd("cepat", "0 3 * * *", (e) => { console.log("jalan token=abc12345"); });
+cronAdd("lambat", "0 4 * * *", (e) => { $app.db().query("SELECT pg_sleep(0.4)"); });
+`})
+	for i := 0; i < 2; i++ {
+		code, body := e.do("POST", "/api/admin/hooks/cron/cepat/run", nil)
+		if code != 200 || body["status"] != "ok" || body["trigger"] != "manual" || body["output"].([]any)[0] != "jalan token=••••••" {
+			t.Fatalf("run now: %d %v", code, body)
+		}
+	}
+	if code, _ := e.do("POST", "/api/admin/hooks/cron/hilang/run", nil); code != 404 {
+		t.Fatalf("unknown: %d", code)
+	}
+	if code, _ := e.anon("POST", "/api/admin/hooks/cron/cepat/run", nil); code != 401 {
+		t.Fatalf("anon: %d", code)
+	}
+
+	// Klik saat job masih berjalan → 409.
+	done := make(chan int)
+	go func() { code, _ := e.do("POST", "/api/admin/hooks/cron/lambat/run", nil); done <- code }()
+	time.Sleep(150 * time.Millisecond)
+	if code, _ := e.do("POST", "/api/admin/hooks/cron/lambat/run", nil); code != 409 {
+		t.Fatalf("overlap: %d", code)
+	}
+	if code := <-done; code != 200 {
+		t.Fatalf("lambat: %d", code)
+	}
+
+	_, body := e.do("GET", "/api/admin/hooks/cron/lambat/runs", nil)
+	items := body["items"].([]any)
+	st := body["stats"].(map[string]any)
+	if len(items) != 2 || st["runs"].(float64) != 2 || st["ok"].(float64) != 1 || st["skipped"].(float64) != 1 || st["maxMs"].(float64) < 350 {
+		t.Fatalf("history: %v", body)
+	}
+	if items[0].(map[string]any)["trigger"] != "manual" {
+		t.Fatalf("trigger: %v", items[0])
+	}
+	_, body = e.do("GET", "/api/admin/hooks/cron/cepat/runs?limit=1", nil)
+	if len(body["items"].([]any)) != 1 || body["stats"].(map[string]any)["runs"].(float64) != 1 {
+		t.Fatalf("limit: %v", body)
 	}
 }

@@ -1,0 +1,198 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Ramdhannp/kancilbase/internal/api"
+	"github.com/Ramdhannp/kancilbase/internal/collections"
+	"github.com/Ramdhannp/kancilbase/internal/config"
+	"github.com/Ramdhannp/kancilbase/internal/db"
+	"github.com/Ramdhannp/kancilbase/internal/hooks"
+	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/records"
+)
+
+// DefaultHTTPAddr alamat bawaan (port 8090, seperti contoh di dokumentasi).
+const DefaultHTTPAddr = ":8090"
+
+// serverFlags flag bersama serve dan dev.
+type serverFlags struct {
+	cfg       config.Flags
+	http      string
+	hooksDir  string
+	publicURL string
+}
+
+func (a *App) registerServerFlags(fs *flag.FlagSet, f *serverFlags) {
+	f.cfg.Register(fs)
+	fs.StringVar(&f.http, "http", firstNonEmpty(a.env("KANCIL_HTTP"), DefaultHTTPAddr), "alamat HTTP (bawaan: KANCIL_HTTP, lalu :8090)")
+	fs.StringVar(&f.hooksDir, "hooks-dir", firstNonEmpty(a.env("KANCIL_HOOKS_DIR"), hooks.DefaultDir), "folder JS hooks (bawaan: KANCIL_HOOKS_DIR, lalu ./kb_hooks)")
+	fs.StringVar(&f.publicURL, "public-url", a.env("KANCIL_PUBLIC_URL"), "URL publik server, untuk callback OAuth2 dan contoh API (bawaan: KANCIL_PUBLIC_URL)")
+}
+
+const serveUsage = `Pemakaian: kancil serve [flag]
+
+Menjalankan server KancilBase. Koneksi database dibaca dari DATABASE_URL (tidak lewat flag,
+supaya password tidak tersimpan di riwayat shell). Migrasi sistem dijalankan otomatis; migrasi
+proyek di --migrations-dir dijalankan dengan "kancil migrate up" saat deploy.`
+
+func (a *App) serve(ctx context.Context, args []string) error {
+	var f serverFlags
+	fs := a.flags("serve", serveUsage)
+	a.registerServerFlags(fs, &f)
+	if _, err := parse(fs, args, 0); err != nil {
+		return err
+	}
+	dsn := a.env("DATABASE_URL")
+	if dsn == "" {
+		return usagef("DATABASE_URL belum diisi (contoh: postgres://user:pass@host:5432/db)")
+	}
+	return a.runServer(ctx, f, dsn)
+}
+
+func (a *App) logger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(a.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+}
+
+// loadConfig membaca konfigurasi (flag → env → kancil.json → bawaan).
+func (a *App) loadConfig(f config.Flags) (config.Config, error) {
+	return config.Load(f, a.Getenv, a.WorkDir)
+}
+
+// openDB membuka pool dan menjalankan migrasi sistem (tabel _*, idempoten).
+func openDB(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := migrate.Up(ctx, pool, migrate.System()); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("migrasi sistem gagal: %w", err)
+	}
+	return pool, nil
+}
+
+// runServer merangkai semua komponen dan melayani HTTP sampai ctx dibatalkan.
+func (a *App) runServer(ctx context.Context, f serverFlags, dsn string) error {
+	log := a.logger()
+	cfg, err := a.loadConfig(f.cfg)
+	if err != nil {
+		return err
+	}
+	pool, err := openDB(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	svc := &collections.Service{Pool: pool, Env: cfg.Env, Migrations: cfg.Generator(), Logger: log}
+	rec := &records.Service{Pool: pool}
+	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL}
+
+	hooksDir := f.hooksDir
+	if !filepath.IsAbs(hooksDir) {
+		hooksDir = filepath.Join(a.WorkDir, hooksDir)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var store *hooks.Store
+	if st, err := os.Stat(hooksDir); err == nil && st.IsDir() {
+		if store, err = hooks.NewStore(hooks.Options{Dir: hooksDir}); err != nil {
+			return fmt.Errorf("gagal memuat hooks: %w", err)
+		}
+		store.Executions().SetSink(hooks.LogsSink(pool, log))
+		srv.Hooks = store
+		rec.Hooks = &hooks.Runtime{Store: store, Logger: log}
+		if cfg.Env == config.EnvDev {
+			go store.Watch(runCtx, hooks.WatchOptions{})
+		}
+		go (&hooks.Scheduler{Store: store, Pool: pool, Logger: log}).Run(runCtx)
+	}
+
+	broker := srv.NewRealtimeBroker()
+	srv.Realtime = broker
+	go func() {
+		if err := broker.Run(runCtx); err != nil && runCtx.Err() == nil {
+			log.Error("realtime berhenti", "err", err)
+		}
+	}()
+	srv.RunStartupCheck(ctx)
+
+	ln, err := net.Listen("tcp", f.http)
+	if err != nil {
+		return fmt.Errorf("tidak bisa membuka %s: %w", f.http, err)
+	}
+	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	errc := make(chan error, 1)
+	go func() { errc <- hs.Serve(ln) }()
+	log.Info("KancilBase berjalan", "versi", Version, "alamat", "http://"+displayAddr(ln.Addr()), "env", cfg.Env, "migrasi", cfg.MigrationsDir)
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("berhenti…")
+	cancel()
+	shutdown, done := context.WithTimeout(context.Background(), 10*time.Second)
+	defer done()
+	if err := hs.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func displayAddr(addr net.Addr) string {
+	host, port, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+		host = "localhost"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+const devUsage = `Pemakaian: kancil dev [flag]
+
+Server untuk development (KANCIL_ENV=dev): perubahan skema dari admin UI ditulis sebagai file
+migrasi dan JS hooks dimuat ulang otomatis saat file berubah. Bila DATABASE_URL kosong, Postgres
+lokal disiapkan otomatis dengan data di --data-dir.`
+
+func (a *App) dev(ctx context.Context, args []string) error {
+	var f serverFlags
+	fs := a.flags("dev", devUsage)
+	a.registerServerFlags(fs, &f)
+	dataDir := fs.String("data-dir", "kb_data", "folder data Postgres lokal proyek ini")
+	if _, err := parse(fs, args, 0); err != nil {
+		return err
+	}
+	if f.cfg.Env == "" {
+		f.cfg.Env = config.EnvDev
+	}
+	dsn := a.env("DATABASE_URL")
+	if dsn == "" {
+		return fmt.Errorf("Postgres lokal otomatis (%s) belum tersedia di build ini; isi DATABASE_URL atau jalankan \"docker compose up\"", *dataDir)
+	}
+	return a.runServer(ctx, f, dsn)
+}

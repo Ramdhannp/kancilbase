@@ -3,3 +3,7 @@
 .bikinpakeai/summaries.json
 .bikinpakeai/attachments/
 .bikinpakeai/design/
+
+# Binary hasil build
+/kancil
+/dist/

@@ -1,0 +1,207 @@
+package collections
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Ramdhannp/kancilbase/internal/schema"
+)
+
+func saveFields(ctx context.Context, tx pgx.Tx, c *schema.Collection) error {
+	fieldsJSON, err := json.Marshal(c.Fields)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE _collections SET fields = $1, updated_at = now() WHERE id = $2`, fieldsJSON, c.ID)
+	return err
+}
+
+func editableCollection(ctx context.Context, tx pgx.Tx, idOrName string) (*schema.Collection, error) {
+	c, err := get(ctx, tx, idOrName)
+	if err != nil {
+		return nil, err
+	}
+	if c.IsSystem {
+		return nil, &ConflictError{Message: "Field collection sistem tidak bisa diubah."}
+	}
+	return c, nil
+}
+
+func fieldIndex(c *schema.Collection, name string) int {
+	for i, f := range c.Fields {
+		if f.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func countRows(ctx context.Context, tx pgx.Tx, table, where string) (int64, error) {
+	var n int64
+	q := `SELECT count(*) FROM ` + schema.Ident(table)
+	if where != "" {
+		q += ` WHERE ` + where
+	}
+	err := tx.QueryRow(ctx, q).Scan(&n)
+	return n, err
+}
+
+// AddField menambah field (kolom) baru. Field baru disisipkan sebelum created_at.
+func (s *Service) AddField(ctx context.Context, idOrName string, f schema.Field, dryRun bool) (*Result, error) {
+	f = schema.NormalizeField(f)
+	res := &Result{DryRun: dryRun}
+	err := s.schemaTx(ctx, dryRun, func(tx pgx.Tx) error {
+		c, err := editableCollection(ctx, tx, idOrName)
+		if err != nil {
+			return err
+		}
+		if err := schema.ValidateField(f, c.Fields, ""); err != nil {
+			return err
+		}
+		if f.Type == schema.FieldRelation {
+			target, err := get(ctx, tx, f.RelationTo)
+			if err != nil || target.IsSystem {
+				return &schema.ValidationError{Field: "relationTo", Message: fmt.Sprintf("Collection tujuan “%s” tidak ditemukan.", f.RelationTo)}
+			}
+			f.RelationTo = target.Name
+		}
+		if f.Required && f.Type != schema.FieldBool {
+			n, err := countRows(ctx, tx, c.Name, "")
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				return &schema.ValidationError{Field: "required", Message: fmt.Sprintf(
+					"Collection ini sudah punya %d record. Simpan field sebagai opsional dulu, isi datanya, lalu jadikan wajib.", n)}
+			}
+		}
+		res.SQL = schema.AddColumnSQL(c.Name, f)
+		if err := execAll(ctx, tx, res.SQL); err != nil {
+			return err
+		}
+		pos := fieldIndex(c, "created_at")
+		if pos < 0 {
+			pos = len(c.Fields)
+		}
+		c.Fields = append(c.Fields[:pos], append([]schema.Field{f}, c.Fields[pos:]...)...)
+		if err := saveFields(ctx, tx, c); err != nil {
+			return err
+		}
+		res.Collection = c
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// UpdateField mengubah nama, wajib/tidak, hidden, dan opsi field. Tipe dan tujuan relation tetap.
+func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f schema.Field, dryRun bool) (*Result, error) {
+	res := &Result{DryRun: dryRun}
+	err := s.schemaTx(ctx, dryRun, func(tx pgx.Tx) error {
+		c, err := editableCollection(ctx, tx, idOrName)
+		if err != nil {
+			return err
+		}
+		i := fieldIndex(c, fieldName)
+		if i < 0 {
+			return ErrFieldNotFound
+		}
+		before := c.Fields[i]
+		if before.System {
+			return &ConflictError{Message: "Field sistem tidak bisa diubah."}
+		}
+		if f.Type == "" {
+			f.Type = before.Type
+		}
+		if f.Type != before.Type {
+			return &schema.ValidationError{Field: "type", Message: "Tipe field tidak bisa diubah setelah dibuat."}
+		}
+		if f.Type == schema.FieldRelation {
+			if f.RelationTo != "" && f.RelationTo != before.RelationTo {
+				return &schema.ValidationError{Field: "relationTo", Message: "Collection tujuan relation tidak bisa diubah."}
+			}
+			f.RelationTo = before.RelationTo
+		}
+		after := schema.NormalizeField(f)
+		if err := schema.ValidateField(after, c.Fields, before.Name); err != nil {
+			return err
+		}
+		if after.Required && !before.Required && after.Type != schema.FieldBool {
+			n, err := countRows(ctx, tx, c.Name, schema.Ident(before.Name)+" IS NULL")
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				return &schema.ValidationError{Field: "required", Message: fmt.Sprintf(
+					"%d record masih kosong di field ini. Isi dulu sebelum menjadikannya wajib.", n)}
+			}
+		}
+		res.SQL = schema.AlterColumnSQL(c.Name, before, after)
+		if err := execAll(ctx, tx, res.SQL); err != nil {
+			return err
+		}
+		c.Fields[i] = after
+		if err := saveFields(ctx, tx, c); err != nil {
+			return err
+		}
+		if before.Name != after.Name {
+			if ops := schema.RulesUsingField(c.Rules, before.Name); len(ops) > 0 {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("Rule %s masih memakai nama lama “%s”.", strings.Join(ops, ", "), before.Name))
+			}
+		}
+		res.Collection = c
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// DeleteField menghapus field beserta datanya (tidak bisa dipulihkan).
+func (s *Service) DeleteField(ctx context.Context, idOrName, fieldName string, dryRun bool) (*Result, error) {
+	res := &Result{DryRun: dryRun}
+	err := s.schemaTx(ctx, dryRun, func(tx pgx.Tx) error {
+		c, err := editableCollection(ctx, tx, idOrName)
+		if err != nil {
+			return err
+		}
+		i := fieldIndex(c, fieldName)
+		if i < 0 {
+			return ErrFieldNotFound
+		}
+		if c.Fields[i].System {
+			return &ConflictError{Message: "Field sistem tidak bisa dihapus."}
+		}
+		filled, err := countRows(ctx, tx, c.Name, schema.Ident(fieldName)+" IS NOT NULL")
+		if err != nil {
+			return err
+		}
+		res.SQL = schema.DropColumnSQL(c.Name, fieldName)
+		if err := execAll(ctx, tx, res.SQL); err != nil {
+			return err
+		}
+		c.Fields = append(c.Fields[:i], c.Fields[i+1:]...)
+		if err := saveFields(ctx, tx, c); err != nil {
+			return err
+		}
+		if filled > 0 {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("Nilai field ini di %d record hilang dan tidak bisa dipulihkan.", filled))
+		}
+		if ops := schema.RulesUsingField(c.Rules, fieldName); len(ops) > 0 {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("Rule %s masih memakai field ini dan perlu diperbarui.", strings.Join(ops, ", ")))
+		}
+		res.Collection = c
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}

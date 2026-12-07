@@ -20,6 +20,8 @@ import (
 var (
 	// ErrNotFound: collection tidak ada.
 	ErrNotFound = errors.New("Collection tidak ditemukan.")
+	// ErrFieldNotFound: field tidak ada di collection.
+	ErrFieldNotFound = errors.New("Field tidak ditemukan.")
 	// ErrSchemaLocked: perubahan skema dimatikan (mode production).
 	ErrSchemaLocked = errors.New("Perubahan skema dimatikan di mode production. Jalankan migrasi lewat `kancil migrate up`.")
 )
@@ -41,6 +43,8 @@ type Result struct {
 	Collection *schema.Collection `json:"collection,omitempty"`
 	SQL        []string           `json:"sql"`
 	DryRun     bool               `json:"dryRun"`
+	// Warnings berisi hal yang perlu diperhatikan, mis. rule yang masih memakai field terhapus.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type queryer interface {

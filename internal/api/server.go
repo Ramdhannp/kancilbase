@@ -35,6 +35,9 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/collections/{id}", s.getCollection)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}", s.updateCollection)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}", s.deleteCollection)
+	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
+	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
+	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
 	mux.Handle("/api/admin/", s.adminGuard(admin))
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +102,7 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, http.StatusBadRequest, verr.Message, map[string]any{verr.Field: map[string]string{"message": verr.Message}})
 	case errors.As(err, &conflict):
 		writeError(w, http.StatusConflict, conflict.Message, nil)
-	case errors.Is(err, collections.ErrNotFound):
+	case errors.Is(err, collections.ErrNotFound), errors.Is(err, collections.ErrFieldNotFound):
 		writeError(w, http.StatusNotFound, err.Error(), nil)
 	case errors.Is(err, collections.ErrSchemaLocked):
 		writeError(w, http.StatusForbidden, err.Error(), nil)

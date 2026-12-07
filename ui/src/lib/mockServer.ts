@@ -20,6 +20,8 @@ export interface MockResponse {
   statusText: string;
   body: unknown;
   durationMs: number;
+  /** Header X-Request-Id: dicantumkan di log server untuk menelusuri error. */
+  requestId: string;
   /** Collection setelah request (create/update/delete mengubah data). */
   collections: Collection[];
 }
@@ -33,6 +35,7 @@ const STATUS_TEXT: Record<number, string> = {
   404: "Not Found",
   405: "Method Not Allowed",
   409: "Conflict",
+  500: "Internal Server Error",
 };
 
 class HttpError extends Error {
@@ -392,12 +395,14 @@ export async function sendMock(collections: Collection[], req: MockRequest): Pro
   try {
     result = handle(collections, req);
   } catch (e) {
-    const err = e instanceof HttpError ? e : new HttpError(400, (e as Error).message);
+    // Error tak terduga tidak pernah membocorkan detailnya (SQL, stack) ke klien: hanya 500 + request id.
+    const err = e instanceof HttpError ? e : new HttpError(500, "Terjadi kesalahan internal.");
     result = { status: err.status, body: { code: err.status, message: err.message, data: err.data }, collections };
   }
   return {
     ...result,
     statusText: STATUS_TEXT[result.status] ?? "",
+    requestId: `req_${Math.random().toString(16).slice(2, 8)}`,
     durationMs: Math.round(performance.now() - started),
   };
 }

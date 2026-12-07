@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Clock, FlaskConical, History, Loader2, Menu, Send, Trash2 } from "lucide-react";
+import { Clock, EyeOff, FlaskConical, History, Loader2, Menu, Send, Trash2 } from "lucide-react";
 import type { Collection, RecordValue } from "@/data/types";
 import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/ApiParts";
 import { CopyButton } from "@/components/CopyButton";
@@ -13,6 +13,8 @@ import { BASE_URL, buildEndpoints, ruleAccess, type Endpoint } from "@/lib/api";
 import { sendMock, type AuthMode, type MockResponse } from "@/lib/mockServer";
 import { recordLabel } from "@/lib/records";
 import { cn } from "@/lib/utils";
+import { redactSecrets } from "@/lib/errors";
+import { ErrorNotice } from "@/components/ErrorNotice";
 
 const AUTH_MODES: { id: AuthMode; label: string; hint: string }[] = [
   { id: "superuser", label: "Superuser", hint: "Melewati semua rule" },
@@ -166,7 +168,11 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
     if (res.collections !== collections) onCollectionsChange(res.collections);
   }
 
-  const responseText = response?.body == null ? "" : JSON.stringify(response.body, null, 2);
+  // Nilai sensitif (token, password, secret) disamarkan sebelum tampil atau disalin.
+  const redacted = response?.body == null ? null : redactSecrets(response.body);
+  const responseText = redacted ? JSON.stringify(redacted.value, null, 2) : "";
+  const errorBody =
+    response && response.status >= 400 && response.body && typeof response.body === "object" ? (response.body as { message?: string; data?: Record<string, unknown> }) : null;
   const bytes = new TextEncoder().encode(responseText).length;
   const canPreview = response !== null && response.status === 200 && (endpoint.id === "list" || endpoint.id === "view");
   const listMeta =
@@ -397,7 +403,19 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                       <span className="font-mono">{response.durationMs} ms</span>
                     </span>
                     <span className="font-mono text-xs text-fg-muted">{bytes} B</span>
+                    <span className="font-mono text-xs text-fg-muted" title="Header X-Request-Id">
+                      {response.requestId}
+                    </span>
+                    {redacted && redacted.count > 0 && (
+                      <span className="flex items-center gap-1 text-xs text-fg-muted">
+                        <EyeOff className="size-3.5" aria-hidden="true" />
+                        {redacted.count} nilai sensitif disamarkan
+                      </span>
+                    )}
                   </div>
+                  {response.status >= 400 && (
+                    <ErrorNotice status={response.status} message={errorBody?.message} fields={errorBody?.data} requestId={response.status >= 500 ? response.requestId : undefined} />
+                  )}
                   {listMeta && (
                     <ResponsePager
                       {...listMeta}

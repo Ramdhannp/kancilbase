@@ -6,6 +6,7 @@ import { EXEC_META, ExecStatusBadge } from "@/components/HooksPage";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { redactText } from "@/lib/errors";
 
 const fmt = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "UTC" });
 
@@ -291,16 +292,16 @@ export function ExecutionLogView({ files, executions, now, timeoutMs, onOpen }: 
                             {e.output && e.output.length > 0 && (
                               <div className="overflow-hidden rounded-md bg-sidebar">
                                 <p className="border-b border-sidebar-muted px-3 py-1 font-mono text-[11px] text-sidebar-text-muted">console</p>
-                                <pre className="overflow-x-auto px-3 py-2 font-mono text-sidebar-text">{e.output.join("\n")}</pre>
+                                <pre className="overflow-x-auto px-3 py-2 font-mono text-sidebar-text">{e.output.map((l) => redactText(l)).join("\n")}</pre>
                               </div>
                             )}
                             {e.stack && (
                               <div className="overflow-hidden rounded-md bg-sidebar">
                                 <div className="flex items-center border-b border-sidebar-muted px-3 py-1">
                                   <span className="font-mono text-[11px] text-sidebar-text-muted">stack</span>
-                                  <CopyButton text={e.stack} className="ml-auto" />
+                                  <CopyButton text={redactText(e.stack)} className="ml-auto" />
                                 </div>
-                                <pre className="overflow-x-auto px-3 py-2 font-mono text-danger-soft">{e.stack}</pre>
+                                <pre className="overflow-x-auto px-3 py-2 font-mono text-danger-soft">{redactText(e.stack)}</pre>
                               </div>
                             )}
                           </td>

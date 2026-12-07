@@ -56,7 +56,13 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
     setBusy(true);
     setError(null);
     setOauthError(null);
-    const res = await authWithPassword(email, password);
+    let res: Awaited<ReturnType<typeof authWithPassword>>;
+    try {
+      res = await authWithPassword(email, password);
+    } catch {
+      // Jaringan putus / server mati: jangan tampilkan detail teknis, cukup saran.
+      res = { ok: false, error: { status: 0, message: "Tidak bisa menghubungi server. Periksa koneksi lalu coba lagi." } };
+    }
     setBusy(false);
     if (res.ok) {
       onLogin(res.session);

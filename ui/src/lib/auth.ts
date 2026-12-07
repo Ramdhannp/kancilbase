@@ -24,7 +24,8 @@ export interface AdminSession {
 }
 
 export interface AuthError {
-  status: 400 | 401 | 429;
+  /** 0 = request tidak sampai ke server (jaringan). */
+  status: 0 | 400 | 401 | 429;
   message: string;
   /** Untuk 429: detik sampai boleh mencoba lagi (header Retry-After). */
   retryAfter?: number;

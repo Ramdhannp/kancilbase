@@ -341,7 +341,7 @@ export const hookExecutions: HookExecution[] = [
     actor: "users:9d40…a1",
     stack: "TypeError: Cannot read property 'toLowerCase' of null\n    at <anonymous> (posts.js:5:38)\n    at onRecordBeforeCreate posts (posts.js:3:1)",
   },
-  { id: "ex_5", at: "2026-12-07T04:40:19.000Z", file: "posts.js", target: "onRecordAfterUpdate posts", kind: "record", status: "ok", durationMs: 184, requestId: "req_51aa90", actor: "users:7b1e…c2", recordId: "5d02…9e", output: ["email terkirim ke rani@contoh.id"] },
+  { id: "ex_5", at: "2026-12-07T04:40:19.000Z", file: "posts.js", target: "onRecordAfterUpdate posts", kind: "record", status: "ok", durationMs: 184, requestId: "req_51aa90", actor: "users:7b1e…c2", recordId: "5d02…9e", output: ["POST https://api.mailer.example/send Authorization: Bearer sk_live_9f8a7b6c5d4e3f2a", "email terkirim ke rani@contoh.id"] },
   {
     id: "ex_4",
     at: "2026-12-07T04:31:44.000Z",

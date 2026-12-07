@@ -142,3 +142,94 @@ onRecordBeforeCreate((e) => { if (e.record.get("title") === "rusak") { null.x; }
 		t.Fatalf("delete log: %v", got)
 	}
 }
+
+// Hook before* dan operasi utama satu transaksi: bila rule atau validasi gagal SETELAH hook,
+// tulisan $app.db() ikut di-ROLLBACK dan hook after* tidak berjalan.
+func TestRecordHooksRollback(t *testing.T) {
+	e := newEnv(t)
+	alice, bob := seedRead(e)
+	if _, err := e.pool.Exec(context.Background(), `CREATE TABLE hook_log (msg text NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	e.setRule("posts", "list", "@public")
+	e.setRule("posts", "view", "@public")
+	e.setRule("posts", "create", `@request.auth.id != "" && owner = @request.auth.id`)
+	e.setRule("posts", "update", `owner = @request.auth.id`)
+	withHooks(e, map[string]string{
+		"tx.js": `
+onRecordBeforeCreate((e) => {
+  // Error SQL yang ditangkap tidak merusak transaksi (SAVEPOINT per perintah).
+  try { $app.db().exec("INSERT INTO tabel_tidak_ada VALUES (1)"); } catch (err) {}
+  $app.db().exec("INSERT INTO hook_log (msg) VALUES ($1)", "before-create:" + e.record.get("title"));
+  e.next();
+}, "posts");
+onRecordAfterCreate((e) => {
+  $app.db().exec("INSERT INTO hook_log (msg) VALUES ($1)", "after-create:" + e.record.get("title"));
+}, "posts");
+onRecordBeforeUpdate((e) => {
+  $app.db().exec("INSERT INTO hook_log (msg) VALUES ($1)", "before-update");
+  if (e.record.get("title") === "status-salah") e.record.set("status", "arsip");
+  e.next();
+}, "posts");
+onRecordAfterUpdate((e) => {
+  $app.db().exec("INSERT INTO hook_log (msg) VALUES ($1)", "after-update");
+}, "posts");
+`,
+	})
+	logs := func() []string {
+		rows, _ := e.pool.Query(context.Background(), `SELECT msg FROM hook_log ORDER BY msg`)
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var m string
+			_ = rows.Scan(&m)
+			out = append(out, m)
+		}
+		return out
+	}
+	count := func() (n int) {
+		_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM posts`).Scan(&n)
+		return n
+	}
+	before := count()
+
+	// Pre-check: anonim ditolak 401 sebelum hook dijalankan sama sekali.
+	if code, _ := e.anon("POST", "/api/collections/posts/records", map[string]any{"title": "anon"}); code != 401 {
+		t.Fatalf("anon: %d", code)
+	}
+	// Rule create gagal setelah hook (owner bukan pemanggil) → 403, insert & log hook di-rollback.
+	if code, body := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "nyamar", "owner": bob}); code != 403 {
+		t.Fatalf("rule: %d %v", code, body)
+	}
+	if count() != before || len(logs()) != 0 {
+		t.Fatalf("rollback create: posts=%d log=%v", count(), logs())
+	}
+	// Berhasil: hook before + after tercatat, meski ada error SQL yang ditangkap.
+	code, rec := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "sah", "owner": alice})
+	if code != 200 {
+		t.Fatalf("create: %d %v", code, rec)
+	}
+	if got := logs(); len(got) != 2 || got[0] != "after-create:sah" || got[1] != "before-create:sah" {
+		t.Fatalf("log: %v", got)
+	}
+
+	// Validasi gagal karena nilai yang diubah hook → 400, log before-update di-rollback, after tidak jalan.
+	path := "/api/collections/posts/records/" + rec["id"].(string)
+	if code, body := e.as(alice, "PATCH", path, map[string]any{"title": "status-salah"}); code != 400 {
+		t.Fatalf("invalid by hook: %d %v", code, body)
+	}
+	if got := logs(); len(got) != 2 {
+		t.Fatalf("rollback update: %v", got)
+	}
+	_, now := e.do("GET", path, nil)
+	if now["title"] != "sah" {
+		t.Fatalf("data changed: %v", now)
+	}
+	// Rule update gagal (bukan pemilik) → hook tidak dijalankan sama sekali.
+	if code, _ := e.as(bob, "PATCH", path, map[string]any{"title": "x"}); code != 403 {
+		t.Fatalf("not owner: %d", code)
+	}
+	if got := logs(); len(got) != 2 {
+		t.Fatalf("hook ran on denied update: %v", got)
+	}
+}

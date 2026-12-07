@@ -292,11 +292,15 @@ func dbObject(ctx context.Context, vm *goja.Runtime, db records.DB) goja.Value {
 	o := vm.NewObject()
 	_ = o.Set("query", func(call goja.FunctionCall) goja.Value {
 		sql, args := sqlArgs(call)
-		rows, err := db.Query(ctx, sql, args...)
-		if err != nil {
-			panic(vm.NewGoError(err))
-		}
-		list, err := pgx.CollectRows(rows, pgx.RowToMap)
+		var list []map[string]any
+		err := savepoint(ctx, db, func(d records.DB) error {
+			rows, err := d.Query(ctx, sql, args...)
+			if err != nil {
+				return err
+			}
+			list, err = pgx.CollectRows(rows, pgx.RowToMap)
+			return err
+		})
 		if err != nil {
 			panic(vm.NewGoError(err))
 		}
@@ -311,13 +315,29 @@ func dbObject(ctx context.Context, vm *goja.Runtime, db records.DB) goja.Value {
 	})
 	_ = o.Set("exec", func(call goja.FunctionCall) goja.Value {
 		sql, args := sqlArgs(call)
-		tag, err := db.Exec(ctx, sql, args...)
+		var n int64
+		err := savepoint(ctx, db, func(d records.DB) error {
+			tag, err := d.Exec(ctx, sql, args...)
+			n = tag.RowsAffected()
+			return err
+		})
 		if err != nil {
 			panic(vm.NewGoError(err))
 		}
-		return vm.ToValue(tag.RowsAffected())
+		return vm.ToValue(n)
 	})
 	return o
+}
+
+// savepoint menjalankan satu perintah $app.db() di dalam SAVEPOINT bila db adalah transaksi
+// operasi utama. Error SQL yang ditangkap hook (try/catch) hanya membatalkan perintah itu, bukan
+// seluruh transaksi; error yang tidak ditangkap tetap membuat seluruh operasi di-ROLLBACK.
+func savepoint(ctx context.Context, db records.DB, fn func(records.DB) error) error {
+	tx, ok := db.(pgx.Tx)
+	if !ok {
+		return fn(db)
+	}
+	return pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error { return fn(sp) })
 }
 
 func sqlArgs(call goja.FunctionCall) (string, []any) {

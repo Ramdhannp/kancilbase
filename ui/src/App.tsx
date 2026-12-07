@@ -12,6 +12,7 @@ import { LoginPage } from "@/components/LoginPage";
 import { SetupPage } from "@/components/SetupPage";
 import { loadSession, logout, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
 import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
+import { AdminLayout } from "@/components/AdminLayout";
 import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
@@ -205,8 +206,16 @@ export default function App() {
     );
   }
 
+  const signOut = async () => {
+    await logout();
+    endSession("logout");
+  };
+
   return (
-    <div className="flex h-full overflow-hidden">
+    <AdminLayout
+      session={session}
+      onLogout={signOut}
+      sidebar={
       <AppSidebar
         page={page}
         open={menuOpen}
@@ -217,9 +226,11 @@ export default function App() {
             env={schemaSettings.env}
             refreshState={refreshState}
             onRefresh={() => renewSession(session)}
-            onLogout={async () => {
-              await logout();
-              endSession("logout");
+            onLogout={signOut}
+            onSimulateNonAdmin={() => {
+              const s: AdminSession = { ...session, collection: "users", record: { id: "u_7b1e", email: "rani@contoh.id" } };
+              saveSession(s);
+              setSession(s);
             }}
             onSimulateExpiring={() => {
               const s = { ...session, expiresAt: new Date(Date.now() + 70_000).toISOString() };
@@ -233,6 +244,8 @@ export default function App() {
           />
         }
       />
+      }
+    >
 
       {page === "hooks" ? (
         <HooksPage
@@ -449,6 +462,6 @@ export default function App() {
           </p>
         )}
       </div>
-    </div>
+    </AdminLayout>
   );
 }

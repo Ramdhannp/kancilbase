@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronUp, Clock, KeyRound, Loader2, LogOut, RefreshCw, ShieldOff, Timer } from "lucide-react";
+import { ChevronUp, UserX, Clock, KeyRound, Loader2, LogOut, RefreshCw, ShieldOff, Timer } from "lucide-react";
 import type { AdminSession } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
@@ -27,9 +27,10 @@ interface SessionMenuProps {
   /** Hanya mode dev, data tiruan. */
   onSimulateExpiring?: () => void;
   onSimulateRevoke?: () => void;
+  onSimulateNonAdmin?: () => void;
 }
 
-export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, onSimulateExpiring, onSimulateRevoke }: SessionMenuProps) {
+export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, onSimulateExpiring, onSimulateRevoke, onSimulateNonAdmin }: SessionMenuProps) {
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const ref = useRef<HTMLDivElement>(null);
@@ -126,6 +127,12 @@ export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, o
                   Cabut sesi dari perangkat lain
                 </button>
               )}
+              {onSimulateNonAdmin && (
+                <button type="button" onClick={onSimulateNonAdmin} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-surface-muted">
+                  <UserX className="size-3.5" aria-hidden="true" />
+                  Pakai token akun users (bukan superuser)
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -150,7 +157,7 @@ export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, o
         <span className="min-w-0 flex-1 leading-tight">
           <span className="block truncate text-xs text-white">{email}</span>
           <span className="block text-[11px] text-sidebar-text-muted">
-            {refreshState === "refreshing" ? "Memperbarui sesi…" : refreshState === "error" ? "Sesi bermasalah" : soon ? `Sesi diperbarui ${fmtLeft(Math.max(0, accessLeft - 60_000))} lagi` : "Superuser · sesi aktif"}
+            {refreshState === "refreshing" ? "Memperbarui sesi…" : refreshState === "error" ? "Sesi bermasalah" : soon ? `Sesi diperbarui ${fmtLeft(Math.max(0, accessLeft - 60_000))} lagi` : "Sesi aktif"}
           </span>
         </span>
         <span

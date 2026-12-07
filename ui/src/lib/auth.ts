@@ -11,7 +11,8 @@ export interface AdminSession {
   token: string;
   /** Refresh token disimpan server di _sessions; di sini hanya penanda. */
   refreshToken: string;
-  collection: "_superusers";
+  /** Collection auth pemilik token; area admin hanya untuk _superusers. */
+  collection: "_superusers" | "users";
   record: AdminRecord;
   issuedAt: string;
   /** Access token kedaluwarsa (pendek); diperbarui otomatis lewat refresh token. */
@@ -259,4 +260,11 @@ export const SESSION_END_MESSAGE: Record<"revoked" | "expired" | "logout", strin
 export async function logout(): Promise<void> {
   await new Promise((r) => setTimeout(r, 200));
   saveSession(null);
+}
+
+// ---- Cek peran area admin ----
+
+/** Semua route admin UI dan /api/admin/* hanya untuk token dari collection _superusers. */
+export function isSuperuser(s: AdminSession | null): boolean {
+  return s?.collection === "_superusers";
 }

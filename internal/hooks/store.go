@@ -40,6 +40,15 @@ type Store struct {
 	events   []ReloadEvent
 	seq      int
 	watching atomic.Bool
+	execs    ExecLog
+}
+
+// Executions log eksekusi hook milik Store ini (nil-safe).
+func (s *Store) Executions() *ExecLog {
+	if s == nil {
+		return nil
+	}
+	return &s.execs
 }
 
 // NewStore membuat Store dan langsung memuat folder hooks.

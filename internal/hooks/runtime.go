@@ -68,6 +68,8 @@ type execution struct {
 	vm       *goja.Runtime
 	handlers map[string][]goja.Callable
 	output   []string
+	// active keluaran handler yang sedang berjalan (bertumpuk saat e.next() memanggil hook berikutnya).
+	active *[]string
 }
 
 // newExecution menyiapkan VM baru: file yang memuat hook di rantai dijalankan ulang untuk
@@ -83,6 +85,9 @@ func (rt *Runtime) newExecution(ctx context.Context, reg *Registry, files []stri
 			}
 			msg := strings.Join(parts, " ")
 			ex.output = append(ex.output, msg)
+			if ex.active != nil {
+				*ex.active = append(*ex.active, msg)
+			}
 			rt.logger().Log(ctx, slogLevel(level), msg, "hook", file)
 		},
 	}
@@ -176,20 +181,85 @@ func (rt *Runtime) runRecord(ctx context.Context, event string, ev *records.Hook
 			}
 			return goja.Undefined()
 		})
-		current = h
-		_, err := fns[h.Index](goja.Undefined(), e)
-		return err
+		return rt.track(ctx, ex, h, Execution{Target: h.Event + " " + ev.Collection.Name, RecordID: recordID(ev)}, func() error {
+			current = h
+			_, err := fns[h.Index](goja.Undefined(), e)
+			if err == nil && mustProceed && !called {
+				return errNoNext
+			}
+			return err
+		}, mustProceed)
 	}
-	if err := run(0); err != nil {
+	err = run(0)
+	if errors.Is(err, errNoNext) || (err == nil && mustProceed && !proceeded) {
+		return noNextError(current)
+	}
+	if err != nil {
 		return rt.toHookError(current, err)
 	}
-	if mustProceed && !proceeded {
-		return &records.HookError{
-			Status: 500, File: current.File, Line: current.Line,
-			Message: fmt.Sprintf("Hook %s di %s:%d tidak memanggil e.next(); operasi dibatalkan.", current.Event, current.File, current.Line),
+	return nil
+}
+
+// errNoNext hook before* selesai tanpa memanggil e.next().
+var errNoNext = errors.New("hook tidak memanggil e.next()")
+
+func noNextError(h Registration) *records.HookError {
+	return &records.HookError{
+		Status: 500, File: h.File, Line: h.Line,
+		Message: fmt.Sprintf("Hook %s di %s:%d tidak memanggil e.next(); operasi dibatalkan.", h.Event, h.File, h.Line),
+	}
+}
+
+func recordID(ev *records.HookEvent) string {
+	for _, m := range []map[string]any{ev.Record, ev.Original} {
+		if id, ok := m["id"].(string); ok {
+			return id
 		}
 	}
-	return nil
+	return ""
+}
+
+// track menjalankan satu handler dan mencatat eksekusinya (durasi, status, pesan, stack, output).
+// rollback=true untuk handler yang kegagalannya membatalkan transaksi (before*, route, cron).
+func (rt *Runtime) track(ctx context.Context, ex *execution, h Registration, rec Execution, call func() error, rollback bool) error {
+	var own []string
+	prev := ex.active
+	ex.active = &own
+	start := time.Now()
+	err := call()
+	ex.active = prev
+
+	meta := metaFrom(ctx)
+	rec.At, rec.File, rec.Line, rec.Kind = start.UTC(), h.File, h.Line, h.Kind
+	rec.DurationMs = time.Since(start).Milliseconds()
+	rec.RequestID, rec.Output = meta.RequestID, own
+	if rec.Actor == "" {
+		rec.Actor = meta.Actor
+	}
+	rec.Status = ExecOK
+	if err != nil {
+		rec.Status, rec.RolledBack = ExecError, rollback
+		var ie *goja.InterruptedError
+		var jsErr *goja.Exception
+		switch {
+		case errors.As(err, &ie):
+			rec.Status = ExecTimeout
+			rec.Message = rt.toHookError(h, err).(*records.HookError).Message
+		case errors.Is(err, errNoNext):
+			rec.Message = noNextError(h).Message
+		default:
+			if he, ok := rt.toHookError(h, err).(*records.HookError); ok {
+				rec.Message = he.Message
+			} else {
+				rec.Message = err.Error()
+			}
+			if errors.As(err, &jsErr) {
+				rec.Stack = jsErr.String()
+			}
+		}
+	}
+	rt.Store.Executions().Add(ctx, rec)
+	return err
 }
 
 // guard menghentikan VM bila melewati batas waktu atau context request dibatalkan.

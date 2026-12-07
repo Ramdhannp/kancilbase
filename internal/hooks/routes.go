@@ -187,7 +187,19 @@ func (rt *Runtime) runRoute(ctx context.Context, req RouteRequest) (*RouteRespon
 		return goja.Undefined()
 	})
 
-	ret, err := fns[h.Index](goja.Undefined(), e)
+	actor := "anon"
+	switch {
+	case req.Superuser:
+		actor = "superuser"
+	case req.Auth != nil:
+		actor = authActor(req.Auth)
+	}
+	var ret goja.Value
+	err = rt.track(ctx, ex, h, Execution{Target: h.Method + " " + h.Path, Actor: actor}, func() error {
+		var err error
+		ret, err = fns[h.Index](goja.Undefined(), e)
+		return err
+	}, true)
 	if err != nil {
 		return nil, rt.toHookError(h, err)
 	}
@@ -226,8 +238,22 @@ func (rt *Runtime) RunCron(ctx context.Context, job Registration, scheduledAt ti
 	e := ex.vm.NewObject()
 	_ = e.Set("name", job.Name)
 	_ = e.Set("scheduledAt", scheduledAt.UTC().Format(time.RFC3339))
-	if _, err := fns[job.Index](goja.Undefined(), e); err != nil {
+	err = rt.track(ctx, ex, job, Execution{Target: "cron " + job.Name, Actor: "cron"}, func() error {
+		_, err := fns[job.Index](goja.Undefined(), e)
+		return err
+	}, true)
+	if err != nil {
 		return ex.output, rt.toHookError(job, err)
 	}
 	return ex.output, nil
+}
+
+// authActor "koleksi:id" pelaku yang login, mis. "users:3f2a…".
+func authActor(auth map[string]any) string {
+	col, _ := auth["collectionName"].(string)
+	if col == "" {
+		col = "users"
+	}
+	id, _ := auth["id"].(string)
+	return col + ":" + id
 }

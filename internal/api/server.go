@@ -3,12 +3,16 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -51,6 +55,8 @@ type Server struct {
 	PublicURL string
 	// Hooks memegang registry JS hooks dari folder kb_hooks/ (nil = hooks tidak aktif).
 	Hooks *hooks.Store
+	// HookTimeout batas waktu handler endpoint kustom (0 = hooks.DefaultTimeout).
+	HookTimeout time.Duration
 }
 
 func (s *Server) superuser(r *http.Request) bool {
@@ -113,13 +119,36 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
 	admin.HandleFunc("POST /api/admin/hooks/reload", s.reloadHooks)
+	admin.HandleFunc("GET /api/admin/hooks/logs", s.hookLogs)
 	mux.Handle("/api/admin/", s.adminGuard(withConfirmation(admin)))
 
 	s.registerCollectionRoutes(mux)
 
 	// Endpoint kustom (routerAdd) mengisi semua path yang tidak dipakai route bawaan.
 	mux.HandleFunc("/", s.customRoutes)
-	return mux
+	return withRequestID(mux)
+}
+
+type requestIDKey struct{}
+
+// withRequestID memakai header X-Request-Id dari klien (bila wajar) atau membuat yang baru,
+// mengirimnya balik di respons, dan menyimpannya di context untuk log.
+func withRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.Header.Get("X-Request-Id")
+		if len(id) == 0 || len(id) > 64 || strings.ContainsAny(id, " \t\r\n") {
+			b := make([]byte, 8)
+			_, _ = rand.Read(b)
+			id = hex.EncodeToString(b)
+		}
+		w.Header().Set("X-Request-Id", id)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id)))
+	})
+}
+
+func requestID(r *http.Request) string {
+	id, _ := r.Context().Value(requestIDKey{}).(string)
+	return id
 }
 
 func (s *Server) adminGuard(next http.Handler) http.Handler {

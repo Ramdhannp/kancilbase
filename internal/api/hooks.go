@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
@@ -88,4 +89,15 @@ func (s *Server) reloadHooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.hooksState(r, reg))
+}
+
+// hookLogs GET /api/admin/hooks/logs?status=error|timeout|ok&file=posts.js&limit=50: eksekusi
+// hook terbaru dari memori (teks sudah disamarkan). Error & timeout juga tersimpan di _logs.
+func (s *Server) hookLogs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 || limit > hooks.MaxExecutions {
+		limit = 50
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.Hooks.Executions().List(q.Get("status"), q.Get("file"), limit)})
 }

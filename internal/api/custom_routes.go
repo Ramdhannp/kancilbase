@@ -63,8 +63,9 @@ func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rt := &hooks.Runtime{Store: s.Hooks, Logger: s.logger()}
-	resp, err := rt.ServeRoute(r.Context(), s.Pool, hooks.RouteRequest{
+	rt := &hooks.Runtime{Store: s.Hooks, Timeout: s.HookTimeout, Logger: s.logger()}
+	ctx := hooks.WithMeta(r.Context(), hooks.RequestMeta{RequestID: requestID(r), Actor: s.actorLabel(r)})
+	resp, err := rt.ServeRoute(ctx, s.Pool, hooks.RouteRequest{
 		Route: route, Params: params, Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(),
 		Header: r.Header, Body: body, Auth: s.authRecord(r), Superuser: superuser,
 	})

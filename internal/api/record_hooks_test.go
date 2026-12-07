@@ -28,7 +28,9 @@ func withHooks(e *testEnv, files map[string]string) {
 			e.t.Fatalf("hook %s gagal dimuat: %v", f.Path, f.Error)
 		}
 	}
+	store.Executions().SetSink(hooks.LogsSink(e.pool, nil))
 	e.api.Hooks = store
+	e.api.HookTimeout = time.Second
 	e.api.Records.Hooks = &hooks.Runtime{Store: store, Timeout: time.Second}
 }
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/filter"
+	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/rules"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
@@ -350,5 +351,22 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 
 // hookCtx menyertakan record pengguna yang login agar tersedia sebagai e.auth di JS hooks.
 func (s *Server) hookCtx(r *http.Request) context.Context {
-	return records.WithAuth(r.Context(), s.authRecord(r))
+	ctx := hooks.WithMeta(r.Context(), hooks.RequestMeta{RequestID: requestID(r), Actor: s.actorLabel(r)})
+	return records.WithAuth(ctx, s.authRecord(r))
+}
+
+// actorLabel pelaku request untuk log eksekusi hook: "superuser", "<collection>:<id>", atau "anon".
+func (s *Server) actorLabel(r *http.Request) string {
+	if s.superuser(r) {
+		return "superuser"
+	}
+	if rec := s.authRecord(r); rec != nil {
+		col, _ := rec["collectionName"].(string)
+		if col == "" {
+			col = "users"
+		}
+		id, _ := rec["id"].(string)
+		return col + ":" + id
+	}
+	return "anon"
 }

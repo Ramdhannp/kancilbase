@@ -78,3 +78,71 @@ onRecordBeforeCreate((e) => { throw new Error("asli"); });`, "ditangkap: asli", 
 		})
 	}
 }
+
+func TestRuntimeExecutionLog(t *testing.T) {
+	rt := runtimeFor(t, `
+onRecordBeforeCreate((e) => {
+  console.log("luar sebelum", "Authorization: Bearer abcdefghijklmnop");
+  try { e.next(); } finally { console.log("luar sesudah"); }
+});
+onRecordBeforeCreate((e) => {
+  console.log("dalam token=rahasia123");
+  if (e.record.get("mode") === "lambat") { for (;;) {} }
+  if (e.record.get("mode") === "gagal") { throw new Error("rusak password=hunter2"); }
+  e.next();
+});
+`)
+	ctx := WithMeta(context.Background(), RequestMeta{RequestID: "req-1", Actor: "users:u1"})
+	if err := rt.RunBefore(ctx, event(map[string]any{"id": "r1"})); err != nil {
+		t.Fatal(err)
+	}
+	log := rt.Store.Executions()
+	items := log.List("", "", 0)
+	if len(items) != 2 {
+		t.Fatalf("items: %+v", items)
+	}
+	inner, outer := items[1], items[0] // dalam selesai lebih dulu → dicatat lebih dulu
+	if inner.Line != 6 || outer.Line != 2 || inner.Status != ExecOK || outer.Target != "onRecordBeforeCreate posts" {
+		t.Fatalf("baris/status: %+v %+v", inner, outer)
+	}
+	if strings.Join(inner.Output, "|") != "dalam token="+Mask {
+		t.Fatalf("output dalam: %v", inner.Output)
+	}
+	if strings.Join(outer.Output, "|") != "luar sebelum Authorization: Bearer "+Mask+"|luar sesudah" {
+		t.Fatalf("output luar (tanpa keluaran hook dalam, tersamar): %v", outer.Output)
+	}
+	if outer.RequestID != "req-1" || outer.Actor != "users:u1" || outer.RecordID != "r1" {
+		t.Fatalf("meta: %+v", outer)
+	}
+
+	_ = rt.RunBefore(ctx, event(map[string]any{"mode": "gagal"}))
+	failed := log.List(ExecError, "", 1)[0]
+	if !failed.RolledBack || !strings.Contains(failed.Message, "password="+Mask) || !strings.Contains(failed.Stack, "h.js:9") || strings.Contains(failed.Stack, "hunter2") {
+		t.Fatalf("error: %+v", failed)
+	}
+
+	start := time.Now()
+	he := hookErr(t, rt.RunBefore(ctx, event(map[string]any{"mode": "lambat"})))
+	if time.Since(start) > 2*time.Second || he.Status != 500 || !strings.Contains(he.Message, "batas waktu") {
+		t.Fatalf("timeout: %+v", he)
+	}
+	to := log.List(ExecTimeout, "", 1)
+	if len(to) != 1 || !to[0].RolledBack || to[0].DurationMs < 90 {
+		t.Fatalf("timeout log: %+v", to)
+	}
+
+	// Hook yang lupa e.next() tercatat sebagai error.
+	rt2 := runtimeFor(t, `onRecordBeforeCreate((e) => {});`)
+	_ = rt2.RunBefore(ctx, event(map[string]any{}))
+	if l := rt2.Store.Executions().List(ExecError, "", 1); len(l) != 1 || !strings.Contains(l[0].Message, "tidak memanggil e.next()") {
+		t.Fatalf("no next: %+v", l)
+	}
+}
+
+func TestRedactText(t *testing.T) {
+	in := "Bearer abc.def.ghi-123 eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl api_key: k-123 secret=s, biasa"
+	want := "Bearer " + Mask + " " + Mask + " api_key: " + Mask + " secret=" + Mask + ", biasa"
+	if got := RedactText(in); got != want {
+		t.Fatalf("\n got %q\nwant %q", got, want)
+	}
+}

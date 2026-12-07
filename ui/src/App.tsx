@@ -49,6 +49,7 @@ function hooksViewFromHash(): HooksView {
   if (h.startsWith("#/hooks/records")) return "records";
   if (h.startsWith("#/hooks/routes")) return "routes";
   if (h.startsWith("#/hooks/cron")) return "cron";
+  if (h.startsWith("#/hooks/logs")) return "logs";
   return "files";
 }
 

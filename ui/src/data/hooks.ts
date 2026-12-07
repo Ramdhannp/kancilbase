@@ -60,6 +60,16 @@ export interface HookExecution {
   message?: string;
   /** Hook before* yang gagal membuat transaksi di-ROLLBACK. */
   rolledBack?: boolean;
+  /** Id request (header X-Request-Id) untuk mencocokkan dengan log HTTP. */
+  requestId?: string;
+  /** Record yang memicu hook data. */
+  recordId?: string;
+  /** Pemanggil: "anon", "users:<id>", "superuser", "cron". */
+  actor?: string;
+  /** Stack trace JavaScript bila error. */
+  stack?: string;
+  /** Keluaran console.log / $app.logger() selama eksekusi. */
+  output?: string[];
 }
 
 export interface HooksRuntime {
@@ -266,7 +276,7 @@ onRecordBeforeCreate("orders", (e) => {
 ];
 
 export const hookExecutions: HookExecution[] = [
-  { id: "ex_12", at: "2026-12-07T05:00:00.000Z", file: "jobs.js", target: "cron digest", kind: "cron", status: "ok", durationMs: 4 },
+  { id: "ex_12", at: "2026-12-07T05:00:00.000Z", file: "jobs.js", target: "cron digest", kind: "cron", status: "ok", durationMs: 4, requestId: "cron-7f2a", actor: "cron", output: ["digest posts 42"] },
   {
     id: "ex_11",
     at: "2026-12-07T04:45:00.000Z",
@@ -276,10 +286,13 @@ export const hookExecutions: HookExecution[] = [
     status: "error",
     durationMs: 2,
     message: "TypeError: $app.count is not a function (jobs.js:12:40)",
+    requestId: "cron-6d4e",
+    actor: "cron",
+    stack: "TypeError: $app.count is not a function\n    at <anonymous> (jobs.js:12:40)\n    at cron digest (jobs.js:11:1)",
   },
-  { id: "ex_10", at: "2026-12-07T05:03:10.000Z", file: "routes/health.ts", target: "GET /api/stats/:collection", kind: "route", status: "ok", durationMs: 21 },
-  { id: "ex_9", at: "2026-12-07T05:02:41.000Z", file: "routes/health.ts", target: "GET /api/health-check", kind: "route", status: "ok", durationMs: 3 },
-  { id: "ex_8", at: "2026-12-07T05:01:12.000Z", file: "posts.js", target: "onRecordBeforeCreate posts", kind: "record", status: "ok", durationMs: 7 },
+  { id: "ex_10", at: "2026-12-07T05:03:10.000Z", file: "routes/health.ts", target: "GET /api/stats/:collection", kind: "route", status: "ok", durationMs: 21, requestId: "req_10bb42", actor: "superuser" },
+  { id: "ex_9", at: "2026-12-07T05:02:41.000Z", file: "routes/health.ts", target: "GET /api/health-check", kind: "route", status: "ok", durationMs: 3, requestId: "req_9e7713", actor: "anon" },
+  { id: "ex_8", at: "2026-12-07T05:01:12.000Z", file: "posts.js", target: "onRecordBeforeCreate posts", kind: "record", status: "ok", durationMs: 7, requestId: "req_8c1d2e", actor: "users:7b1e…c2", recordId: "a91f…03", output: ["slug: halo-dunia"] },
   {
     id: "ex_7",
     at: "2026-12-07T04:58:30.000Z",
@@ -289,6 +302,8 @@ export const hookExecutions: HookExecution[] = [
     status: "skipped",
     durationMs: 0,
     message: "Pre-check rule create gagal (403): hook tidak dijalankan.",
+    requestId: "req_7a0b55",
+    actor: "anon",
   },
   {
     id: "ex_6",
@@ -300,8 +315,11 @@ export const hookExecutions: HookExecution[] = [
     durationMs: 12,
     message: "TypeError: Cannot read property 'toLowerCase' of null (posts.js:5:38)",
     rolledBack: true,
+    requestId: "req_6c3f81",
+    actor: "users:9d40…a1",
+    stack: "TypeError: Cannot read property 'toLowerCase' of null\n    at <anonymous> (posts.js:5:38)\n    at onRecordBeforeCreate posts (posts.js:3:1)",
   },
-  { id: "ex_5", at: "2026-12-07T04:40:19.000Z", file: "posts.js", target: "onRecordAfterUpdate posts", kind: "record", status: "ok", durationMs: 184 },
+  { id: "ex_5", at: "2026-12-07T04:40:19.000Z", file: "posts.js", target: "onRecordAfterUpdate posts", kind: "record", status: "ok", durationMs: 184, requestId: "req_51aa90", actor: "users:7b1e…c2", recordId: "5d02…9e", output: ["email terkirim ke rani@contoh.id"] },
   {
     id: "ex_4",
     at: "2026-12-07T04:31:44.000Z",
@@ -311,8 +329,11 @@ export const hookExecutions: HookExecution[] = [
     status: "timeout",
     durationMs: 5000,
     message: "Melebihi batas 5000 ms; VM dihentikan dan diganti.",
+    requestId: "req_4d9e02",
+    actor: "anon",
+    output: ["mengirim notifikasi ke webhook…"],
   },
-  { id: "ex_3", at: "2026-12-07T03:00:00.000Z", file: "jobs.js", target: "cron cleanup", kind: "cron", status: "ok", durationMs: 48, message: "draft dihapus: 3" },
-  { id: "ex_2", at: "2026-12-06T22:15:08.000Z", file: "routes/health.ts", target: "POST /api/contact", kind: "route", status: "ok", durationMs: 9 },
-  { id: "ex_1", at: "2026-12-06T03:00:00.000Z", file: "jobs.js", target: "cron cleanup", kind: "cron", status: "ok", durationMs: 51, message: "draft dihapus: 0" },
+  { id: "ex_3", at: "2026-12-07T03:00:00.000Z", file: "jobs.js", target: "cron cleanup", kind: "cron", status: "ok", durationMs: 48, message: "draft dihapus: 3", requestId: "cron-3c19", actor: "cron", output: ["draft dihapus: 3"] },
+  { id: "ex_2", at: "2026-12-06T22:15:08.000Z", file: "routes/health.ts", target: "POST /api/contact", kind: "route", status: "ok", durationMs: 9, requestId: "req_2f6c10", actor: "anon" },
+  { id: "ex_1", at: "2026-12-06T03:00:00.000Z", file: "jobs.js", target: "cron cleanup", kind: "cron", status: "ok", durationMs: 51, message: "draft dihapus: 0", requestId: "cron-1a07", actor: "cron", output: ["draft dihapus: 0"] },
 ];

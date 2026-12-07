@@ -15,16 +15,18 @@ import { Input } from "@/components/ui/input";
 import { RecordHooksView } from "@/components/RecordHooksView";
 import { EndpointsView } from "@/components/EndpointsView";
 import { CronView } from "@/components/CronView";
+import { ExecutionLogView } from "@/components/ExecutionLogView";
 import type { CronEntry } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
-export type HooksView = "files" | "records" | "routes" | "cron";
+export type HooksView = "files" | "records" | "routes" | "cron" | "logs";
 
 const VIEWS: { id: HooksView; label: string; href: string }[] = [
   { id: "files", label: "File", href: "#/hooks" },
   { id: "records", label: "Hook data", href: "#/hooks/records" },
   { id: "routes", label: "Endpoint", href: "#/hooks/routes" },
   { id: "cron", label: "Cron", href: "#/hooks/cron" },
+  { id: "logs", label: "Log eksekusi", href: "#/hooks/logs" },
 ];
 
 const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
@@ -217,6 +219,10 @@ export function HooksPage({ view, files, collections, executions, runtime, onRel
       ) : view === "routes" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
           <EndpointsView files={files} executions={executions} onOpen={openSource} />
+        </div>
+      ) : view === "logs" ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <ExecutionLogView files={files} executions={executions} now={now} timeoutMs={runtime.timeoutMs} onOpen={openSource} />
         </div>
       ) : view === "cron" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">

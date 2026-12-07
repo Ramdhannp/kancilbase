@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -172,7 +173,13 @@ func (rt *Runtime) runRoute(ctx context.Context, req RouteRequest) (*RouteRespon
 	})
 	_ = e.Set("json", func(status int, data goja.Value) {
 		mark(status)
-		resp.JSON, resp.HasBody = data.Export(), true
+		// JSON.stringify (bukan Export): toJSON() objek record dipakai, fungsi dibuang, dan
+		// hasilnya sama dengan yang dilihat pengembang di JS.
+		raw, err := stringify(vm, data)
+		if err != nil {
+			panic(vm.NewTypeError("e.json: data tidak bisa diubah menjadi JSON: " + err.Error()))
+		}
+		resp.JSON, resp.HasBody = json.RawMessage(raw), true
 	})
 	_ = e.Set("string", func(status int, text string) {
 		mark(status)
@@ -207,7 +214,11 @@ func (rt *Runtime) runRoute(ctx context.Context, req RouteRequest) (*RouteRespon
 		if ret == nil || goja.IsUndefined(ret) || goja.IsNull(ret) {
 			resp.Status = http.StatusNoContent
 		} else {
-			resp.JSON, resp.HasBody = ret.Export(), true
+			raw, err := stringify(ex.vm, ret)
+			if err != nil {
+				return nil, rt.toHookError(h, err)
+			}
+			resp.JSON, resp.HasBody = json.RawMessage(raw), true
 		}
 	}
 	return resp, nil
@@ -260,4 +271,20 @@ func authActor(auth map[string]any) string {
 	}
 	id, _ := auth["id"].(string)
 	return col + ":" + id
+}
+
+// stringify memanggil JSON.stringify milik VM. undefined → null.
+func stringify(vm *goja.Runtime, v goja.Value) (string, error) {
+	fn, ok := goja.AssertFunction(vm.Get("JSON").ToObject(vm).Get("stringify"))
+	if !ok {
+		return "", errors.New("JSON.stringify tidak tersedia")
+	}
+	out, err := fn(goja.Undefined(), v)
+	if err != nil {
+		return "", err
+	}
+	if goja.IsUndefined(out) {
+		return "null", nil
+	}
+	return out.String(), nil
 }

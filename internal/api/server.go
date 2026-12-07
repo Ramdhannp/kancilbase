@@ -71,7 +71,10 @@ type Server struct {
 	secret    []byte
 	// LoginLimiter pembatas login gagal (nil = bawaan: 5 kali per 60 detik per IP + email).
 	LoginLimiter *auth.LoginLimiter
-	limiterOnce  sync.Once
+	// IPLimiter pembatas login gagal per IP untuk semua email (nil = bawaan: 20 kali per
+	// 5 menit), menahan percobaan massal dengan banyak email dari satu alamat.
+	IPLimiter   *auth.LoginLimiter
+	limiterOnce sync.Once
 	// HTTPClient untuk memanggil provider OAuth2 (nil = klien bawaan, timeout 10 detik).
 	HTTPClient *http.Client
 }
@@ -182,7 +185,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Endpoint kustom (routerAdd) mengisi semua path yang tidak dipakai route bawaan.
 	mux.HandleFunc("/", s.customRoutes)
-	return withRequestID(withIdentityCache(mux))
+	return withSecurityHeaders(withRequestID(withIdentityCache(mux)))
 }
 
 type requestIDKey struct{}
@@ -284,7 +287,8 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 			writeError(w, http.StatusInternalServerError, "Terjadi kesalahan di hook server.", nil)
 			return
 		}
-		writeError(w, hookErr.Status, hookErr.Message, hookErr.Data)
+		data, _ := scrubSecrets(hookErr.Data).(map[string]any)
+		writeError(w, hookErr.Status, hookErr.Message, data)
 	case errors.As(err, &locked):
 		// Sementara: klien boleh mencoba lagi setelah migrasi yang memegang lock selesai.
 		w.Header().Set("Retry-After", "5")

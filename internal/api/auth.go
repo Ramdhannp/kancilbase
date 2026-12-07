@@ -38,12 +38,31 @@ func (s *Server) jwtSecret(ctx context.Context) ([]byte, error) {
 }
 
 func (s *Server) loginLimiter() *auth.LoginLimiter {
+	s.initLimiters()
+	return s.LoginLimiter
+}
+
+func (s *Server) ipLimiter() *auth.LoginLimiter {
+	s.initLimiters()
+	return s.IPLimiter
+}
+
+func (s *Server) initLimiters() {
 	s.limiterOnce.Do(func() {
 		if s.LoginLimiter == nil {
 			s.LoginLimiter = &auth.LoginLimiter{}
 		}
+		if s.IPLimiter == nil {
+			s.IPLimiter = &auth.LoginLimiter{Max: auth.IPMaxFails, Window: auth.IPWindow}
+		}
 	})
-	return s.LoginLimiter
+}
+
+// tooManyAttempts 429 dengan Retry-After.
+func tooManyAttempts(w http.ResponseWriter, retry int) {
+	w.Header().Set("Retry-After", strconv.Itoa(retry))
+	writeError(w, http.StatusTooManyRequests, "Terlalu banyak percobaan masuk. Coba lagi dalam "+strconv.Itoa(retry)+" detik.",
+		map[string]any{"retryAfter": retry})
 }
 
 // authAccount akun yang cocok dengan identity: id, hash password, dan cara memperbarui hash.
@@ -156,12 +175,15 @@ func (s *Server) authWithPassword(w http.ResponseWriter, r *http.Request) {
 	if c != nil {
 		name = c.Name
 	}
-	limiter, now := s.loginLimiter(), time.Now()
-	key := clientIP(r) + "|" + name + "|" + strings.ToLower(email)
+	limiter, ipLimiter, now := s.loginLimiter(), s.ipLimiter(), time.Now()
+	ip := clientIP(r)
+	key := ip + "|" + name + "|" + strings.ToLower(email)
 	if ok, retry := limiter.Allow(key, now); !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		writeError(w, http.StatusTooManyRequests, "Terlalu banyak percobaan masuk. Coba lagi dalam "+strconv.Itoa(retry)+" detik.",
-			map[string]any{"retryAfter": retry})
+		tooManyAttempts(w, retry)
+		return
+	}
+	if ok, retry := ipLimiter.Allow(ip, now); !ok {
+		tooManyAttempts(w, retry)
 		return
 	}
 
@@ -180,6 +202,7 @@ func (s *Server) authWithPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if !valid {
 		left := limiter.Fail(key, now)
+		ipLimiter.Fail(ip, now)
 		writeError(w, http.StatusBadRequest, msgBadCredentials, map[string]any{"remainingAttempts": left})
 		return
 	}
@@ -202,7 +225,7 @@ func (s *Server) authWithPassword(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeAuthJSON(w, http.StatusOK, resp)
 }
 
 // authResponse bentuk respons login/refresh (dipakai admin UI dan SDK).
@@ -318,7 +341,7 @@ func (s *Server) authRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp.RefreshedAt = sess.LastRefreshedAt
-	writeJSON(w, http.StatusOK, resp)
+	writeAuthJSON(w, http.StatusOK, resp)
 }
 
 // bearerClaims klaim access token di header Authorization. Token kedaluwarsa tetap dikembalikan
@@ -462,5 +485,5 @@ func (s *Server) setupSuperuser(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, resp)
+	writeAuthJSON(w, http.StatusCreated, resp)
 }

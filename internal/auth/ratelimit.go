@@ -10,6 +10,9 @@ import (
 const (
 	LoginMaxFails = 5
 	LoginWindow   = 60 * time.Second
+	// IPMaxFails / IPWindow batas per IP untuk semua email sekaligus.
+	IPMaxFails = 20
+	IPWindow   = 5 * time.Minute
 )
 
 // LoginLimiter menghitung login gagal dalam jendela geser. Aman dipakai bersamaan.

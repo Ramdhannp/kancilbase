@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -349,7 +350,17 @@ func recordObject(vm *goja.Runtime, m map[string]any) *goja.Object {
 		m[name] = v.Export()
 	})
 	_ = o.Set("has", func(name string) bool { _, ok := m[name]; return ok })
-	_ = o.Set("toJSON", func() map[string]any { return m })
+	// toJSON: salinan berbentuk JSON murni (waktu → string RFC 3339, dst.), supaya
+	// JSON.stringify(record) sama dengan respons API.
+	_ = o.Set("toJSON", func() any {
+		raw, err := json.Marshal(m)
+		if err != nil {
+			return m
+		}
+		var out any
+		_ = json.Unmarshal(raw, &out)
+		return out
+	})
 	if id, ok := m["id"]; ok {
 		_ = o.Set("id", id)
 	}

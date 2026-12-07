@@ -250,7 +250,7 @@ func (s *Server) oauthExchangeCode(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeAuthJSON(w, http.StatusOK, resp)
 }
 
 // GET /api/admin/settings/oauth2 → { redirectUrl, providers: [{ name, label, enabled, clientId, hasSecret, configured }] }

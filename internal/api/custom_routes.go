@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -86,6 +87,12 @@ func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(resp.Status)
 		_, _ = io.Copy(w, strings.NewReader(*resp.Text))
 	default:
-		writeJSON(w, resp.Status, resp.JSON)
+		body := resp.JSON
+		if raw, ok := body.(json.RawMessage); ok {
+			body = scrubRaw(raw)
+		} else {
+			body = scrubSecrets(body)
+		}
+		writeJSON(w, resp.Status, body)
 	}
 }

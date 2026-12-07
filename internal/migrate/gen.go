@@ -53,7 +53,10 @@ type File struct {
 	Summary     string
 	Destructive bool
 	DDL         []string
-	Meta        []MetaChange
+	// Down SQL pembatal DDL (ditulis sebagai komentar di bagian -- kancil:down); kosong bila
+	// DDL tidak bisa dibalik otomatis.
+	Down []string
+	Meta []MetaChange
 }
 
 func stateOf(c *schema.Collection) *CollectionState {
@@ -146,6 +149,9 @@ func NewFile(ddl []string, meta []MetaChange) File {
 			f.Destructive = true
 		}
 	}
+	if down, ok := ReverseDDL(ddl); ok && len(ddl) > 0 {
+		f.Down = down
+	}
 	f.Summary = summarize(meta)
 	return f
 }
@@ -232,6 +238,12 @@ func (f File) Render() string {
 		b.WriteString("\n")
 		for _, s := range f.DDL {
 			b.WriteString(strings.TrimRight(strings.TrimSpace(s), ";") + ";\n")
+		}
+	}
+	if len(f.Down) > 0 {
+		b.WriteString("\n" + DownMarker + "\n")
+		for _, s := range f.Down {
+			b.WriteString("-- " + oneLine(strings.TrimRight(strings.TrimSpace(s), ";")) + ";\n")
 		}
 	}
 	if len(f.Meta) > 0 {

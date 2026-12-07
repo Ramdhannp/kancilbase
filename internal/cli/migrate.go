@@ -208,10 +208,71 @@ _collections, termasuk rule yang diubah di production) sebagai file migrasi baru
 	return nil
 }
 
-func (a *App) migrateDown(_ context.Context, args []string) error {
-	fs := a.flags("migrate down", "Pemakaian: kancil migrate down [flag]\n\nMundur satu migrasi dengan dry-run dan konfirmasi.")
+func (a *App) migrateDown(ctx context.Context, args []string) error {
+	var cf config.Flags
+	fs := a.flags("migrate down", `Pemakaian: kancil migrate down [flag]
+
+Memundurkan SATU migrasi proyek terakhir: menjalankan SQL di bagian "-- kancil:down" file itu,
+membalik metadata _collections, lalu menghapus catatannya di _migrations, dalam satu transaksi.
+Tanpa --yes hanya dry-run (di-rollback) dan rencananya ditampilkan. File buatan generator
+mendapat bagian down otomatis bila DDL-nya bisa dibalik (tabel, kolom, index baru); file
+lain perlu bagian down tulisan tangan.
+
+Contoh:
+  kancil migrate down            # lihat rencana
+  kancil migrate down --yes      # jalankan`)
+	cf.Register(fs)
+	yes := fs.Bool("yes", false, "jalankan sungguhan (termasuk SQL yang menghapus data)")
+	force := fs.Bool("force", false, "jalankan walau metadata database berbeda dari hasil file")
 	if _, err := parse(fs, args, 0); err != nil {
 		return err
 	}
-	return errors.New("migrate down belum tersedia di build ini")
+	cfg, svc, closeDB, err := a.migrateEnv(ctx, cf)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+	migs, err := cfg.Migrations()
+	if err != nil {
+		return err
+	}
+	plan, err := migrate.Down(ctx, svc.Pool, migs, migrate.DownOptions{Apply: *yes, ConfirmDestructive: *yes, Force: *force})
+	var need *migrate.ConfirmationRequired
+	switch {
+	case errors.Is(err, migrate.ErrNothingToRollback):
+		fmt.Fprintln(a.Stdout, "Belum ada migrasi proyek yang dijalankan; tidak ada yang dimundurkan.")
+		return nil
+	case errors.As(err, &need):
+		a.printDownPlan(plan)
+		return errors.New("metadata database berbeda dari hasil file; periksa lalu ulangi dengan --force")
+	case err != nil:
+		return err
+	}
+	a.printDownPlan(plan)
+	if !plan.Applied {
+		fmt.Fprintln(a.Stdout, "\nDry-run: tidak ada yang diubah. Jalankan dengan --yes untuk memundurkan.")
+		return nil
+	}
+	fmt.Fprintf(a.Stdout, "✓ %s dimundurkan. File-nya tetap ada; hapus atau ubah sebelum \"migrate up\" berikutnya.\n", plan.File)
+	return nil
+}
+
+func (a *App) printDownPlan(p *migrate.DownPlan) {
+	fmt.Fprintf(a.Stdout, "Mundur: %s\n", p.File)
+	if p.SQL != "" {
+		fmt.Fprintln(a.Stdout, "SQL:")
+		for _, l := range strings.Split(p.SQL, "\n") {
+			fmt.Fprintln(a.Stdout, "  "+l)
+		}
+	}
+	for _, im := range p.Impacts {
+		line := "  • " + im.Title
+		if im.Rows != nil {
+			line += fmt.Sprintf(" (%d baris)", *im.Rows)
+		}
+		fmt.Fprintln(a.Stdout, line)
+	}
+	for _, c := range p.Conflicts {
+		fmt.Fprintf(a.Stdout, "  ! %s: %s\n", c.Collection, c.Key)
+	}
 }

@@ -240,3 +240,33 @@ func TestConfirmUnknownMigration(t *testing.T) {
 		t.Fatalf("confirm tak dikenal: code=%d %q", r.code, r.stderr)
 	}
 }
+
+func TestMigrateDown(t *testing.T) {
+	env := dbEnv(t)
+	dir := filepath.Join(env["_WD"], "migrations")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(t, env, "", "migrate", "down"); r.code != 0 || !strings.Contains(r.stdout, "Belum ada migrasi") {
+		t.Fatalf("down kosong: %+v", r)
+	}
+	sql := "CREATE TABLE tags (id int);\n\n-- kancil:down\n-- DROP TABLE tags;\n"
+	if err := os.WriteFile(filepath.Join(dir, "20260101000000_tags.sql"), []byte(sql), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(t, env, "", "migrate", "up"); r.code != 0 {
+		t.Fatalf("up: %+v", r)
+	}
+	if r := run(t, env, "", "migrate", "down"); r.code != 0 || !strings.Contains(r.stdout, "Dry-run") || !strings.Contains(r.stdout, "DROP TABLE tags") {
+		t.Fatalf("dry-run: %+v", r)
+	}
+	if r := run(t, env, "", "migrate", "status"); !strings.Contains(r.stdout, "0 tertunda") {
+		t.Fatalf("dry-run mengubah status: %+v", r)
+	}
+	if r := run(t, env, "", "migrate", "down", "--yes"); r.code != 0 || !strings.Contains(r.stdout, "dimundurkan") {
+		t.Fatalf("down --yes: %+v", r)
+	}
+	if r := run(t, env, "", "migrate", "status"); !strings.Contains(r.stdout, "1 tertunda") {
+		t.Fatalf("status setelah down: %+v", r)
+	}
+}

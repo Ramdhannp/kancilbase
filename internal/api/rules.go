@@ -58,6 +58,10 @@ func (s *Server) actor(r *http.Request) collections.Actor {
 	a := collections.Actor{Collection: "_superusers", Display: "superuser"}
 	if s.Actor != nil {
 		a = s.Actor(r)
+	} else if s.jwtMode() {
+		if id := s.identity(r); id.superuser != nil {
+			a.ID, a.Display = id.superuser.RecordID, id.email
+		}
 	}
 	if a.IP == "" {
 		a.IP = remoteIP(r)

@@ -33,9 +33,12 @@ type Server struct {
 	Collections *collections.Service
 	Records     *records.Service
 	Logger      *slog.Logger
+	// IsSuperuser dan AuthRecord menggantikan pembacaan identitas bawaan (untuk test/embedding).
+	// Bila KEDUANYA nil (mode normal), identitas dibaca dari access token
+	// "Authorization: Bearer <jwt>" hasil auth-with-password: token _superusers = superuser,
+	// token collection auth = pengguna; sesinya diperiksa di _sessions setiap request.
+	//
 	// IsSuperuser memeriksa apakah request membawa sesi superuser yang sah.
-	// nil = tidak ada yang dianggap superuser: semua /api/admin/* ditolak (401) dan
-	// collection dengan rule kosong tertutup, supaya tidak pernah terbuka tanpa sengaja.
 	IsSuperuser func(*http.Request) bool
 	// AuthRecord mengembalikan record pengguna yang login (nil, nil = anonim); nilainya menjadi
 	// @request.auth.* saat rule dievaluasi. Error berarti token ada tetapi tidak valid atau
@@ -84,6 +87,9 @@ func (s *Server) NewRealtimeBroker() *realtime.Broker {
 }
 
 func (s *Server) superuser(r *http.Request) bool {
+	if s.jwtMode() {
+		return s.identity(r).superuser != nil
+	}
 	return s.IsSuperuser != nil && s.IsSuperuser(r)
 }
 
@@ -91,12 +97,21 @@ type authKey struct{}
 
 // withAuth membaca identitas pemanggil sekali per request dan menyimpannya di context.
 func (s *Server) withAuth(r *http.Request) (*http.Request, error) {
-	if s.AuthRecord == nil {
+	var rec map[string]any
+	switch {
+	case s.jwtMode():
+		id := s.identity(r)
+		if id.err != nil {
+			return r, errUnauthorized
+		}
+		rec = id.record
+	case s.AuthRecord != nil:
+		var err error
+		if rec, err = s.AuthRecord(r); err != nil {
+			return r, errUnauthorized
+		}
+	default:
 		return r, nil
-	}
-	rec, err := s.AuthRecord(r)
-	if err != nil {
-		return r, errUnauthorized
 	}
 	return r.WithContext(context.WithValue(r.Context(), authKey{}, rec)), nil
 }
@@ -159,7 +174,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Endpoint kustom (routerAdd) mengisi semua path yang tidak dipakai route bawaan.
 	mux.HandleFunc("/", s.customRoutes)
-	return withRequestID(mux)
+	return withRequestID(withIdentityCache(mux))
 }
 
 type requestIDKey struct{}
@@ -184,13 +199,25 @@ func requestID(r *http.Request) string {
 	return id
 }
 
+// adminGuard: semua /api/admin/* hanya untuk sesi superuser. Tanpa token atau token tidak
+// berlaku → 401 (data.reason menjelaskan: expired/revoked/invalid); token pengguna biasa yang
+// sah → 403.
 func (s *Server) adminGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.superuser(r) {
-			writeError(w, http.StatusUnauthorized, "Butuh sesi superuser.", nil)
+		if s.superuser(r) {
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+		if s.jwtMode() {
+			id := s.identity(r)
+			if id.record != nil {
+				writeError(w, http.StatusForbidden, "Area admin hanya untuk superuser.", map[string]any{"code": "not_superuser"})
+				return
+			}
+			writeUnauthorized(w, "Butuh sesi superuser.", id.reason)
+			return
+		}
+		writeError(w, http.StatusUnauthorized, "Butuh sesi superuser.", nil)
 	})
 }
 
@@ -280,8 +307,11 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.Is(err, records.ErrReferenced):
 		writeError(w, http.StatusConflict, err.Error(), nil)
 	case errors.Is(err, errUnauthorized):
-		w.Header().Set("WWW-Authenticate", `Bearer realm="kancilbase"`)
-		writeError(w, http.StatusUnauthorized, err.Error(), nil)
+		reason := ""
+		if s.jwtMode() {
+			reason = s.identity(r).reason
+		}
+		writeUnauthorized(w, err.Error(), reason)
 	case errors.Is(err, errRuleDenied):
 		writeError(w, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, collections.ErrSchemaLocked), errors.Is(err, collections.ErrMigrationFilesDisabled):

@@ -25,6 +25,8 @@ type Server struct {
 	// nil = tidak ada yang dianggap superuser: semua /api/admin/* ditolak (401) dan
 	// collection dengan rule kosong tertutup, supaya tidak pernah terbuka tanpa sengaja.
 	IsSuperuser func(*http.Request) bool
+	// PublicURL dipakai sebagai base URL di contoh API (kosong = dari host request).
+	PublicURL string
 }
 
 func (s *Server) superuser(r *http.Request) bool {
@@ -42,6 +44,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/collections/{id}", s.getCollection)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}", s.updateCollection)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}", s.deleteCollection)
+	admin.HandleFunc("GET /api/admin/collections/{id}/api-preview", s.apiPreview)
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)

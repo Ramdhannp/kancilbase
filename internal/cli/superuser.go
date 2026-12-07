@@ -28,7 +28,7 @@ func (a *App) superuser(ctx context.Context, args []string) error {
 		return nil
 	}
 	if args[0] != "create" {
-		return usagef("subperintah superuser tidak dikenal: %q", args[0])
+		return unknownSub("superuser", args[0], "create")
 	}
 	fs := a.flags("superuser create", superuserUsage)
 	email := fs.String("email", "", "email superuser (wajib)")
@@ -41,8 +41,8 @@ func (a *App) superuser(ctx context.Context, args []string) error {
 		return usagef("--email wajib diisi dengan email yang valid")
 	}
 	dsn := a.env("DATABASE_URL")
-	if dsn == "" {
-		return usagef("DATABASE_URL belum diisi")
+	if err := validateDatabaseURL(dsn); err != nil {
+		return err
 	}
 
 	var password string

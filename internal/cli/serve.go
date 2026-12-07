@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -45,7 +46,11 @@ const serveUsage = `Pemakaian: kancil serve [flag]
 
 Menjalankan server KancilBase. Koneksi database dibaca dari DATABASE_URL (tidak lewat flag,
 supaya password tidak tersimpan di riwayat shell). Migrasi sistem dijalankan otomatis; migrasi
-proyek di --migrations-dir dijalankan dengan "kancil migrate up" saat deploy.`
+proyek di --migrations-dir dijalankan dengan "kancil migrate up" saat deploy.
+
+Contoh:
+  DATABASE_URL=postgres://… KANCIL_ENV=production kancil serve --http :8090
+  kancil serve --public-url https://api.contoh.id --hooks-dir ./kb_hooks`
 
 func (a *App) serve(ctx context.Context, args []string) error {
 	var f serverFlags
@@ -54,11 +59,35 @@ func (a *App) serve(ctx context.Context, args []string) error {
 	if _, err := parse(fs, args, 0); err != nil {
 		return err
 	}
+	if err := a.validateServerFlags(fs, f); err != nil {
+		return err
+	}
 	dsn := a.env("DATABASE_URL")
-	if dsn == "" {
-		return usagef("DATABASE_URL belum diisi (contoh: postgres://user:pass@host:5432/db)")
+	if err := validateDatabaseURL(dsn); err != nil {
+		return err
 	}
 	return a.runServer(ctx, f, dsn)
+}
+
+// validateServerFlags memeriksa flag serve/dev sebelum apa pun dijalankan.
+func (a *App) validateServerFlags(fs *flag.FlagSet, f serverFlags) error {
+	if err := validateHTTPAddr(f.http); err != nil {
+		return err
+	}
+	if err := validatePublicURL(f.publicURL); err != nil {
+		return err
+	}
+	// Folder hooks bawaan boleh belum ada (hooks tidak aktif); yang diisi eksplisit wajib ada.
+	if flagSet(fs, "hooks-dir") || a.env("KANCIL_HOOKS_DIR") != "" {
+		dir := f.hooksDir
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(a.WorkDir, dir)
+		}
+		if err := validateDir("--hooks-dir", dir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *App) logger() *slog.Logger {
@@ -177,7 +206,11 @@ const devUsage = `Pemakaian: kancil dev [flag]
 
 Server untuk development (KANCIL_ENV=dev): perubahan skema dari admin UI ditulis sebagai file
 migrasi dan JS hooks dimuat ulang otomatis saat file berubah. Bila DATABASE_URL kosong, Postgres
-lokal disiapkan otomatis dengan data di --data-dir.`
+lokal disiapkan otomatis dengan data di --data-dir.
+
+Contoh:
+  kancil dev
+  kancil dev --data-dir ./kb_data --http :8091`
 
 func (a *App) dev(ctx context.Context, args []string) error {
 	var f serverFlags
@@ -190,7 +223,18 @@ func (a *App) dev(ctx context.Context, args []string) error {
 	if f.cfg.Env == "" {
 		f.cfg.Env = config.EnvDev
 	}
+	if err := a.validateServerFlags(fs, f); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*dataDir) == "" {
+		return usagef("--data-dir tidak boleh kosong")
+	}
 	dsn := a.env("DATABASE_URL")
+	if dsn != "" {
+		if err := validateDatabaseURL(dsn); err != nil {
+			return err
+		}
+	}
 	if dsn == "" {
 		return fmt.Errorf("Postgres lokal otomatis (%s) belum tersedia di build ini; isi DATABASE_URL atau jalankan \"docker compose up\"", *dataDir)
 	}

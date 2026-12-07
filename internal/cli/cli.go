@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	"github.com/Ramdhannp/kancilbase/internal/config"
 )
 
 // Version diisi saat build: -ldflags "-X github.com/Ramdhannp/kancilbase/internal/cli.Version=v0.1.0".
@@ -83,15 +85,22 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	}
 	cmd, ok := commands[args[0]]
 	if !ok {
-		fmt.Fprintf(a.Stderr, "kancil: perintah tidak dikenal %q\n\n", args[0])
-		a.printUsage(a.Stderr)
+		fmt.Fprintf(a.Stderr, "kancil: perintah tidak dikenal %q\n", args[0])
+		if s := suggest(args[0], commandNames()); s != "" {
+			fmt.Fprintf(a.Stderr, "Maksudnya: kancil %s?\n", s)
+		}
+		fmt.Fprintln(a.Stderr, "Lihat: kancil --help")
 		return ExitUsage
 	}
 	err := cmd.run(a, ctx, args[1:])
 	var ue *usageError
+	var ce *config.Error
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return ExitOK
+	case errors.As(err, &ce):
+		fmt.Fprintf(a.Stderr, "kancil %s: %s\n", args[0], ce.Error())
+		return ExitUsage
 	case errors.As(err, &ue):
 		fmt.Fprintf(a.Stderr, "kancil %s: %s\nLihat: kancil %s --help\n", args[0], ue.msg, args[0])
 		return ExitUsage
@@ -101,17 +110,36 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	}
 }
 
-func (a *App) printUsage(w io.Writer) {
-	fmt.Fprintf(w, "KancilBase %s — backend Postgres-native dalam satu binary.\n\nPemakaian:\n  kancil <perintah> [flag]\n\nPerintah:\n", Version)
+func commandNames() []string {
 	names := make([]string, 0, len(commands))
 	for n := range commands {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	for _, n := range names {
+	return names
+}
+
+func (a *App) printUsage(w io.Writer) {
+	fmt.Fprintf(w, "KancilBase %s — backend Postgres-native dalam satu binary.\n\nPemakaian:\n  kancil <perintah> [flag]\n\nPerintah:\n", Version)
+	for _, n := range commandNames() {
 		fmt.Fprintf(w, "  %-10s %s\n", n, commands[n].summary)
 	}
-	fmt.Fprint(w, "\nVariabel lingkungan:\n  DATABASE_URL     koneksi Postgres 14+ (wajib untuk serve dan migrate)\n  KANCIL_ENV       dev atau production (bawaan dev)\n\nBantuan per perintah: kancil <perintah> --help\n")
+	fmt.Fprint(w, `
+Variabel lingkungan:
+  DATABASE_URL           koneksi Postgres 14+ (wajib untuk serve, migrate, superuser)
+  KANCIL_ENV             dev atau production (bawaan dev)
+  KANCIL_MIGRATIONS_DIR  folder file migrasi (bawaan ./migrations)
+  KANCIL_HTTP            alamat HTTP (bawaan :8090)
+  KANCIL_PUBLIC_URL      URL publik, untuk callback OAuth2
+
+Contoh:
+  kancil dev
+  DATABASE_URL=postgres://… KANCIL_ENV=production kancil serve
+  kancil migrate up --migrations-dir ./migrations
+  kancil superuser create --email admin@contoh.id
+
+Bantuan per perintah: kancil <perintah> --help
+`)
 }
 
 // flags FlagSet yang mencetak bantuan ke Stdout dan error ke Stderr.
@@ -119,10 +147,8 @@ func (a *App) flags(name, usage string) *flag.FlagSet {
 	fs := flag.NewFlagSet("kancil "+name, flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	fs.Usage = func() {
-		fs.SetOutput(a.Stdout)
 		fmt.Fprintf(a.Stdout, "%s\n\nFlag:\n", strings.TrimSpace(usage))
-		fs.PrintDefaults()
-		fs.SetOutput(a.Stderr)
+		printFlags(a.Stdout, fs)
 	}
 	return fs
 }
@@ -156,4 +182,12 @@ func (a *App) version(_ context.Context, args []string) error {
 	}
 	fmt.Fprintf(a.Stdout, "kancil %s\n", Version)
 	return nil
+}
+
+// unknownSub salah subperintah, dengan saran bila mirip.
+func unknownSub(cmd, got string, options ...string) error {
+	if s := suggest(got, options); s != "" {
+		return usagef("subperintah %s tidak dikenal: %q (maksudnya %q?)", cmd, got, s)
+	}
+	return usagef("subperintah %s tidak dikenal: %q (pilihan: %s)", cmd, got, strings.Join(options, ", "))
 }

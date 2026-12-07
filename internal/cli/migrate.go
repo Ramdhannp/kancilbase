@@ -38,7 +38,7 @@ func (a *App) migrate(ctx context.Context, args []string) error {
 	case "snapshot":
 		return a.migrateSnapshot(ctx, args[1:])
 	}
-	return usagef("subperintah migrate tidak dikenal: %q", args[0])
+	return unknownSub("migrate", args[0], "up", "down", "status", "snapshot")
 }
 
 // migrateEnv konfigurasi + koneksi untuk subperintah migrate.
@@ -48,8 +48,8 @@ func (a *App) migrateEnv(ctx context.Context, f config.Flags) (config.Config, *c
 		return cfg, nil, nil, err
 	}
 	dsn := a.env("DATABASE_URL")
-	if dsn == "" {
-		return cfg, nil, nil, usagef("DATABASE_URL belum diisi")
+	if err := validateDatabaseURL(dsn); err != nil {
+		return cfg, nil, nil, err
 	}
 	pool, err := openDB(ctx, dsn)
 	if err != nil {
@@ -86,6 +86,15 @@ dengan database (mis. rule diubah di production), migrasi berhenti kecuali --for
 	for _, c := range strings.Split(*confirm, ",") {
 		if c = strings.TrimSpace(c); c != "" {
 			opts.Confirm = append(opts.Confirm, c)
+		}
+	}
+	known := map[string]bool{}
+	for _, m := range migs {
+		known[m.Name] = true
+	}
+	for _, c := range opts.Confirm {
+		if !known[c] {
+			return usagef("--confirm: file %q tidak ada di %s", c, cfg.MigrationsDir)
 		}
 	}
 	applied, err := migrate.UpChecked(ctx, svc.Pool, migs, opts)

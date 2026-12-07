@@ -194,3 +194,49 @@ func TestServeLifecycle(t *testing.T) {
 		t.Fatal("server tidak berhenti")
 	}
 }
+
+func TestOptionValidation(t *testing.T) {
+	db := map[string]string{"DATABASE_URL": "postgres://u:rahasia@localhost:5432/db"}
+	cases := []struct {
+		name string
+		env  map[string]string
+		args []string
+		want string
+	}{
+		{"port di luar rentang", db, []string{"serve", "--http", ":99999"}, "port"},
+		{"alamat tanpa port", db, []string{"serve", "--http", "localhost"}, "host:port"},
+		{"public url relatif", db, []string{"serve", "--public-url", "api.contoh.id"}, "--public-url"},
+		{"hooks dir tidak ada", db, []string{"serve", "--hooks-dir", "/tidak/ada/hooks"}, "--hooks-dir"},
+		{"env salah", db, []string{"serve", "--env", "staging"}, "staging"},
+		{"database url rusak", map[string]string{"DATABASE_URL": "postgres://u:rahasia@host:notaport/db"}, []string{"serve"}, "DATABASE_URL tidak valid"},
+		{"data dir kosong", nil, []string{"dev", "--data-dir", " "}, "--data-dir"},
+		{"subperintah mirip", nil, []string{"migrate", "stat"}, `maksudnya "status"`},
+		{"superuser salah ketik", nil, []string{"superuser", "craete"}, `maksudnya "create"`},
+	}
+	for _, c := range cases {
+		r := run(t, c.env, "", c.args...)
+		if r.code != 2 || !strings.Contains(r.stderr, c.want) {
+			t.Errorf("%s: code=%d stderr=%q, mau %q", c.name, r.code, r.stderr, c.want)
+		}
+		if strings.Contains(r.stderr, "rahasia") {
+			t.Errorf("%s: password bocor di pesan: %q", c.name, r.stderr)
+		}
+	}
+	if r := run(t, nil, "", "migrat"); r.code != 2 || !strings.Contains(r.stderr, "kancil migrate?") {
+		t.Errorf("saran perintah: %q", r.stderr)
+	}
+	r := run(t, nil, "", "serve", "--help")
+	for _, want := range []string{"--http <string>", "--public-url", "-h, --help", "Contoh:"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("help serve tanpa %q:\n%s", want, r.stdout)
+		}
+	}
+}
+
+func TestConfirmUnknownMigration(t *testing.T) {
+	env := dbEnv(t)
+	env["KANCIL_MIGRATIONS_DIR"] = t.TempDir()
+	if r := run(t, env, "", "migrate", "up", "--confirm", "salah.sql"); r.code != 2 || !strings.Contains(r.stderr, "salah.sql") {
+		t.Fatalf("confirm tak dikenal: code=%d %q", r.code, r.stderr)
+	}
+}

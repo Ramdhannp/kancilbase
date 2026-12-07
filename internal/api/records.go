@@ -13,7 +13,32 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
-var errRuleDenied = records.ErrForbidden
+var (
+	errRuleDenied   = records.ErrForbidden
+	errUnauthorized = errors.New("Silakan login terlebih dahulu (token tidak ada, tidak valid, atau kedaluwarsa).")
+)
+
+// needsLogin: pemanggil anonim dan rule menolak hanya karena belum login, yaitu rule merujuk
+// @request.auth.* dan hasil pre-check-nya (bagian yang tidak bergantung data) sudah FALSE.
+// Kasus ini dibalas 401, bukan 403/404, supaya client tahu harus login dulu.
+func (s *Server) needsLogin(r *http.Request, rule *string, compiled string) bool {
+	if compiled != "FALSE" || rule == nil || !s.anonymous(r) {
+		return false
+	}
+	n, err := filter.Parse(*rule)
+	if err != nil {
+		return false
+	}
+	usesAuth := false
+	filter.Walk(n, func(c filter.Compare) {
+		for _, o := range []filter.Operand{c.Left, c.Right} {
+			if v, ok := o.(filter.Var); ok && strings.HasPrefix(v.Name, "request.auth.") {
+				usesAuth = true
+			}
+		}
+	})
+	return usesAuth
+}
 
 // allowed memutuskan akses satu operasi tanpa memandang isi record:
 //   - superuser selalu boleh;
@@ -81,6 +106,9 @@ func (s *Server) readCond(r *http.Request, c *schema.Collection, rule *string, c
 	var args filter.Args
 	where := s.ruleCond(r, c, rule, nil, &args)
 	if where == "FALSE" {
+		if s.needsLogin(r, rule, where) {
+			return records.Cond{}, errUnauthorized
+		}
 		return records.Cond{SQL: "FALSE"}, nil
 	}
 	if strings.TrimSpace(clientFilter) != "" {
@@ -220,6 +248,10 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 	check.Args = args.Values
 	if check.SQL == "FALSE" {
 		// Ditolak tanpa syarat data: jangan sentuh database sama sekali.
+		if s.needsLogin(r, c.Rules.Create, check.SQL) {
+			s.handleError(w, r, errUnauthorized)
+			return
+		}
 		s.handleError(w, r, errRuleDenied)
 		return
 	}
@@ -236,8 +268,15 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rec)
 }
 
-// denyWrite: tanpa akses view → 404; boleh dilihat tapi operasi ditolak → 403.
-func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c *schema.Collection) {
+// denyWrite memilih status penolakan update/delete (PRD 2.3):
+// belum login padahal rule butuh login → 401; tanpa akses view → 404;
+// boleh dilihat tapi operasi ditolak → 403.
+func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c *schema.Collection, rule *string, body map[string]any) {
+	var args filter.Args
+	if s.needsLogin(r, rule, s.ruleCond(r, c, rule, body, &args)) {
+		s.handleError(w, r, errUnauthorized)
+		return
+	}
 	if where, err := s.readCond(r, c, c.Rules.View, ""); err == nil {
 		if _, err := s.Records.Get(r.Context(), c, r.PathValue("id"), where, nil, nil); err == nil {
 			s.handleError(w, r, errRuleDenied)
@@ -253,13 +292,13 @@ func (s *Server) updateRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.allowed(r, c.Rules.Update) {
-		s.denyWrite(w, r, c)
-		return
-	}
 	var body map[string]any
 	if err := decodeJSON(w, r, &body); err != nil {
 		s.handleError(w, r, err)
+		return
+	}
+	if !s.allowed(r, c.Rules.Update) {
+		s.denyWrite(w, r, c, c.Rules.Update, body)
 		return
 	}
 	rec, err := s.Records.Update(r.Context(), c, r.PathValue("id"), body, s.superuser(r))
@@ -277,7 +316,7 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.allowed(r, c.Rules.Delete) {
-		s.denyWrite(w, r, c)
+		s.denyWrite(w, r, c, c.Rules.Delete, nil)
 		return
 	}
 	if err := s.Records.Delete(r.Context(), c, r.PathValue("id")); err != nil {

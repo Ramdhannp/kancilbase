@@ -248,9 +248,9 @@ func TestRecordAccessDefaults(t *testing.T) {
 		t.Errorf("delete missing record: %d", code)
 	}
 
-	// Rule bersyarat belum dievaluasi → ditolak (deny by default).
+	// Rule butuh login, pemanggil anonim → 401.
 	e.setRule("posts", "create", `@request.auth.id != ""`)
-	if code, _ := e.anon("POST", "/api/collections/posts/records", map[string]any{"title": "x"}); code != 403 {
+	if code, _ := e.anon("POST", "/api/collections/posts/records", map[string]any{"title": "x"}); code != 401 {
 		t.Errorf("conditional create: %d", code)
 	}
 	e.setRule("posts", "create", "@public")

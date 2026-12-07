@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -34,11 +35,15 @@ func isSuperuser(r *http.Request) bool { return r.Header.Get(superuserHeader) ==
 // userHeader berisi id pengguna yang dianggap login di test.
 const userHeader = "X-Test-User"
 
-func authRecord(r *http.Request) map[string]any {
-	if id := r.Header.Get(userHeader); id != "" {
-		return map[string]any{"id": id}
+func authRecord(r *http.Request) (map[string]any, error) {
+	switch id := r.Header.Get(userHeader); id {
+	case "":
+		return nil, nil
+	case "expired":
+		return nil, errors.New("token kedaluwarsa")
+	default:
+		return map[string]any{"id": id}, nil
 	}
-	return nil
 }
 
 func newEnv(t *testing.T) *testEnv {

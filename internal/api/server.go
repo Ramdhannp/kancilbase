@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -25,9 +26,10 @@ type Server struct {
 	// nil = tidak ada yang dianggap superuser: semua /api/admin/* ditolak (401) dan
 	// collection dengan rule kosong tertutup, supaya tidak pernah terbuka tanpa sengaja.
 	IsSuperuser func(*http.Request) bool
-	// AuthRecord mengembalikan record pengguna yang login (nil = anonim); nilainya menjadi
-	// @request.auth.* saat rule dievaluasi.
-	AuthRecord func(*http.Request) map[string]any
+	// AuthRecord mengembalikan record pengguna yang login (nil, nil = anonim); nilainya menjadi
+	// @request.auth.* saat rule dievaluasi. Error berarti token ada tetapi tidak valid atau
+	// kedaluwarsa: request dibalas 401.
+	AuthRecord func(*http.Request) (map[string]any, error)
 	// PublicURL dipakai sebagai base URL di contoh API (kosong = dari host request).
 	PublicURL string
 }
@@ -36,11 +38,28 @@ func (s *Server) superuser(r *http.Request) bool {
 	return s.IsSuperuser != nil && s.IsSuperuser(r)
 }
 
-func (s *Server) authRecord(r *http.Request) map[string]any {
+type authKey struct{}
+
+// withAuth membaca identitas pemanggil sekali per request dan menyimpannya di context.
+func (s *Server) withAuth(r *http.Request) (*http.Request, error) {
 	if s.AuthRecord == nil {
-		return nil
+		return r, nil
 	}
-	return s.AuthRecord(r)
+	rec, err := s.AuthRecord(r)
+	if err != nil {
+		return r, errUnauthorized
+	}
+	return r.WithContext(context.WithValue(r.Context(), authKey{}, rec)), nil
+}
+
+func (s *Server) authRecord(r *http.Request) map[string]any {
+	rec, _ := r.Context().Value(authKey{}).(map[string]any)
+	return rec
+}
+
+// anonymous: tidak login sebagai pengguna maupun superuser.
+func (s *Server) anonymous(r *http.Request) bool {
+	return s.authRecord(r) == nil && !s.superuser(r)
 }
 
 // Handler mengembalikan http.Handler untuk seluruh API.
@@ -136,6 +155,8 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, http.StatusNotFound, err.Error(), nil)
 	case errors.Is(err, records.ErrReferenced):
 		writeError(w, http.StatusConflict, err.Error(), nil)
+	case errors.Is(err, errUnauthorized):
+		writeError(w, http.StatusUnauthorized, err.Error(), nil)
 	case errors.Is(err, errRuleDenied):
 		writeError(w, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, collections.ErrSchemaLocked):

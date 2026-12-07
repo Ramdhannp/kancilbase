@@ -77,6 +77,7 @@ func (cp *compiler) node(n Node) (string, error) {
 	case Public:
 		return "TRUE", nil
 	case And:
+		mark := len(cp.args.Values)
 		l, err := cp.node(v.Left)
 		if err != nil {
 			return "", err
@@ -84,9 +85,19 @@ func (cp *compiler) node(n Node) (string, error) {
 		r, err := cp.node(v.Right)
 		if err != nil {
 			return "", err
+		}
+		switch {
+		case l == "FALSE" || r == "FALSE":
+			cp.args.Values = cp.args.Values[:mark] // hasil konstan tidak memakai parameter
+			return "FALSE", nil
+		case l == "TRUE":
+			return r, nil
+		case r == "TRUE":
+			return l, nil
 		}
 		return "(" + l + " AND " + r + ")", nil
 	case Or:
+		mark := len(cp.args.Values)
 		l, err := cp.node(v.Left)
 		if err != nil {
 			return "", err
@@ -94,6 +105,15 @@ func (cp *compiler) node(n Node) (string, error) {
 		r, err := cp.node(v.Right)
 		if err != nil {
 			return "", err
+		}
+		switch {
+		case l == "TRUE" || r == "TRUE":
+			cp.args.Values = cp.args.Values[:mark]
+			return "TRUE", nil
+		case l == "FALSE":
+			return r, nil
+		case r == "FALSE":
+			return l, nil
 		}
 		return "(" + l + " OR " + r + ")", nil
 	case Compare:
@@ -539,6 +559,14 @@ func flip(op string) string {
 	return op // =, !=, ~ tetap (~ dengan konstan di kiri jarang; dianggap simetris)
 }
 
+// text: null dianggap string kosong.
+func text(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
 func isEmpty(v any) bool { return v == nil || v == "" }
 
 // evalConst menilai perbandingan dua nilai yang sudah diketahui (null dan "" setara).
@@ -551,9 +579,9 @@ func evalConst(op string, a, b any) bool {
 	case "!=":
 		return !eq
 	case "~":
-		return strings.Contains(strings.ToLower(fmt.Sprint(a)), strings.ToLower(fmt.Sprint(b)))
+		return strings.Contains(strings.ToLower(text(a)), strings.ToLower(text(b)))
 	case "!~":
-		return !strings.Contains(strings.ToLower(fmt.Sprint(a)), strings.ToLower(fmt.Sprint(b)))
+		return !strings.Contains(strings.ToLower(text(a)), strings.ToLower(text(b)))
 	}
 	if isEmpty(a) || isEmpty(b) {
 		return false

@@ -34,7 +34,7 @@ func (s *Server) registerCollectionRoutes(mux *http.ServeMux) {
 	allowed := map[string][]string{}
 	var order []string
 	for _, rt := range CollectionRoutes {
-		mux.HandleFunc(rt.Method+" "+collectionPrefix+rt.Pattern, rt.handler(s))
+		mux.HandleFunc(rt.Method+" "+collectionPrefix+rt.Pattern, s.authenticated(rt.handler(s)))
 		if _, ok := allowed[rt.Pattern]; !ok {
 			order = append(order, rt.Pattern)
 		}
@@ -47,6 +47,18 @@ func (s *Server) registerCollectionRoutes(mux *http.ServeMux) {
 			w.Header().Set("Allow", methods)
 			writeError(w, http.StatusMethodNotAllowed, "Method "+r.Method+" tidak didukung di endpoint ini.", map[string]any{"allow": allowed[p]})
 		})
+	}
+}
+
+// authenticated memasang identitas pemanggil ke context; token tidak valid → 401.
+func (s *Server) authenticated(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, err := s.withAuth(r)
+		if err != nil {
+			s.handleError(w, r, err)
+			return
+		}
+		next(w, r)
 	}
 }
 

@@ -174,14 +174,18 @@ func TestCreateRule(t *testing.T) {
 	if code, _ := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "Rust", "owner": alice}); code != 403 {
 		t.Fatalf("body rule: %d", code)
 	}
-	if code, _ := e.anon("POST", "/api/collections/posts/records", map[string]any{"title": "go anon"}); code != 403 {
+	if code, _ := e.anon("POST", "/api/collections/posts/records", map[string]any{"title": "go anon"}); code != 401 {
 		t.Fatalf("anon: %d", code)
 	}
 	if got := count(); got != before+1 {
 		t.Fatalf("rows after denied creates: %d, want %d", got, before+1)
 	}
 	// Validasi tetap 400 dan expand salah ditolak sebelum menyimpan.
-	if code, _ := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"owner": alice}); code != 400 {
+	// Pre-check rule (@request.body.title kosong) menolak sebelum validasi data.
+	if code, _ := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"owner": alice}); code != 403 {
+		t.Fatalf("pre-check before validation: %d", code)
+	}
+	if code, _ := e.do("POST", "/api/collections/posts/records", map[string]any{"owner": alice}); code != 400 {
 		t.Fatalf("missing title: %d", code)
 	}
 	if code, _ := e.as(alice, "POST", "/api/collections/posts/records?expand=title", map[string]any{"title": "go", "owner": alice}); code != 400 {

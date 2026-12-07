@@ -69,6 +69,23 @@ func TestCompileShapes(t *testing.T) {
 		{"owner.email = 'a@b.c'", `((SELECT r1."email" FROM "users" r1 WHERE r1."id" = t."owner") = $1::text)`, []any{"a@b.c"}},
 		{"published = true && (views > 1 || title ~ 'go')", `((t."published" = $1::boolean) AND ((t."views" > $2::double precision) OR (t."title"::text ILIKE $3 ESCAPE '\')))`, []any{true, 1.0, "%go%"}},
 	}
+	cases = append(cases,
+		struct {
+			src      string
+			wantSQL  string
+			wantArgs []any
+		}{"views > 1 && @request.auth.id = ''", "FALSE", nil},
+		struct {
+			src      string
+			wantSQL  string
+			wantArgs []any
+		}{"views > 1 || @request.auth.id != ''", "TRUE", nil},
+		struct {
+			src      string
+			wantSQL  string
+			wantArgs []any
+		}{"@request.auth.id != '' && views > 2", `(t."views" > $1::double precision)`, []any{2.0}},
+	)
 	for _, c := range cases {
 		sql, args, err := compileStr(t, c.src, ctx, Options{})
 		if err != nil {

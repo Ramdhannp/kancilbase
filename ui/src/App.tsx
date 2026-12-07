@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus } from "lucide-react";
 import { initialCollections, initialRuleLogs } from "@/data/mock";
+import { migrations as initialMigrations, type Migration } from "@/data/migrations";
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
@@ -32,8 +33,13 @@ const typeLabel = { base: "base", auth: "auth", view: "view" } as const;
 
 let nextId = 1;
 
-function viewFromHash(): "files" | "settings" {
-  return window.location.hash.startsWith("#/migrations/settings") ? "settings" : "files";
+type MigrationsView = "files" | "settings" | "snapshot";
+
+function viewFromHash(): MigrationsView {
+  const h = window.location.hash;
+  if (h.startsWith("#/migrations/settings")) return "settings";
+  if (h.startsWith("#/migrations/snapshot")) return "snapshot";
+  return "files";
 }
 
 function pageFromHash(): Page {
@@ -52,7 +58,10 @@ export default function App() {
   const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(pageFromHash);
-  const [migrationsView, setMigrationsView] = useState<"files" | "settings">(viewFromHash);
+  const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
+  const [migrationItems, setMigrationItems] = useState<Migration[]>(initialMigrations);
+  // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
+  const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>(initialCollections);
   const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(defaultSchemaSettings);
   const canEditSchema = schemaEditable(schemaSettings);
 
@@ -120,6 +129,10 @@ export default function App() {
           settings={schemaSettings}
           onSettingsChange={setSchemaSettings}
           view={migrationsView}
+          items={migrationItems}
+          onItemsChange={setMigrationItems}
+          baseline={snapshotBaseline}
+          onBaselineChange={setSnapshotBaseline}
           onOpenMenu={() => setMenuOpen(true)}
         />
       ) : page === "api-explorer" ? (

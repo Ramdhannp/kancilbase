@@ -4,9 +4,10 @@ import type { Collection } from "@/data/types";
 import { MigrationPreview } from "@/components/MigrationPreview";
 import { MigrationStatusBadge } from "@/components/MigrationStatus";
 import { SchemaModeSettings } from "@/components/SchemaModeSettings";
+import { SnapshotPanel } from "@/components/SnapshotPanel";
 import type { SchemaSettings } from "@/lib/schemaMode";
 import { Button } from "@/components/ui/button";
-import { MIGRATIONS_DIR, migrations as initial, type Migration, type MigrationStatus } from "@/data/migrations";
+import { MIGRATIONS_DIR, type Migration, type MigrationStatus } from "@/data/migrations";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -42,19 +43,22 @@ interface MigrationsPageProps {
   collections: Collection[];
   settings: SchemaSettings;
   onSettingsChange: (s: SchemaSettings) => void;
-  view: "files" | "settings";
+  view: "files" | "settings" | "snapshot";
+  items: Migration[];
+  onItemsChange: (items: Migration[]) => void;
+  baseline: Collection[];
+  onBaselineChange: (c: Collection[]) => void;
   onOpenMenu: () => void;
 }
 
-export function MigrationsPage({ collections, settings, onSettingsChange, view, onOpenMenu }: MigrationsPageProps) {
+export function MigrationsPage({ collections, settings, onSettingsChange, view, items, onItemsChange, baseline, onBaselineChange, onOpenMenu }: MigrationsPageProps) {
   const env = settings.env;
   const [preview, setPreview] = useState<Migration[] | null>(null);
-  const [items, setItems] = useState<Migration[]>(initial);
   const [done, setDone] = useState<string | null>(null);
 
   function run(files: string[], opts: { force: boolean }) {
     const at = new Date().toISOString();
-    setItems((ms) => ms.map((m) => (files.includes(m.file) ? { ...m, status: "applied", appliedAt: at, appliedChecksum: m.checksum } : m)));
+    onItemsChange(items.map((m) => (files.includes(m.file) ? { ...m, status: "applied", appliedAt: at, appliedChecksum: m.checksum } : m)));
     setPreview(null);
     setDone(`${files.length} migrasi dijalankan${opts.force ? " (--force)" : ""}.`);
   }
@@ -84,6 +88,7 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
           {(
             [
               ["files", "File migrasi", "#/migrations"],
+              ["snapshot", "Snapshot", "#/migrations/snapshot"],
               ["settings", "Pengaturan mode", "#/migrations/settings"],
             ] as const
           ).map(([id, label, href]) => (
@@ -102,7 +107,24 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
         </nav>
       </header>
 
-      {view === "settings" ? (
+      {view === "snapshot" ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <SnapshotPanel
+            baseline={baseline}
+            collections={collections}
+            settings={settings}
+            onSave={(file, sql, touched) => {
+              const at = new Date().toISOString();
+              const checksum = Array.from({ length: 64 }, (_, i) => ((file.charCodeAt(i % file.length) + i * 7) % 16).toString(16)).join("");
+              onItemsChange([
+                ...items,
+                { file, status: "applied", checksum, appliedChecksum: checksum, appliedAt: at, summary: "Snapshot metadata", collections: touched, destructive: false, sql },
+              ]);
+              onBaselineChange(collections);
+            }}
+          />
+        </div>
+      ) : view === "settings" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
           <SchemaModeSettings settings={settings} onChange={onSettingsChange} />
         </div>

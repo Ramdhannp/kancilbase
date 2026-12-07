@@ -1,7 +1,8 @@
-import { Copy, History, RotateCcw, Shuffle, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Copy, History, RotateCcw, Shuffle, Trash2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { FeedLogEntry, FeedOutcome, FeedState } from "@/lib/realtime";
+import { recordPreview, type FeedLogEntry, type FeedOutcome, type FeedState } from "@/lib/realtime";
 import { cn } from "@/lib/utils";
 
 const OUTCOME_META: Record<FeedOutcome, { label: string; tone: "primary" | "neutral" | "accent" }> = {
@@ -22,25 +23,21 @@ function fmtTime(iso: string) {
   return new Date(iso).toISOString().slice(11, 19);
 }
 
-/** Satu baris ringkas isi record: nilai pertama yang terbaca, tanpa id. */
-function preview(data: Record<string, unknown>): string {
-  return Object.entries(data)
-    .filter(([k]) => k !== "id")
-    .slice(0, 3)
-    .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
-    .join(" · ");
-}
-
 interface LiveFeedProps {
   connectedId: string | null;
   feed: FeedState;
   onReplay: () => void;
   onLate: () => void;
   onReset: () => void;
+  onDismiss: (key?: string) => void;
 }
 
-export function LiveFeed({ connectedId, feed, onReplay, onLate, onReset }: LiveFeedProps) {
+export function LiveFeed({ connectedId, feed, onReplay, onLate, onReset, onDismiss }: LiveFeedProps) {
   const freshKey = feed.log.find((l) => l.outcome === "applied")?.key;
+  const [showDeleted, setShowDeleted] = useState(true);
+  const live = feed.items.filter((i) => !i.deleted);
+  const deleted = feed.items.length - live.length;
+  const items = showDeleted ? feed.items : live;
 
   return (
     <section aria-labelledby="rt-feed-title" className="rounded-lg border border-border bg-surface">
@@ -90,25 +87,57 @@ export function LiveFeed({ connectedId, feed, onReplay, onLate, onReset }: LiveF
 
       <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:divide-x lg:divide-border">
         <div className="min-w-0">
-          <p className="px-3 pt-2.5 text-[11px] font-semibold tracking-wide text-fg-muted uppercase">State record ({feed.items.length})</p>
-          {feed.items.length === 0 ? (
+          <div className="flex items-center gap-2 px-3 pt-2.5">
+            <p className="text-[11px] font-semibold tracking-wide text-fg-muted uppercase">
+              State record ({live.length}
+              {deleted > 0 && ` + ${deleted} dihapus`})
+            </p>
+            {deleted > 0 && (
+              <>
+                <label className="ml-auto flex items-center gap-1 text-xs text-fg-muted">
+                  <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="accent-primary" />
+                  Tampilkan yang dihapus
+                </label>
+                <button type="button" onClick={() => onDismiss()} className="text-xs text-fg-muted underline-offset-2 hover:text-fg hover:underline">
+                  Tutup semua
+                </button>
+              </>
+            )}
+          </div>
+          {items.length === 0 ? (
             <p className="px-3 py-8 text-center text-xs text-fg-muted">
-              {connectedId ? "Menunggu event… Record muncul di sini saat dibuat atau diubah, dan hilang saat dihapus." : "Belum tersambung."}
+              {connectedId ? "Menunggu event… Record muncul di sini saat dibuat atau diubah; record yang dihapus tetap tampil dengan data terakhirnya." : "Belum tersambung."}
             </p>
           ) : (
             <ul className="max-h-80 overflow-auto">
-              {feed.items.map((it) => (
-                <li key={it.key} className={cn("border-b border-border px-3 py-2 text-xs last:border-b-0", it.key === freshKey && "bg-primary-soft/40")}>
+              {items.map((it) => (
+                <li
+                  key={it.key}
+                  className={cn(
+                    "border-b border-border px-3 py-2 text-xs last:border-b-0",
+                    it.deleted ? "bg-danger-soft/40" : it.key === freshKey && "bg-primary-soft/40",
+                  )}
+                >
                   <div className="flex items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate font-mono font-medium">{it.key}</span>
-                    <Badge tone={ACTION_TONE[it.action]} className="font-mono">
-                      {it.action}
-                    </Badge>
+                    <span className={cn("min-w-0 flex-1 truncate font-mono font-medium", it.deleted && "text-fg-muted line-through")}>{it.key}</span>
+                    {it.deleted ? (
+                      <Badge tone="danger">dihapus {fmtTime(it.at)}</Badge>
+                    ) : (
+                      <Badge tone={ACTION_TONE[it.action]} className="font-mono">
+                        {it.action}
+                      </Badge>
+                    )}
                     <span className="font-mono text-fg-muted" title="Outbox id versi ini">
                       v{it.version}
                     </span>
+                    {it.deleted && (
+                      <button type="button" onClick={() => onDismiss(it.key)} className="rounded p-0.5 text-fg-muted hover:bg-surface-muted hover:text-fg" aria-label={`Tutup ${it.key}`}>
+                        <X className="size-3.5" />
+                      </button>
+                    )}
                   </div>
-                  <p className="truncate text-fg-muted">{preview(it.data)}</p>
+                  {it.deleted && <p className="text-[11px] text-danger">Data terakhir (snapshot outbox sebelum DELETE):</p>}
+                  <p className="truncate text-fg-muted">{recordPreview(it.data)}</p>
                 </li>
               ))}
             </ul>
@@ -140,7 +169,7 @@ export function LiveFeed({ connectedId, feed, onReplay, onLate, onReset }: LiveF
       </div>
       <p className="border-t border-border px-3 py-2 text-xs text-fg-muted">
         Klien menyimpan outbox id yang sudah diproses dan versi terakhir tiap record. Event dengan id yang sama dilewati, dan event yang lebih lama dari versi
-        record tidak menimpa data baru, termasuk record yang sudah dihapus.
+        record tidak menimpa data baru. Record yang dihapus tetap ditampilkan dengan data terakhirnya, dan event lama tidak bisa menghidupkannya lagi.
       </p>
     </section>
   );

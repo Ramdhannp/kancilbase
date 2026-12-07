@@ -155,6 +155,8 @@ export interface FeedItem {
   version: number;
   action: RealtimeAction;
   at: string;
+  /** Record sudah dihapus; `data` adalah snapshot terakhir dari outbox (diambil sebelum DELETE). */
+  deleted?: boolean;
 }
 
 export interface FeedLogEntry {
@@ -214,9 +216,24 @@ export function applyFeedEvent(state: FeedState, ev: RealtimeEvent, source: Feed
   next.versions = { ...state.versions, [key]: ev.outboxId };
   next.received = [ev, ...state.received].slice(0, 20);
   const rest = state.items.filter((i) => i.key !== key);
-  next.items =
-    ev.action === "delete"
-      ? rest
-      : [{ key, collection: ev.collection, recordId: ev.recordId, data: ev.data, version: ev.outboxId, action: ev.action, at: ev.at }, ...rest];
+  // Record yang dihapus tetap tampil dengan data terakhirnya sampai pengguna menutupnya.
+  next.items = [
+    { key, collection: ev.collection, recordId: ev.recordId, data: ev.data, version: ev.outboxId, action: ev.action, at: ev.at, deleted: ev.action === "delete" || undefined },
+    ...rest,
+  ];
   return next;
+}
+
+/** Tutup record yang sudah dihapus dari feed (versinya tetap diingat agar event lama tidak menghidupkannya). */
+export function dismissDeleted(state: FeedState, key?: string): FeedState {
+  return { ...state, items: state.items.filter((i) => !i.deleted || (key !== undefined && i.key !== key)) };
+}
+
+/** Ringkasan isi record satu baris, tanpa id. */
+export function recordPreview(data: Record<string, unknown>, max = 3): string {
+  return Object.entries(data)
+    .filter(([k]) => k !== "id")
+    .slice(0, max)
+    .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
+    .join(" · ");
 }

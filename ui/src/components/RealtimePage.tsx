@@ -13,7 +13,7 @@ import {
 } from "@/data/realtime";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { authLabel, durationSince, eventsPerMinute, groupByAuth, applyFeedEvent, emptyFeed, matchesTopic, receivesEvent, type FeedState, subscriberAuth, type Subscriber } from "@/lib/realtime";
+import { authLabel, durationSince, eventsPerMinute, groupByAuth, applyFeedEvent, dismissDeleted, emptyFeed, recordPreview, matchesTopic, receivesEvent, type FeedState, subscriberAuth, type Subscriber } from "@/lib/realtime";
 import { SubscriptionPanel } from "@/components/SubscriptionPanel";
 import { LiveFeed } from "@/components/LiveFeed";
 import type { Collection } from "@/data/types";
@@ -72,8 +72,11 @@ function EventRow({ ev, open, onToggle, fresh }: { ev: RealtimeEvent; open: bool
         <Badge tone={meta.tone} className="w-14 justify-center font-mono">
           {meta.label}
         </Badge>
-        <span className="min-w-0 flex-1 truncate font-mono">
-          {ev.collection}/<span className="text-fg-muted">{ev.recordId}</span>
+        <span className="min-w-0 flex-1 truncate">
+          <span className="font-mono">
+            {ev.collection}/<span className="text-fg-muted">{ev.recordId}</span>
+          </span>
+          {ev.action === "delete" && <span className="ml-2 text-fg-muted">data terakhir: {recordPreview(ev.data, 2)}</span>}
         </span>
         <span className="shrink-0 font-mono text-fg-muted" title="Terkirim / disaring rule view">
           → {ev.delivered}
@@ -94,10 +97,18 @@ function EventRow({ ev, open, onToggle, fresh }: { ev: RealtimeEvent; open: bool
               {ev.delivered} koneksi{ev.filtered > 0 && <span className="text-danger"> · {ev.filtered} disaring rule view</span>}
             </dd>
           </dl>
+          {ev.action === "delete" && (
+            <p className="font-medium text-danger">Snapshot terakhir sebelum DELETE, dibaca dari _realtime_outbox #{ev.outboxId}:</p>
+          )}
           <pre className="overflow-auto rounded-md bg-sidebar p-2.5 font-mono text-[11px] leading-relaxed text-sidebar-text">
             {JSON.stringify({ action: ev.action, record: ev.data }, null, 2)}
           </pre>
-          {ev.action === "delete" && <p className="text-fg-muted">Data diambil dari snapshot outbox yang dicatat sebelum DELETE, jadi isinya tetap utuh.</p>}
+          {ev.action === "delete" && (
+            <p className="text-fg-muted">
+              Snapshot dicatat di transaksi yang sama sebelum baris dihapus, jadi subscriber tetap menerima data lengkap walau barisnya sudah hilang. Rule view
+              dievaluasi pada snapshot ini; baris outbox dibersihkan setelah TTL.
+            </p>
+          )}
         </div>
       )}
     </li>
@@ -292,6 +303,7 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
             })
           }
           onReset={() => setFeed(emptyFeed)}
+          onDismiss={(key) => setFeed((f) => dismissDeleted(f, key))}
         />
 
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">

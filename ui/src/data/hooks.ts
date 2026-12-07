@@ -91,7 +91,7 @@ export const hooksRuntime: HooksRuntime = {
   esbuild: "0.25 (embedded)",
 };
 
-/** Satu siklus muat ulang dari watcher (fsnotify, debounce 300 ms). */
+/** Satu siklus muat ulang dari watcher (polling folder, debounce 300 ms; hanya mode dev). */
 export interface ReloadEvent {
   id: string;
   at: string;

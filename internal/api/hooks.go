@@ -14,6 +14,22 @@ type hooksResponse struct {
 	*hooks.Registry
 	// CronRuns jadwal terakhir tiap job cron (dari _cron_runs), dikunci nama job.
 	CronRuns map[string]cronRun `json:"cronRuns"`
+	// Reloads riwayat muat ulang (terbaru dulu): startup, manual, atau watcher hot reload.
+	Reloads []hooks.ReloadEvent `json:"reloads"`
+	Runtime hooksRuntime        `json:"runtime"`
+}
+
+type hooksRuntime struct {
+	HotReload bool   `json:"hotReload"`
+	TimeoutMs int64  `json:"timeoutMs"`
+	Esbuild   string `json:"esbuild"`
+}
+
+func (s *Server) hooksState(r *http.Request, reg *hooks.Registry) hooksResponse {
+	return hooksResponse{
+		Enabled: true, Registry: reg, CronRuns: s.lastCronRuns(r.Context()), Reloads: s.Hooks.Events(),
+		Runtime: hooksRuntime{HotReload: s.Hooks.Watching(), TimeoutMs: hooks.DefaultTimeout.Milliseconds(), Esbuild: hooks.EsbuildVersion()},
+	}
 }
 
 type cronRun struct {
@@ -49,10 +65,14 @@ func (s *Server) lastCronRuns(ctx context.Context) map[string]cronRun {
 func (s *Server) listHooks(w http.ResponseWriter, r *http.Request) {
 	reg := s.Hooks.Current()
 	if reg == nil {
-		writeJSON(w, http.StatusOK, hooksResponse{Enabled: false, Registry: &hooks.Registry{Files: []hooks.FileStatus{}, Conflicts: []hooks.Conflict{}}, CronRuns: map[string]cronRun{}})
+		writeJSON(w, http.StatusOK, hooksResponse{
+			Enabled: false, Registry: &hooks.Registry{Files: []hooks.FileStatus{}, Conflicts: []hooks.Conflict{}},
+			CronRuns: map[string]cronRun{}, Reloads: []hooks.ReloadEvent{},
+			Runtime: hooksRuntime{TimeoutMs: hooks.DefaultTimeout.Milliseconds(), Esbuild: hooks.EsbuildVersion()},
+		})
 		return
 	}
-	writeJSON(w, http.StatusOK, hooksResponse{Enabled: true, Registry: reg, CronRuns: s.lastCronRuns(r.Context())})
+	writeJSON(w, http.StatusOK, s.hooksState(r, reg))
 }
 
 // reloadHooks POST /api/admin/hooks/reload: muat ulang seluruh folder hooks sekarang.
@@ -67,5 +87,5 @@ func (s *Server) reloadHooks(w http.ResponseWriter, r *http.Request) {
 		s.logger().Error("reload hooks", "error", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, hooksResponse{Enabled: true, Registry: reg, CronRuns: s.lastCronRuns(r.Context())})
+	writeJSON(w, http.StatusOK, s.hooksState(r, reg))
 }

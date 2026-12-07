@@ -3,6 +3,7 @@ package hooks
 import (
 	"fmt"
 	"regexp"
+	"runtime/debug"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
@@ -64,4 +65,16 @@ func Esbuild(path, src string) (string, error) {
 		}
 	}
 	return code, nil
+}
+
+// EsbuildVersion versi esbuild yang ikut di-build (dari info modul binary).
+func EsbuildVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, d := range bi.Deps {
+			if d.Path == "github.com/evanw/esbuild" {
+				return strings.TrimPrefix(d.Version, "v") + " (embedded)"
+			}
+		}
+	}
+	return "embedded"
 }

@@ -59,6 +59,18 @@ func TestAdminHooksEndpoints(t *testing.T) {
 	if n := len(body["files"].([]any)); n != 2 {
 		t.Fatalf("setelah reload harus 2 file, dapat %d", n)
 	}
+	// Riwayat muat ulang: manual (partial karena broken.js) di atas startup.
+	reloads := body["reloads"].([]any)
+	if len(reloads) != 2 {
+		t.Fatalf("reloads: %v", reloads)
+	}
+	last := reloads[0].(map[string]any)
+	if last["trigger"] != "manual" || last["status"] != "partial" || last["failed"].([]any)[0] != "broken.js" {
+		t.Fatalf("reload terakhir: %v", last)
+	}
+	if rt := body["runtime"].(map[string]any); rt["hotReload"] != false || rt["timeoutMs"].(float64) != 5000 {
+		t.Fatalf("runtime: %v", rt)
+	}
 
 	// Tanpa sesi superuser: 401.
 	locked := &Server{Hooks: store}

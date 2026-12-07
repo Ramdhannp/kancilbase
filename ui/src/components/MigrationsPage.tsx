@@ -3,6 +3,8 @@ import { AlertTriangle, CheckCircle2, Eye, FileStack, Menu, Search } from "lucid
 import type { Collection } from "@/data/types";
 import { MigrationPreview } from "@/components/MigrationPreview";
 import { MigrationStatusBadge } from "@/components/MigrationStatus";
+import { SchemaModeSettings } from "@/components/SchemaModeSettings";
+import type { SchemaSettings } from "@/lib/schemaMode";
 import { Button } from "@/components/ui/button";
 import { MIGRATIONS_DIR, migrations as initial, type Migration, type MigrationStatus } from "@/data/migrations";
 import { Badge } from "@/components/ui/badge";
@@ -36,7 +38,16 @@ function SummaryCard({ label, value, tone, onClick, active }: { label: string; v
   );
 }
 
-export function MigrationsPage({ collections, onOpenMenu, env = "dev" }: { collections: Collection[]; onOpenMenu: () => void; env?: "dev" | "production" }) {
+interface MigrationsPageProps {
+  collections: Collection[];
+  settings: SchemaSettings;
+  onSettingsChange: (s: SchemaSettings) => void;
+  view: "files" | "settings";
+  onOpenMenu: () => void;
+}
+
+export function MigrationsPage({ collections, settings, onSettingsChange, view, onOpenMenu }: MigrationsPageProps) {
+  const env = settings.env;
   const [preview, setPreview] = useState<Migration[] | null>(null);
   const [items, setItems] = useState<Migration[]>(initial);
   const [done, setDone] = useState<string | null>(null);
@@ -69,8 +80,33 @@ export function MigrationsPage({ collections, onOpenMenu, env = "dev" }: { colle
           KANCIL_ENV={env}
         </Badge>
         <p className="ml-auto font-mono text-xs text-fg-muted">--migrations-dir {MIGRATIONS_DIR}</p>
+        <nav aria-label="Bagian migrasi" className="-mb-3 flex w-full gap-1">
+          {(
+            [
+              ["files", "File migrasi", "#/migrations"],
+              ["settings", "Pengaturan mode", "#/migrations/settings"],
+            ] as const
+          ).map(([id, label, href]) => (
+            <a
+              key={id}
+              href={href}
+              aria-current={view === id ? "page" : undefined}
+              className={cn(
+                "border-b-2 px-3 py-2 text-[13px] font-medium whitespace-nowrap",
+                view === id ? "border-primary text-primary" : "border-transparent text-fg-muted hover:text-fg",
+              )}
+            >
+              {label}
+            </a>
+          ))}
+        </nav>
       </header>
 
+      {view === "settings" ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <SchemaModeSettings settings={settings} onChange={onSettingsChange} />
+        </div>
+      ) : (
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
         <p className="max-w-3xl text-[13px] text-fg-muted">
           {env === "dev"
@@ -218,6 +254,7 @@ export function MigrationsPage({ collections, onOpenMenu, env = "dev" }: { colle
           </div>
         </section>
       </div>
+      )}
       <MigrationPreview migrations={preview} collections={collections} onClose={() => setPreview(null)} onRun={run} />
     </main>
   );

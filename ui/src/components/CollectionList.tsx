@@ -12,9 +12,11 @@ interface CollectionListProps {
   selectedId: string;
   onSelect: (id: string) => void;
   onCreate: () => void;
+  /** Alasan tombol buat collection dimatikan, bila ada. */
+  createDisabledReason?: string;
 }
 
-export function CollectionList({ collections, selectedId, onSelect, onCreate }: CollectionListProps) {
+export function CollectionList({ collections, selectedId, onSelect, onCreate, createDisabledReason }: CollectionListProps) {
   const [query, setQuery] = useState("");
   const [showSystem, setShowSystem] = useState(false);
 
@@ -40,7 +42,7 @@ export function CollectionList({ collections, selectedId, onSelect, onCreate }: 
             className="pl-8"
           />
         </div>
-        <Button variant="primary" className="w-full" onClick={onCreate}>
+        <Button variant="primary" className="w-full" onClick={onCreate} disabled={!!createDisabledReason} title={createDisabledReason}>
           <Plus aria-hidden="true" />
           Collection baru
         </Button>

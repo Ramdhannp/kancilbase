@@ -12,6 +12,8 @@ interface FieldsViewProps {
   collections: Collection[];
   onChange: (updated: Collection) => void;
   onNotice: (message: string) => void;
+  /** Perubahan skema dimatikan (production tanpa izin eksplisit). */
+  schemaLocked?: boolean;
 }
 
 function renameKey(record: CollectionRecord, from: string, to: string): CollectionRecord {
@@ -33,10 +35,10 @@ function FieldOptions({ field }: { field: Field }) {
   return <>—</>;
 }
 
-export function FieldsView({ collection, collections, onChange, onNotice }: FieldsViewProps) {
+export function FieldsView({ collection, collections, onChange, onNotice, schemaLocked }: FieldsViewProps) {
   const [formMode, setFormMode] = useState<FieldFormMode | null>(null);
   const [deleting, setDeleting] = useState<Field | null>(null);
-  const readOnly = collection.isSystem;
+  const readOnly = collection.isSystem || !!schemaLocked;
 
   function handleSubmit(field: Field, before: Field | null) {
     if (!before) {
@@ -83,7 +85,7 @@ export function FieldsView({ collection, collections, onChange, onNotice }: Fiel
         {readOnly ? (
           <Badge tone="accent" className="ml-auto">
             <Lock className="size-3" aria-hidden="true" />
-            Collection sistem — hanya baca
+            {collection.isSystem ? "Collection sistem — hanya baca" : "Skema terkunci di production"}
           </Badge>
         ) : (
           <Button variant="primary" className="ml-auto" onClick={() => setFormMode({ kind: "create" })}>

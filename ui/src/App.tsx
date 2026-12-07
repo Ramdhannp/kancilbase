@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { defaultFields, LOCKED_RULES } from "@/lib/collection";
 import { lockStatus } from "@/lib/lock";
+import { defaultSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
 import { cn } from "@/lib/utils";
 
 type Tab = "records" | "fields" | "rules" | "api";
@@ -30,6 +31,10 @@ const tabs: { id: Tab; label: string }[] = [
 const typeLabel = { base: "base", auth: "auth", view: "view" } as const;
 
 let nextId = 1;
+
+function viewFromHash(): "files" | "settings" {
+  return window.location.hash.startsWith("#/migrations/settings") ? "settings" : "files";
+}
 
 function pageFromHash(): Page {
   const h = window.location.hash;
@@ -47,9 +52,15 @@ export default function App() {
   const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(pageFromHash);
+  const [migrationsView, setMigrationsView] = useState<"files" | "settings">(viewFromHash);
+  const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(defaultSchemaSettings);
+  const canEditSchema = schemaEditable(schemaSettings);
 
   useEffect(() => {
-    const onHash = () => setPage(pageFromHash());
+    const onHash = () => {
+      setPage(pageFromHash());
+      setMigrationsView(viewFromHash());
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -101,10 +112,16 @@ export default function App() {
 
   return (
     <div className="flex h-full overflow-hidden">
-      <AppSidebar page={page} open={menuOpen} onClose={() => setMenuOpen(false)} />
+      <AppSidebar page={page} env={schemaSettings.env} open={menuOpen} onClose={() => setMenuOpen(false)} />
 
       {page === "migrations" ? (
-        <MigrationsPage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
+        <MigrationsPage
+          collections={collections}
+          settings={schemaSettings}
+          onSettingsChange={setSchemaSettings}
+          view={migrationsView}
+          onOpenMenu={() => setMenuOpen(true)}
+        />
       ) : page === "api-explorer" ? (
         <ApiExplorer collections={collections} onCollectionsChange={setCollections} onOpenMenu={() => setMenuOpen(true)} />
       ) : (
@@ -115,6 +132,7 @@ export default function App() {
               selectedId={selected.id}
               onSelect={setSelectedId}
               onCreate={() => setFormMode({ kind: "create" })}
+              createDisabledReason={canEditSchema ? undefined : SCHEMA_LOCKED_REASON}
             />
           </div>
 
@@ -145,7 +163,14 @@ export default function App() {
                   </option>
                 ))}
               </select>
-              <Button size="icon" variant="primary" onClick={() => setFormMode({ kind: "create" })} aria-label="Collection baru">
+              <Button
+                size="icon"
+                variant="primary"
+                onClick={() => setFormMode({ kind: "create" })}
+                disabled={!canEditSchema}
+                title={canEditSchema ? undefined : SCHEMA_LOCKED_REASON}
+                aria-label="Collection baru"
+              >
                 <Plus aria-hidden="true" />
               </Button>
             </div>
@@ -176,8 +201,8 @@ export default function App() {
                 <Button
                   className="ml-auto"
                   onClick={() => setFormMode({ kind: "rename", collection: selected })}
-                  disabled={selected.isSystem}
-                  title={selected.isSystem ? "Collection sistem tidak bisa diganti namanya" : undefined}
+                  disabled={selected.isSystem || !canEditSchema}
+                  title={selected.isSystem ? "Collection sistem tidak bisa diganti namanya" : !canEditSchema ? SCHEMA_LOCKED_REASON : undefined}
                 >
                   <Pencil aria-hidden="true" />
                   Ubah nama
@@ -229,7 +254,7 @@ export default function App() {
                 />
               )}
               {tab === "fields" && (
-                <FieldsView collection={selected} collections={collections} onChange={updateCollection} onNotice={setNotice} />
+                <FieldsView collection={selected} collections={collections} onChange={updateCollection} onNotice={setNotice} schemaLocked={!canEditSchema} />
               )}
               {tab === "rules" && (
             <RulesEditor

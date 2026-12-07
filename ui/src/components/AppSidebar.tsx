@@ -22,11 +22,12 @@ const navItems: NavItem[] = [
 
 interface AppSidebarProps {
   page: Page;
+  env?: "dev" | "production";
   open: boolean;
   onClose: () => void;
 }
 
-export function AppSidebar({ page, open, onClose }: AppSidebarProps) {
+export function AppSidebar({ page, env = "dev", open, onClose }: AppSidebarProps) {
   return (
     <>
       {/* Latar gelap saat menu terbuka di layar sempit */}
@@ -91,7 +92,14 @@ export function AppSidebar({ page, open, onClose }: AppSidebarProps) {
               <p className="truncate text-xs text-white">admin@contoh.id</p>
               <p className="text-[11px] text-sidebar-text-muted">Superuser</p>
             </div>
-            <span className="rounded-sm bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent">DEV</span>
+            <span
+              className={cn(
+                "rounded-sm px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                env === "production" ? "bg-danger-soft text-danger" : "bg-accent-soft text-accent",
+              )}
+            >
+              {env === "production" ? "PROD" : "DEV"}
+            </span>
           </div>
         </div>
       </aside>

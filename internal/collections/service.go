@@ -205,9 +205,11 @@ func (s *Service) Create(ctx context.Context, name, collectionType string, dryRu
 			return err
 		}
 		fieldsJSON, _ := json.Marshal(fields)
+		// Rule ditulis eksplisit (bukan mengandalkan default kolom): collection baru terkunci.
+		rulesJSON, _ := json.Marshal(LockedRules())
 		c, err := scan(tx.QueryRow(ctx,
-			`INSERT INTO _collections (name, type, fields) VALUES ($1, $2, $3) RETURNING `+selectCols,
-			name, collectionType, fieldsJSON))
+			`INSERT INTO _collections (name, type, fields, rules) VALUES ($1, $2, $3, $4) RETURNING `+selectCols,
+			name, collectionType, fieldsJSON, rulesJSON))
 		res.Collection = c
 		return err
 	})

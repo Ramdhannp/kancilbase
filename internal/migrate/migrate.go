@@ -1,0 +1,148 @@
+// Package migrate menjalankan migrasi SQL secara berurutan dengan advisory lock
+// dan mencatat nama file + checksum di tabel _migrations.
+package migrate
+
+import (
+	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"path"
+	"sort"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// LockKey adalah kunci advisory lock untuk semua migrasi ("kancil" dalam heksadesimal),
+// supaya dua instance tidak menjalankan migrasi bersamaan.
+const LockKey int64 = 0x6b616e63696c
+
+//go:embed system/*.sql
+var systemFS embed.FS
+
+// Migration adalah satu file migrasi.
+type Migration struct {
+	// Name unik dan menentukan urutan, mis. "system/0001_init.sql".
+	Name string
+	SQL  string
+}
+
+// Checksum mendeteksi file migrasi yang berubah setelah dijalankan.
+func (m Migration) Checksum() string {
+	sum := sha256.Sum256([]byte(m.SQL))
+	return hex.EncodeToString(sum[:])
+}
+
+// System mengembalikan migrasi tabel sistem bawaan, terurut.
+func System() []Migration {
+	migs, err := FromFS(systemFS, "system", "system/")
+	if err != nil {
+		panic(err) // embed dicek saat build; error di sini adalah bug.
+	}
+	return migs
+}
+
+// FromFS membaca semua file .sql di dir (terurut nama) dengan prefix pada Name.
+func FromFS(fsys fs.FS, dir, prefix string) ([]Migration, error) {
+	entries, err := fs.ReadDir(fsys, dir)
+	if err != nil {
+		return nil, err
+	}
+	var migs []Migration
+	for _, e := range entries {
+		if e.IsDir() || path.Ext(e.Name()) != ".sql" {
+			continue
+		}
+		b, err := fs.ReadFile(fsys, path.Join(dir, e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		migs = append(migs, Migration{Name: prefix + e.Name(), SQL: string(b)})
+	}
+	sort.Slice(migs, func(i, j int) bool { return migs[i].Name < migs[j].Name })
+	return migs, nil
+}
+
+// ErrChecksumMismatch: file migrasi yang sudah dijalankan isinya berubah.
+var ErrChecksumMismatch = errors.New("checksum migrasi berbeda dengan yang tercatat di _migrations")
+
+const createMigrationsTable = `
+CREATE TABLE IF NOT EXISTS _migrations (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  file        text NOT NULL UNIQUE,
+  checksum    text NOT NULL,
+  applied_at  timestamptz NOT NULL DEFAULT now()
+)`
+
+// Applied mengembalikan peta nama file → checksum yang sudah dijalankan.
+func Applied(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}) (map[string]string, error) {
+	rows, err := q.Query(ctx, `SELECT file, checksum FROM _migrations`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var file, sum string
+		if err := rows.Scan(&file, &sum); err != nil {
+			return nil, err
+		}
+		out[file] = sum
+	}
+	return out, rows.Err()
+}
+
+// Up menjalankan migrasi yang belum tercatat, masing-masing dalam transaksi sendiri,
+// di bawah advisory lock. Aman dijalankan berulang (idempotent) dan dari beberapa instance.
+// Mengembalikan nama migrasi yang baru dijalankan.
+func Up(ctx context.Context, pool *pgxpool.Pool, migs []Migration) ([]string, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, LockKey); err != nil {
+		return nil, fmt.Errorf("gagal mengambil advisory lock migrasi: %w", err)
+	}
+	defer func() {
+		// Pakai context baru supaya lock tetap dilepas walau ctx dibatalkan.
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, LockKey)
+	}()
+
+	if _, err := conn.Exec(ctx, createMigrationsTable); err != nil {
+		return nil, fmt.Errorf("gagal membuat tabel _migrations: %w", err)
+	}
+	applied, err := Applied(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+
+	var ran []string
+	for _, m := range migs {
+		sum := m.Checksum()
+		if prev, ok := applied[m.Name]; ok {
+			if prev != sum {
+				return ran, fmt.Errorf("%w: %s", ErrChecksumMismatch, m.Name)
+			}
+			continue
+		}
+		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, m.SQL); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO _migrations (file, checksum) VALUES ($1, $2)`, m.Name, sum)
+			return err
+		}); err != nil {
+			return ran, fmt.Errorf("migrasi %s gagal (di-rollback): %w", m.Name, err)
+		}
+		ran = append(ran, m.Name)
+	}
+	return ran, nil
+}

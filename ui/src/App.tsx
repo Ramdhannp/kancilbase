@@ -9,17 +9,19 @@ import { CollectionFormDialog, type CollectionFormMode, type CollectionFormResul
 import { RecordsTable } from "@/components/RecordsTable";
 import { FieldsView } from "@/components/FieldsView";
 import { RulesView } from "@/components/RulesView";
+import { ApiPreview } from "@/components/ApiPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { defaultFields, LOCKED_RULES } from "@/lib/collection";
 import { cn } from "@/lib/utils";
 
-type Tab = "records" | "fields" | "rules";
+type Tab = "records" | "fields" | "rules" | "api";
 
 const tabs: { id: Tab; label: string }[] = [
   { id: "records", label: "Records" },
   { id: "fields", label: "Fields" },
   { id: "rules", label: "Rules" },
+  { id: "api", label: "API Preview" },
 ];
 
 const typeLabel = { base: "base", auth: "auth", view: "view" } as const;
@@ -144,7 +146,7 @@ export default function App() {
               Ubah nama
             </Button>
           </div>
-          <div role="tablist" aria-label="Bagian collection" className="mt-3 -mb-px flex gap-1">
+          <div role="tablist" aria-label="Bagian collection" className="mt-3 -mb-px flex gap-1 overflow-x-auto">
             {tabs.map((t) => (
               <button
                 key={t.id}
@@ -155,7 +157,7 @@ export default function App() {
                 aria-controls={`panel-${t.id}`}
                 onClick={() => setTab(t.id)}
                 className={cn(
-                  "border-b-2 px-3 py-2 text-[13px] font-medium transition-colors",
+                  "shrink-0 border-b-2 px-3 py-2 text-[13px] font-medium whitespace-nowrap transition-colors",
                   tab === t.id ? "border-primary text-primary" : "border-transparent text-fg-muted hover:text-fg",
                 )}
               >
@@ -185,6 +187,7 @@ export default function App() {
             />
           )}
           {tab === "rules" && <RulesView collection={selected} />}
+          {tab === "api" && <ApiPreview key={selected.id} collection={selected} />}
         </div>
       </main>
 

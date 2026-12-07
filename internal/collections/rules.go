@@ -24,11 +24,21 @@ const RuleChangeKind = "rule_change"
 // MaxRuleLength sama dengan batas parser.
 const MaxRuleLength = filter.MaxLength
 
+// MaxReasonLength: panjang maksimum alasan perubahan rule yang disimpan.
+const MaxReasonLength = 500
+
 // Actor adalah pelaku perubahan (dicatat di _logs).
 type Actor struct {
 	Collection string // mis. "_superusers"
 	ID         string // uuid record aktor (boleh kosong)
 	Display    string // mis. email, untuk tampilan riwayat
+	// Konteks request untuk audit (boleh kosong).
+	IP        string
+	UserAgent string
+	Method    string
+	Path      string
+	// Reason: alasan perubahan dari pengguna (dianjurkan di production).
+	Reason string
 }
 
 // RuleChange adalah satu entri riwayat perubahan rule.
@@ -40,6 +50,13 @@ type RuleChange struct {
 	After        *string   `json:"after"`
 	Actor        string    `json:"actor"`
 	At           time.Time `json:"at"`
+	// Env: mode server saat rule diubah.
+	Env    string `json:"env,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	IP     string `json:"ip,omitempty"`
+	// RecordedIn: file migrasi yang memuat perubahan ini. Kosong = belum ada di file
+	// (mis. diubah langsung di production); snapshot migrasi menyusulkannya.
+	RecordedIn string `json:"recordedIn,omitempty"`
 }
 
 func ruleOf(r *schema.Rules, op string) **string {
@@ -177,24 +194,6 @@ func (s *Service) UpdateRulesWithMigration(ctx context.Context, idOrName string,
 	if err := tx.QueryRow(ctx, `UPDATE _collections SET rules = $1, updated_at = now() WHERE id = $2 RETURNING updated_at`, raw, c.ID).Scan(&c.UpdatedAt); err != nil {
 		return nil, nil, "", err
 	}
-	for i := range changes {
-		ch := &changes[i]
-		data, _ := json.Marshal(map[string]any{
-			"kind": RuleChangeKind, "collectionId": ch.CollectionID, "collection": c.Name,
-			"op": ch.Op, "before": ch.Before, "after": ch.After, "actor": ch.Actor,
-		})
-		var actorID any
-		if actor.ID != "" {
-			actorID = actor.ID
-		}
-		if err := tx.QueryRow(ctx,
-			`INSERT INTO _logs (level, message, collection, actor_collection, actor_id, data)
-			 VALUES ('info', $1, $2, NULLIF($3, ''), $4::uuid, $5) RETURNING id::text, created_at`,
-			fmt.Sprintf("Rule %s collection %s diubah", ch.Op, c.Name), c.Name, actor.Collection, actorID, data,
-		).Scan(&ch.ID, &ch.At); err != nil {
-			return nil, nil, "", err
-		}
-	}
 	var pending migrate.Pending
 	var hasFile bool
 	if s.Migrations != nil {
@@ -208,6 +207,42 @@ func (s *Service) UpdateRulesWithMigration(ctx context.Context, idOrName string,
 			if err := migrate.RecordApplied(ctx, tx, pending.Migration()); err != nil {
 				return nil, nil, "", err
 			}
+		}
+	}
+	env := s.env()
+	// Di production perubahan rule langsung mengubah akses data live tanpa file migrasi
+	// yang di-review, jadi dicatat sebagai warn.
+	level := "info"
+	if env == EnvProduction {
+		level = "warn"
+	}
+	reason := strings.TrimSpace(actor.Reason)
+	if r := []rune(reason); len(r) > MaxReasonLength {
+		reason = string(r[:MaxReasonLength])
+	}
+	for i := range changes {
+		ch := &changes[i]
+		ch.Env, ch.Reason, ch.IP = env, reason, actor.IP
+		if hasFile {
+			ch.RecordedIn = pending.Name
+		}
+		data, _ := json.Marshal(map[string]any{
+			"kind": RuleChangeKind, "collectionId": ch.CollectionID, "collection": c.Name,
+			"op": ch.Op, "before": ch.Before, "after": ch.After, "actor": ch.Actor,
+			"env": env, "reason": reason, "recordedIn": ch.RecordedIn, "userAgent": actor.UserAgent,
+		})
+		var actorID any
+		if actor.ID != "" {
+			actorID = actor.ID
+		}
+		if err := tx.QueryRow(ctx,
+			`INSERT INTO _logs (level, message, collection, actor_collection, actor_id, method, path, ip, data)
+			 VALUES ($1, $2, $3, NULLIF($4, ''), $5::uuid, NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''), $9)
+			 RETURNING id::text, created_at`,
+			level, fmt.Sprintf("Rule %s collection %s diubah", ch.Op, c.Name), c.Name, actor.Collection, actorID,
+			actor.Method, actor.Path, actor.IP, data,
+		).Scan(&ch.ID, &ch.At); err != nil {
+			return nil, nil, "", err
 		}
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, '')`, SchemaChannel); err != nil {
@@ -245,7 +280,7 @@ func (s *Service) RuleHistory(ctx context.Context, idOrName string, limit int) (
 		limit = 50
 	}
 	rows, err := s.Pool.Query(ctx,
-		`SELECT id::text, data, created_at FROM _logs
+		`SELECT id::text, data, created_at, coalesce(ip, '') FROM _logs
 		 WHERE data ->> 'kind' = $1 AND data ->> 'collectionId' = $2
 		 ORDER BY created_at DESC, id DESC LIMIT $3`, RuleChangeKind, c.ID, limit)
 	if err != nil {
@@ -256,13 +291,58 @@ func (s *Service) RuleHistory(ctx context.Context, idOrName string, limit int) (
 	for rows.Next() {
 		var ch RuleChange
 		var data []byte
-		if err := rows.Scan(&ch.ID, &data, &ch.At); err != nil {
+		if err := rows.Scan(&ch.ID, &data, &ch.At, &ch.IP); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(data, &ch); err != nil {
 			return nil, err
 		}
 		out = append(out, ch)
+	}
+	return out, rows.Err()
+}
+
+// RuleAuditQuery menyaring riwayat perubahan rule semua collection.
+type RuleAuditQuery struct {
+	Env string // "" = semua mode
+	// Unrecorded: hanya perubahan yang belum termuat di file migrasi.
+	Unrecorded bool
+	Limit      int
+}
+
+// RuleAuditEntry adalah satu perubahan rule beserta nama collection saat itu.
+type RuleAuditEntry struct {
+	RuleChange
+	Collection string `json:"collection"`
+}
+
+// RuleAudit mengembalikan perubahan rule di semua collection (terbaru dulu), mis. untuk
+// meninjau rule yang diubah langsung di production dan belum masuk file migrasi.
+func (s *Service) RuleAudit(ctx context.Context, q RuleAuditQuery) ([]RuleAuditEntry, error) {
+	if q.Limit <= 0 || q.Limit > 200 {
+		q.Limit = 50
+	}
+	rows, err := s.Pool.Query(ctx,
+		`SELECT id::text, data, created_at, coalesce(ip, '') FROM _logs
+		 WHERE data ->> 'kind' = $1
+		   AND ($2 = '' OR data ->> 'env' = $2)
+		   AND (NOT $3 OR coalesce(data ->> 'recordedIn', '') = '')
+		 ORDER BY created_at DESC, id DESC LIMIT $4`, RuleChangeKind, q.Env, q.Unrecorded, q.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RuleAuditEntry{}
+	for rows.Next() {
+		var e RuleAuditEntry
+		var data []byte
+		if err := rows.Scan(&e.ID, &data, &e.At, &e.IP); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &e); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
 	}
 	return out, rows.Err()
 }

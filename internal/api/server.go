@@ -91,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /api/admin/collections/{id}/rules/validate", s.validateRules)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/rules", s.updateRules)
 	admin.HandleFunc("GET /api/admin/collections/{id}/rules/history", s.ruleHistory)
+	admin.HandleFunc("GET /api/admin/rules/history", s.ruleAudit)
 	admin.HandleFunc("POST /api/admin/collections/{id}/rules/simulate", s.simulateAccess)
 	admin.HandleFunc("GET /api/admin/migrations/preview", s.previewMigrations)
 	admin.HandleFunc("POST /api/admin/migrations/run", s.runMigrations)

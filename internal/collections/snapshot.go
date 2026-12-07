@@ -84,6 +84,13 @@ func (s *Service) Snapshot(ctx context.Context, dryRun bool) (*SnapshotResult, e
 	if err := migrate.RecordApplied(ctx, tx, pending.Migration()); err != nil {
 		return nil, err
 	}
+	// Perubahan rule yang sebelumnya belum ada di file (mis. diubah di production) kini
+	// termuat di snapshot ini.
+	if _, err := tx.Exec(ctx, `
+		UPDATE _logs SET data = jsonb_set(data, '{recordedIn}', to_jsonb($2::text))
+		WHERE data ->> 'kind' = $1 AND coalesce(data ->> 'recordedIn', '') = ''`, RuleChangeKind, pending.Name); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}

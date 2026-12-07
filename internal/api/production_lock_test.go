@@ -64,3 +64,44 @@ func TestProductionSchemaLock(t *testing.T) {
 		t.Errorf("dev: %d %v", code, body)
 	}
 }
+
+func TestProductionRuleChangesAreAudited(t *testing.T) {
+	e := newEnv(t)
+	e.svc.Env = "production"
+	ctx := context.Background()
+
+	code, body := e.do("PATCH", "/api/admin/collections/users/rules", map[string]any{
+		"rules": map[string]any{"view": "id = @request.auth.id"}, "reason": "hotfix: pengguna hanya melihat profil sendiri",
+	})
+	if code != 200 {
+		t.Fatalf("update: %d %v", code, body)
+	}
+	ch := body["changes"].([]any)[0].(map[string]any)
+	if ch["env"] != "production" || ch["reason"] == "" || ch["ip"] == "" || ch["recordedIn"] != nil {
+		t.Errorf("change: %v", ch)
+	}
+	var level, method, path string
+	_ = e.pool.QueryRow(ctx, `SELECT level, method, path FROM _logs WHERE data->>'kind' = 'rule_change'`).Scan(&level, &method, &path)
+	if level != "warn" || method != "PATCH" || path != "/api/admin/collections/users/rules" {
+		t.Errorf("log row: %s %s %s", level, method, path)
+	}
+
+	// Riwayat lintas collection: hanya perubahan production yang belum masuk file migrasi.
+	code, body = e.do("GET", "/api/admin/rules/history?env=production&unrecorded=true", nil)
+	items, _ := body["items"].([]any)
+	if code != 200 || len(items) != 1 || items[0].(map[string]any)["collection"] != "users" || items[0].(map[string]any)["reason"] == "" {
+		t.Fatalf("audit: %d %v", code, body)
+	}
+	if code, body := e.do("GET", "/api/admin/rules/history?env=dev", nil); code != 200 || len(body["items"].([]any)) != 0 {
+		t.Errorf("dev filter: %d %v", code, body)
+	}
+	if code, _ := e.do("GET", "/api/admin/rules/history?env=staging", nil); code != 400 {
+		t.Errorf("bad env: %d", code)
+	}
+	if code, _ := e.do("GET", "/api/admin/rules/history?unrecorded=kadang", nil); code != 400 {
+		t.Errorf("bad unrecorded: %d", code)
+	}
+	if code, _ := e.do("GET", "/api/admin/collections/users/rules/history", nil); code != 200 {
+		t.Errorf("per collection history: %d", code)
+	}
+}

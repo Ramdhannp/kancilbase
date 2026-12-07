@@ -131,3 +131,32 @@ func TestBuiltinBaselineMatchesSystemMigrations(t *testing.T) {
 		t.Fatalf("users drift: %+v %v", res, err)
 	}
 }
+
+func TestSnapshotMarksProductionRuleChangesRecorded(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewDB(t)
+	if _, err := migrate.Up(ctx, pool, migrate.System()); err != nil {
+		t.Fatal(err)
+	}
+	svc := &collections.Service{Pool: pool, Env: collections.EnvProduction}
+	_, changes, err := svc.UpdateRules(ctx, "users", schema.Rules{View: ptr("@public")}, collections.Actor{Display: "ops", Reason: "darurat"}, false)
+	if err != nil || len(changes) != 1 || changes[0].RecordedIn != "" || changes[0].Env != "production" {
+		t.Fatalf("update: %+v %v", changes, err)
+	}
+	if items, _ := svc.RuleAudit(ctx, collections.RuleAuditQuery{Unrecorded: true}); len(items) != 1 {
+		t.Fatalf("unrecorded: %+v", items)
+	}
+	// Di mesin dev, snapshot menyusulkan perubahan itu ke file dan menandai log-nya.
+	svc.Migrations = &migrate.Generator{Dir: t.TempDir()}
+	res, err := svc.Snapshot(ctx, false)
+	if err != nil || res.Empty {
+		t.Fatalf("snapshot: %+v %v", res, err)
+	}
+	items, _ := svc.RuleAudit(ctx, collections.RuleAuditQuery{})
+	if len(items) != 1 || items[0].RecordedIn != res.File || items[0].Reason != "darurat" {
+		t.Errorf("recorded: %+v", items)
+	}
+	if items, _ := svc.RuleAudit(ctx, collections.RuleAuditQuery{Unrecorded: true}); len(items) != 0 {
+		t.Errorf("still unrecorded: %+v", items)
+	}
+}

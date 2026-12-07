@@ -1,12 +1,13 @@
 # KancilBase Admin UI
 
-React + Vite + TypeScript + Tailwind CSS, nanti di-embed ke binary Go via `go:embed` (disajikan di `/_/`).
+React + Vite + TypeScript + Tailwind CSS, di-embed ke binary Go via `go:embed` (paket `internal/webui`, disajikan di `/_/`).
 Anggaran build: maksimal 1,5 MB gzip.
 
 ```bash
 npm install
 npm run dev      # http://localhost:5173/_/
 npm run build    # hasil di dist/
+npm run build:embed  # build + salin ke internal/webui/dist untuk go build
 ```
 
-Fase 1 masih memakai data tiruan di `src/data/mock.ts`. Token desain: `docs/design/tokens.json`.
+Lapisan data masih memakai data tiruan (`src/data/*`, `src/lib/*`); belum tersambung ke API server (lihat `docs/quickstart-audit.md`). Token desain: `docs/design/tokens.json`.

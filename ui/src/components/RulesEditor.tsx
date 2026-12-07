@@ -73,6 +73,10 @@ export function RulesEditor({ collection, collections, onChange, onNotice }: Rul
   // Mode "Kustom" yang dipilih eksplisit tetap kustom walau teksnya kebetulan sama dengan preset.
   const [forcedCustom, setForcedCustom] = useState<Partial<Record<RuleOperation, boolean>>>({});
   const owner = ownerField(collection, collections);
+  // Ringkas: empat isian (baca = list + view). Lengkap: lima kartu terpisah.
+  const [layout, setLayout] = useState<"ringkas" | "lengkap">(() =>
+    (collection.rules.list ?? null) === (collection.rules.view ?? null) ? "ringkas" : "lengkap",
+  );
 
   const changed = OPERATIONS.filter(({ op }) => (draft[op] ?? null) !== (collection.rules[op] ?? null));
 
@@ -142,7 +146,39 @@ export function RulesEditor({ collection, collections, onChange, onNotice }: Rul
 
       <div className="grid gap-4 p-4 xl:grid-cols-[1fr_18rem]">
         <div className="space-y-3">
-          {OPERATIONS.map(({ op, label, hint }) => {
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-md border border-border bg-surface p-0.5 text-xs" role="group" aria-label="Tampilan form rule">
+              {(["ringkas", "lengkap"] as const).map((l) => (
+                <button
+                  key={l}
+                  type="button"
+                  aria-pressed={layout === l}
+                  onClick={() => setLayout(l)}
+                  className={cn("rounded-sm px-2.5 py-1", layout === l ? "bg-sidebar text-white" : "text-fg-muted hover:text-fg")}
+                >
+                  {l === "ringkas" ? "Ringkas · 4 isian" : "Lengkap · per operasi"}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-fg-muted">
+              {layout === "ringkas" ? "Rule baca dipakai untuk list sekaligus view." : "Atur list dan view secara terpisah."}
+            </p>
+          </div>
+
+          {layout === "ringkas" && (
+            <RuleForm
+              draft={draft}
+              saved={collection.rules}
+              owner={owner}
+              onChange={(op, value) => {
+                setCustomText((t) => ({ ...t, [op]: value ?? "" }));
+                setForcedCustom((f) => ({ ...f, [op]: false }));
+                setDraft((d) => (op === "list" ? { ...d, list: value, view: value } : { ...d, [op]: value }));
+              }}
+            />
+          )}
+
+          {layout === "lengkap" && OPERATIONS.map(({ op, label, hint }) => {
             const rule = draft[op];
             const mode = forcedCustom[op] ? "custom" : modeOf(rule, owner);
             const dirty = (rule ?? null) !== (collection.rules[op] ?? null);
@@ -307,5 +343,107 @@ export function RulesEditor({ collection, collections, onChange, onNotice }: Rul
         )}
       </Dialog>
     </div>
+  );
+}
+
+// --- form ringkas: empat isian ---------------------------------------------------------
+
+const FORM_ROWS: { op: RuleOperation; label: string; hint: string; ops: RuleOperation[] }[] = [
+  { op: "list", label: "Baca", hint: "list & view — list gagal tetap 200 (tersaring), view gagal 404", ops: ["list", "view"] },
+  { op: "create", label: "Buat", hint: "Gagal → 403 dan rollback", ops: ["create"] },
+  { op: "update", label: "Ubah", hint: "Dinilai pada data sebelum diubah", ops: ["update"] },
+  { op: "delete", label: "Hapus", hint: "Tanpa view → 404, ditolak → 403", ops: ["delete"] },
+];
+
+function RuleForm({
+  draft,
+  saved,
+  owner,
+  onChange,
+}: {
+  draft: Rules;
+  saved: Rules;
+  owner: string | null;
+  onChange: (op: RuleOperation, value: string | null) => void;
+}) {
+  const presets: { label: string; value: string | null; icon: typeof Lock }[] = [
+    { label: "Terkunci", value: null, icon: Lock },
+    { label: "Publik", value: "@public", icon: Globe },
+    { label: "Harus login", value: LOGIN_RULE, icon: LogIn },
+    ...(owner ? [{ label: "Pemilik", value: `@request.auth.id = ${owner}`, icon: UserCheck }] : []),
+  ];
+  const splitRead = (draft.list ?? null) !== (draft.view ?? null);
+
+  return (
+    <form onSubmit={(e) => e.preventDefault()} className="divide-y divide-border rounded-lg border border-border bg-surface" aria-label="Rule akses">
+      {FORM_ROWS.map(({ op, label, hint, ops }) => {
+        const value = draft[op];
+        const dirty = ops.some((o) => (draft[o] ?? null) !== (saved[o] ?? null));
+        const access = modeOf(value, owner);
+        return (
+          <div key={op} className={cn("grid gap-2 p-4 sm:grid-cols-[8rem_1fr]", dirty && "shadow-[inset_3px_0_0_var(--color-accent)]")}>
+            <div>
+              <label htmlFor={`form-rule-${op}`} className="text-sm font-semibold">
+                {label}
+              </label>
+              <p className="font-mono text-[11px] text-fg-muted">{ops.join(" + ")}</p>
+            </div>
+            <div className="min-w-0 space-y-1.5">
+              <div className="relative">
+                <input
+                  id={`form-rule-${op}`}
+                  value={value ?? ""}
+                  onChange={(e) => onChange(op, e.target.value.trim() === "" ? null : e.target.value)}
+                  placeholder="kosong — hanya superuser"
+                  spellCheck={false}
+                  aria-describedby={`form-rule-${op}-hint`}
+                  className="h-9 w-full rounded-md border border-border bg-surface pr-24 pl-3 font-mono text-[13px] placeholder:font-sans placeholder:text-fg-muted focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-primary-soft"
+                />
+                <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
+                  {dirty ? <Badge tone="accent">diubah</Badge> : <ModeBadge mode={access} />}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {presets.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => onChange(op, p.value)}
+                    aria-pressed={(value ?? null) === p.value}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs",
+                      (value ?? null) === p.value ? "bg-primary-soft font-medium text-primary" : "text-fg-muted hover:bg-surface-muted hover:text-fg",
+                    )}
+                  >
+                    <p.icon className="size-3" aria-hidden="true" />
+                    {p.label}
+                  </button>
+                ))}
+                <span id={`form-rule-${op}-hint`} className="ml-auto text-[11px] text-fg-muted">
+                  {hint}
+                </span>
+              </div>
+              {op === "list" && splitRead && (
+                <p className="rounded-sm bg-accent-soft px-2 py-1 text-xs text-accent">
+                  Rule view saat ini berbeda (<code className="font-mono">{draft.view ?? "kosong"}</code>). Mengisi kolom ini menyamakan keduanya; pakai tampilan
+                  Lengkap untuk mengatur terpisah.
+                </p>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </form>
+  );
+}
+
+function ModeBadge({ mode }: { mode: Mode }) {
+  const m = MODES.find((x) => x.id === mode)!;
+  const tone = mode === "locked" ? "accent" : mode === "public" ? "primary" : "info";
+  return (
+    <Badge tone={tone}>
+      <m.icon className="size-3" aria-hidden="true" />
+      {m.label}
+    </Badge>
   );
 }

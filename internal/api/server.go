@@ -74,6 +74,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PATCH /api/admin/collections/{id}", s.updateCollection)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}", s.deleteCollection)
 	admin.HandleFunc("GET /api/admin/collections/{id}/api-preview", s.apiPreview)
+	admin.HandleFunc("POST /api/admin/collections/{id}/rules/validate", s.validateRules)
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)

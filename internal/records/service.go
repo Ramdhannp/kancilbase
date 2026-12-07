@@ -80,9 +80,34 @@ type ListResult struct {
 	Items      []Record `json:"items"`
 }
 
-// Expander memutuskan apakah relasi ke collection target boleh di-expand
-// (mis. sesuai rule view collection target), dan menyediakan metadatanya.
-type Expander func(ctx context.Context, relationTo string) (*schema.Collection, bool)
+// Alias adalah alias tabel collection di query baca; Cond dikompilasi terhadap alias ini.
+const Alias = "t"
+
+// Cond adalah potongan WHERE berparameter ($1..$n sesuai Args) untuk tabel beralias Alias,
+// mis. hasil kompilasi rule akses digabung filter dari client.
+type Cond struct {
+	SQL  string
+	Args []any
+}
+
+// All adalah kondisi tanpa batasan (superuser / internal).
+var All = Cond{SQL: "TRUE"}
+
+func (c Cond) none() bool { return strings.TrimSpace(c.SQL) == "FALSE" }
+
+func (c Cond) sql() string {
+	if strings.TrimSpace(c.SQL) == "" {
+		return "TRUE"
+	}
+	return c.SQL
+}
+
+// param mengembalikan placeholder berikutnya setelah argumen kondisi.
+func (c Cond) param(i int) string { return "$" + strconv.Itoa(len(c.Args)+i) }
+
+// Expander memutuskan apakah relasi ke collection target boleh di-expand dan baris mana
+// yang boleh terlihat (rule view collection target), serta menyediakan metadatanya.
+type Expander func(ctx context.Context, relationTo string) (*schema.Collection, Cond, bool)
 
 // ---- kolom ----
 
@@ -170,9 +195,9 @@ func ParseSort(c *schema.Collection, sort string) (string, error) {
 	return strings.Join(parts, ", "), nil
 }
 
-// List mengambil satu halaman record. denyAll=true berarti rule menolak semua baris:
-// hasilnya tetap 200 dengan daftar kosong (keberadaan data tidak bocor).
-func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, denyAll bool, expand Expander) (*ListResult, error) {
+// List mengambil satu halaman record yang memenuhi where (rule list + filter client).
+// Baris yang tidak lolos tersaring diam-diam: hasilnya tetap 200 (keberadaan data tidak bocor).
+func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, where Cond, expand Expander) (*ListResult, error) {
 	if q.Page == 0 {
 		q.Page = 1
 	}
@@ -194,14 +219,15 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, d
 	}
 
 	res := &ListResult{Page: q.Page, PerPage: q.PerPage, Items: []Record{}}
-	if !denyAll {
-		table := schema.Ident(c.Name)
-		if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&res.TotalItems); err != nil {
+	if !where.none() {
+		from := ` FROM ` + schema.Ident(c.Name) + ` ` + Alias + ` WHERE ` + where.sql()
+		if err := s.Pool.QueryRow(ctx, `SELECT count(*)`+from, where.Args...).Scan(&res.TotalItems); err != nil {
 			return nil, err
 		}
+		args := append(append([]any{}, where.Args...), q.PerPage, (q.Page-1)*q.PerPage)
 		rows, err := s.Pool.Query(ctx,
-			`SELECT `+selectList(c)+` FROM `+table+` ORDER BY `+orderBy+` LIMIT $1 OFFSET $2`,
-			q.PerPage, (q.Page-1)*q.PerPage)
+			`SELECT `+selectList(c)+from+` ORDER BY `+orderBy+` LIMIT `+where.param(1)+` OFFSET `+where.param(2),
+			args...)
 		if err != nil {
 			return nil, err
 		}
@@ -259,8 +285,8 @@ func (s *Service) expand(ctx context.Context, c *schema.Collection, items []Reco
 	}
 	for _, name := range names {
 		f, _ := c.Field(name)
-		target, ok := allow(ctx, f.RelationTo)
-		if !ok {
+		target, cond, ok := allow(ctx, f.RelationTo)
+		if !ok || cond.none() {
 			continue // tidak boleh dilihat: relasi tidak di-expand, tanpa error
 		}
 		idSet := map[string]bool{}
@@ -274,7 +300,11 @@ func (s *Service) expand(ctx context.Context, c *schema.Collection, items []Reco
 		if len(ids) == 0 {
 			continue
 		}
-		rows, err := s.Pool.Query(ctx, `SELECT `+selectList(target)+` FROM `+schema.Ident(target.Name)+` WHERE id = ANY($1::uuid[])`, ids)
+		// Record relasi yang tidak lolos rule view target tidak ikut di-expand.
+		rows, err := s.Pool.Query(ctx,
+			`SELECT `+selectList(target)+` FROM `+schema.Ident(target.Name)+` `+Alias+
+				` WHERE `+Alias+`.id = ANY(`+cond.param(1)+`::uuid[]) AND `+cond.sql(),
+			append(append([]any{}, cond.Args...), ids)...)
 		if err != nil {
 			return err
 		}
@@ -305,15 +335,21 @@ func (s *Service) expand(ctx context.Context, c *schema.Collection, items []Reco
 
 // ---- view ----
 
-// Get mengambil satu record berdasarkan id.
-func (s *Service) Get(ctx context.Context, c *schema.Collection, id string, expandNames []string, allow Expander) (Record, error) {
+// Get mengambil satu record berdasarkan id yang memenuhi where (rule view):
+// SELECT ... WHERE id = $n AND <rule>. Tidak lolos = ErrNotFound (404).
+func (s *Service) Get(ctx context.Context, c *schema.Collection, id string, where Cond, expandNames []string, allow Expander) (Record, error) {
 	if !IsUUID(id) {
 		return nil, ErrNotFound
 	}
 	if err := validateProjection(c, ListQuery{Expand: expandNames}); err != nil {
 		return nil, err
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT `+selectList(c)+` FROM `+schema.Ident(c.Name)+` WHERE id = $1`, id)
+	if where.none() {
+		return nil, ErrNotFound
+	}
+	rows, err := s.Pool.Query(ctx,
+		`SELECT `+selectList(c)+` FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+where.param(1)+` AND `+where.sql(),
+		append(append([]any{}, where.Args...), id)...)
 	if err != nil {
 		return nil, err
 	}

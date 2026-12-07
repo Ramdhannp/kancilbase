@@ -29,7 +29,7 @@ func (s *Server) apiPreview(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	res, err := s.Records.List(r.Context(), c, records.ListQuery{Page: 1, PerPage: 1}, false, nil)
+	res, err := s.Records.List(r.Context(), c, records.ListQuery{Page: 1, PerPage: 1}, records.All, nil)
 	if err != nil {
 		s.handleError(w, r, err)
 		return

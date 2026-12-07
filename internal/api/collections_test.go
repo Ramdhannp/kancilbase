@@ -31,6 +31,16 @@ const superuserHeader = "X-Test-Superuser"
 
 func isSuperuser(r *http.Request) bool { return r.Header.Get(superuserHeader) == "1" }
 
+// userHeader berisi id pengguna yang dianggap login di test.
+const userHeader = "X-Test-User"
+
+func authRecord(r *http.Request) map[string]any {
+	if id := r.Header.Get(userHeader); id != "" {
+		return map[string]any{"id": id}
+	}
+	return nil
+}
+
 func newEnv(t *testing.T) *testEnv {
 	t.Helper()
 	pool, _ := testutil.NewDB(t)
@@ -38,7 +48,7 @@ func newEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	svc := &collections.Service{Pool: pool, AllowSchemaChanges: true}
-	s := &api.Server{Pool: pool, Collections: svc, Records: &records.Service{Pool: pool}, IsSuperuser: isSuperuser}
+	s := &api.Server{Pool: pool, Collections: svc, Records: &records.Service{Pool: pool}, IsSuperuser: isSuperuser, AuthRecord: authRecord}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	return &testEnv{t: t, pool: pool, srv: srv, svc: svc}
@@ -56,7 +66,22 @@ func (e *testEnv) anon(method, path string, body any) (int, map[string]any) {
 	return e.request(method, path, body, false)
 }
 
+// as mengirim request sebagai pengguna biasa dengan id tertentu.
+func (e *testEnv) as(userID, method, path string, body any) (int, map[string]any) {
+	e.t.Helper()
+	return e.send(method, path, body, map[string]string{userHeader: userID})
+}
+
 func (e *testEnv) request(method, path string, body any, superuser bool) (int, map[string]any) {
+	e.t.Helper()
+	h := map[string]string{}
+	if superuser {
+		h[superuserHeader] = "1"
+	}
+	return e.send(method, path, body, h)
+}
+
+func (e *testEnv) send(method, path string, body any, headers map[string]string) (int, map[string]any) {
 	e.t.Helper()
 	var r io.Reader
 	if body != nil {
@@ -65,8 +90,8 @@ func (e *testEnv) request(method, path string, body any, superuser bool) (int, m
 	}
 	req, _ := http.NewRequest(method, e.srv.URL+path, r)
 	req.Header.Set("Content-Type", "application/json")
-	if superuser {
-		req.Header.Set(superuserHeader, "1")
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

@@ -25,12 +25,22 @@ type Server struct {
 	// nil = tidak ada yang dianggap superuser: semua /api/admin/* ditolak (401) dan
 	// collection dengan rule kosong tertutup, supaya tidak pernah terbuka tanpa sengaja.
 	IsSuperuser func(*http.Request) bool
+	// AuthRecord mengembalikan record pengguna yang login (nil = anonim); nilainya menjadi
+	// @request.auth.* saat rule dievaluasi.
+	AuthRecord func(*http.Request) map[string]any
 	// PublicURL dipakai sebagai base URL di contoh API (kosong = dari host request).
 	PublicURL string
 }
 
 func (s *Server) superuser(r *http.Request) bool {
 	return s.IsSuperuser != nil && s.IsSuperuser(r)
+}
+
+func (s *Server) authRecord(r *http.Request) map[string]any {
+	if s.AuthRecord == nil {
+		return nil
+	}
+	return s.AuthRecord(r)
 }
 
 // Handler mengembalikan http.Handler untuk seluruh API.

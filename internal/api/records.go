@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/Ramdhannp/kancilbase/internal/filter"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
@@ -25,14 +27,90 @@ func (s *Server) allowed(r *http.Request, rule *string) bool {
 	return rule != nil && strings.TrimSpace(*rule) == "@public"
 }
 
-// expander hanya meng-expand relasi ke collection yang boleh dilihat pemanggil.
-func (s *Server) expander(r *http.Request) records.Expander {
-	return func(ctx context.Context, relationTo string) (*schema.Collection, bool) {
-		target, err := s.Collections.Lookup(ctx, relationTo)
-		if err != nil || !s.allowed(r, target.Rules.View) {
-			return nil, false
+// ruleContext menyusun nilai variabel rule dari request.
+func (s *Server) ruleContext(r *http.Request, body map[string]any) filter.Context {
+	q := map[string]string{}
+	for k, v := range r.URL.Query() {
+		if len(v) > 0 {
+			q[k] = v[0]
 		}
-		return target, true
+	}
+	return filter.Context{Auth: s.authRecord(r), Body: body, Query: q, Now: time.Now()}
+}
+
+// resolver mencari collection tujuan relasi untuk traversal di rule/filter.
+func (s *Server) resolver(ctx context.Context) filter.Resolver {
+	return func(name string) (*schema.Collection, bool) {
+		c, err := s.Collections.Lookup(ctx, name)
+		return c, err == nil
+	}
+}
+
+// ruleCond mengompilasi rule akses menjadi kondisi WHERE ke args:
+// superuser = TRUE, rule kosong (nil) = FALSE (hanya superuser), "@public" = TRUE.
+// Rule yang tidak valid (mis. field-nya sudah dihapus) menolak akses, tidak pernah membuka.
+func (s *Server) ruleCond(r *http.Request, c *schema.Collection, rule *string, body map[string]any, args *filter.Args) string {
+	if s.superuser(r) {
+		return "TRUE"
+	}
+	if rule == nil {
+		return "FALSE"
+	}
+	n, err := filter.Parse(*rule)
+	if err == nil && n == nil {
+		return "FALSE" // rule berisi spasi saja diperlakukan kosong
+	}
+	var sql string
+	if err == nil {
+		mark := len(args.Values)
+		sql, err = filter.Compile(n, c, records.Alias, s.resolver(r.Context()), s.ruleContext(r, body), filter.Options{AllowHidden: true}, args)
+		if err != nil {
+			args.Values = args.Values[:mark]
+		}
+	}
+	if err != nil {
+		s.logger().Warn("rule tidak valid, akses ditolak", "collection", c.Name, "rule", *rule, "err", err)
+		return "FALSE"
+	}
+	return sql
+}
+
+// readCond menggabungkan rule (list/view) dengan filter dari client (?filter=).
+// Filter yang salah dibalas 400; filter client tidak boleh menyentuh field hidden.
+func (s *Server) readCond(r *http.Request, c *schema.Collection, rule *string, clientFilter string) (records.Cond, error) {
+	var args filter.Args
+	where := s.ruleCond(r, c, rule, nil, &args)
+	if where == "FALSE" {
+		return records.Cond{SQL: "FALSE"}, nil
+	}
+	if strings.TrimSpace(clientFilter) != "" {
+		n, err := filter.Parse(clientFilter)
+		if err != nil {
+			return records.Cond{}, &schema.ValidationError{Field: "filter", Message: "Filter tidak valid: " + err.Error()}
+		}
+		f, err := filter.Compile(n, c, records.Alias, s.resolver(r.Context()), s.ruleContext(r, nil), filter.Options{}, &args)
+		if err != nil {
+			var ce *filter.CompileError
+			if errors.As(err, &ce) {
+				return records.Cond{}, &schema.ValidationError{Field: "filter", Message: "Filter tidak valid: " + ce.Msg}
+			}
+			return records.Cond{}, err
+		}
+		where = "(" + where + ") AND (" + f + ")"
+	}
+	return records.Cond{SQL: where, Args: args.Values}, nil
+}
+
+// expander hanya meng-expand record relasi yang boleh dilihat pemanggil (rule view target).
+func (s *Server) expander(r *http.Request) records.Expander {
+	return func(ctx context.Context, relationTo string) (*schema.Collection, records.Cond, bool) {
+		target, err := s.Collections.Lookup(ctx, relationTo)
+		if err != nil {
+			return nil, records.Cond{}, false
+		}
+		var args filter.Args
+		where := s.ruleCond(r, target, target.Rules.View, nil, &args)
+		return target, records.Cond{SQL: where, Args: args.Values}, where != "FALSE"
 	}
 }
 
@@ -58,8 +136,8 @@ func intParam(r *http.Request, name string) (int, error) {
 	return n, nil
 }
 
-// GET /api/collections/{collection}/records?page=&perPage=&sort=&fields=&expand=
-// Selalu 200; record yang tidak boleh dilihat tidak ikut.
+// GET /api/collections/{collection}/records?page=&perPage=&filter=&sort=&fields=&expand=
+// Selalu 200; record yang tidak lolos rule list tersaring diam-diam.
 func (s *Server) listRecords(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.collectionFor(w, r)
 	if !ok {
@@ -82,7 +160,12 @@ func (s *Server) listRecords(w http.ResponseWriter, r *http.Request) {
 		Fields:  splitParam(r.URL.Query().Get("fields")),
 		Expand:  splitParam(r.URL.Query().Get("expand")),
 	}
-	res, err := s.Records.List(r.Context(), c, q, !s.allowed(r, c.Rules.List), s.expander(r))
+	where, err := s.readCond(r, c, c.Rules.List, r.URL.Query().Get("filter"))
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	res, err := s.Records.List(r.Context(), c, q, where, s.expander(r))
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -97,11 +180,12 @@ func (s *Server) viewRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.allowed(r, c.Rules.View) {
-		s.handleError(w, r, records.ErrNotFound)
+	where, err := s.readCond(r, c, c.Rules.View, "")
+	if err != nil {
+		s.handleError(w, r, err)
 		return
 	}
-	rec, err := s.Records.Get(r.Context(), c, r.PathValue("id"), splitParam(r.URL.Query().Get("expand")), s.expander(r))
+	rec, err := s.Records.Get(r.Context(), c, r.PathValue("id"), where, splitParam(r.URL.Query().Get("expand")), s.expander(r))
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -134,8 +218,8 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 
 // denyWrite: tanpa akses view → 404; boleh dilihat tapi operasi ditolak → 403.
 func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c *schema.Collection) {
-	if s.allowed(r, c.Rules.View) {
-		if _, err := s.Records.Get(r.Context(), c, r.PathValue("id"), nil, nil); err == nil {
+	if where, err := s.readCond(r, c, c.Rules.View, ""); err == nil {
+		if _, err := s.Records.Get(r.Context(), c, r.PathValue("id"), where, nil, nil); err == nil {
 			s.handleError(w, r, errRuleDenied)
 			return
 		}

@@ -1,3 +1,5 @@
+import type { Collection, CollectionRecord } from "@/data/types";
+import { evalRule, parseRule } from "@/lib/ruleEval";
 import type { AuthContext, RealtimeConnection, RealtimeEvent } from "@/data/realtime";
 
 /** Kunci kelompok fan-out: koneksi dengan kunci sama berbagi satu evaluasi rule view. */
@@ -54,4 +56,88 @@ export function durationSince(iso: string, now: Date): string {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m} mnt`;
   return `${Math.floor(m / 60)} jam ${m % 60} mnt`;
+}
+
+// ---- Panel langganan ----
+
+
+export type Subscriber = { kind: "anon" } | { kind: "user"; record: CollectionRecord } | { kind: "superuser" };
+
+export function shortId(id: string): string {
+  return id.length > 10 ? `${id.slice(0, 4)}…${id.slice(-2)}` : id;
+}
+
+export function subscriberAuth(s: Subscriber, superuserEmail: string): AuthContext {
+  if (s.kind === "anon") return { kind: "anon" };
+  if (s.kind === "superuser") return { kind: "superuser", email: superuserEmail };
+  return { kind: "record", collection: "users", recordId: shortId(s.record.id) };
+}
+
+export interface TopicAccess {
+  /** all = semua event lolos; some = sebagian record; none = tidak ada; locked = rule view null. */
+  kind: "all" | "some" | "none" | "locked" | "invalid";
+  passing: number;
+  total: number;
+  text: string;
+}
+
+/**
+ * Perkiraan event yang akan diterima: rule view dievaluasi terhadap record yang ada sekarang,
+ * sama seperti fan-out mengevaluasinya per kelompok konteks auth.
+ */
+export function topicAccess(collections: Collection[], topic: string, s: Subscriber): TopicAccess {
+  const [name, id] = topic.split("/");
+  const col = collections.find((c) => c.name === name);
+  if (!col) return { kind: "invalid", passing: 0, total: 0, text: `Collection ${name} tidak ada; server menolak topik ini (400).` };
+  const records = id ? col.records.filter((r) => r.id === id) : col.records;
+  if (id && records.length === 0) return { kind: "invalid", passing: 0, total: 0, text: "Record tidak ditemukan; topik tetap sah tapi tidak akan pernah menerima event." };
+  if (s.kind === "superuser") return { kind: "all", passing: records.length, total: records.length, text: "Superuser menerima semua event tanpa evaluasi rule." };
+  const rule = col.rules.view;
+  if (rule === null) return { kind: "locked", passing: 0, total: records.length, text: "Rule view terkunci (hanya superuser): event tidak dikirim ke koneksi ini." };
+  let ast;
+  try {
+    ast = parseRule(rule);
+  } catch {
+    return { kind: "invalid", passing: 0, total: records.length, text: "Rule view tidak valid; event ditahan sampai rule diperbaiki." };
+  }
+  const auth = s.kind === "user" ? s.record : null;
+  const passing = records.filter((r) => {
+    try {
+      return evalRule(ast, { collections, collection: col, record: r, auth });
+    } catch {
+      return false;
+    }
+  }).length;
+  const kind = passing === records.length ? "all" : passing === 0 ? "none" : "some";
+  const text =
+    kind === "all"
+      ? `Rule view ${rule === "@public" ? "publik" : "lolos"}: semua event ${id ? "record ini" : "collection ini"} diterima.`
+      : kind === "none"
+        ? `Rule view “${rule}” tidak lolos${auth ? "" : " tanpa login"}: event disaring.`
+        : `Rule view “${rule}”: hanya ${passing} dari ${records.length} record lolos, event record lain disaring.`;
+  return { kind, passing, total: records.length, text };
+}
+
+/** Apakah event dikirim ke subscriber ini (rule view dievaluasi pada snapshot event). */
+export function receivesEvent(collections: Collection[], ev: Pick<RealtimeEvent, "collection" | "data">, s: Subscriber): boolean {
+  if (s.kind === "superuser") return true;
+  const col = collections.find((c) => c.name === ev.collection);
+  if (!col || col.rules.view === null) return false;
+  try {
+    return evalRule(parseRule(col.rules.view), { collections, collection: col, record: ev.data as CollectionRecord, auth: s.kind === "user" ? s.record : null });
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeSnippet(topics: string[], s: Subscriber, baseUrl: string): { curl: string; sdk: string } {
+  const q = encodeURIComponent(topics.join(",")).replace(/%2C/g, ",").replace(/%2F/g, "/");
+  const auth = s.kind === "anon" ? "" : ' \\\n  -H "Authorization: Bearer $TOKEN"';
+  const curl = `curl -N "${baseUrl}/api/realtime?topics=${q}"${auth}`;
+  const lines = topics.map((t) => {
+    const [col, id] = t.split("/");
+    return `kb.collection("${col}").subscribe("${id ?? "*"}", (e) => {\n  console.log(e.action, e.record)\n})`;
+  });
+  const login = s.kind === "user" ? `await kb.collection("users").authWithPassword(email, password)\n\n` : s.kind === "superuser" ? `await kb.admins.authWithPassword(email, password)\n\n` : "";
+  return { curl, sdk: `${login}${lines.join("\n\n")}` };
 }

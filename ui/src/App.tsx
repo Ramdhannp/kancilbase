@@ -194,7 +194,7 @@ export default function App() {
           onOpenMenu={() => setMenuOpen(true)}
         />
       ) : page === "realtime" ? (
-        <RealtimePage onOpenMenu={() => setMenuOpen(true)} />
+        <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "api-explorer" ? (
         <ApiExplorer collections={collections} onCollectionsChange={setCollections} onOpenMenu={() => setMenuOpen(true)} />
       ) : (

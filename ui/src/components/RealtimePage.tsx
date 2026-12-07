@@ -13,7 +13,9 @@ import {
 } from "@/data/realtime";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { authLabel, durationSince, eventsPerMinute, groupByAuth, matchesTopic } from "@/lib/realtime";
+import { authLabel, durationSince, eventsPerMinute, groupByAuth, matchesTopic, receivesEvent, subscriberAuth, type Subscriber } from "@/lib/realtime";
+import { SubscriptionPanel } from "@/components/SubscriptionPanel";
+import type { Collection } from "@/data/types";
 import { cn } from "@/lib/utils";
 
 /** Jam tiruan agar waktu relatif cocok dengan data mock; maju bersama aliran event. */
@@ -101,14 +103,15 @@ function EventRow({ ev, open, onToggle, fresh }: { ev: RealtimeEvent; open: bool
   );
 }
 
-function ConnectionRow({ conn, runtime, now }: { conn: RealtimeConnection; runtime: RealtimeRuntime; now: Date }) {
+function ConnectionRow({ conn, runtime, now, mine }: { conn: RealtimeConnection; runtime: RealtimeRuntime; now: Date; mine?: boolean }) {
   const sinceBeat = (now.getTime() - new Date(conn.lastHeartbeatAt).getTime()) / 1000;
   const stale = sinceBeat > runtime.heartbeatSeconds * 2;
   return (
-    <li className="space-y-1.5 border-b border-border px-3 py-2.5 text-xs last:border-b-0">
+    <li className={cn("space-y-1.5 border-b border-border px-3 py-2.5 text-xs last:border-b-0", mine && "bg-primary-soft/30")}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono font-medium">{conn.id}</span>
         <AuthBadge auth={conn.auth} />
+        {mine && <Badge tone="primary">koneksi uji</Badge>}
         <span className="ml-auto font-mono text-fg-muted">{conn.eventsSent} event</span>
       </div>
       <div className="flex flex-wrap gap-1">
@@ -131,7 +134,7 @@ function ConnectionRow({ conn, runtime, now }: { conn: RealtimeConnection; runti
   );
 }
 
-export function RealtimePage({ onOpenMenu }: { onOpenMenu: () => void }) {
+export function RealtimePage({ collections: allCollections, onOpenMenu }: { collections: Collection[]; onOpenMenu: () => void }) {
   const runtime = realtimeRuntime;
   const [now, setNow] = useState(() => new Date(MOCK_NOW));
   const [events, setEvents] = useState<RealtimeEvent[]>(realtimeEvents);
@@ -141,6 +144,13 @@ export function RealtimePage({ onOpenMenu }: { onOpenMenu: () => void }) {
   const [freshId, setFreshId] = useState<number | null>(null);
   const [collection, setCollection] = useState("all");
 
+  const [test, setTest] = useState<{ id: string; subscriber: Subscriber } | null>(null);
+  const testRef = useRef(test);
+  testRef.current = test;
+  const connectionsRef = useRef(connections);
+  connectionsRef.current = connections;
+  const collectionsRef = useRef(allCollections);
+  collectionsRef.current = allCollections;
   const clock = useRef({ now: new Date(MOCK_NOW).getTime(), next: 0, outboxId: realtimeEvents[0]?.outboxId ?? 0 });
 
   // Tiruan aliran SSE: nanti EventSource ke /api/admin/realtime/stream.
@@ -152,10 +162,25 @@ export function RealtimePage({ onOpenMenu }: { onOpenMenu: () => void }) {
       c.outboxId += 1;
       const tpl = simulatedEvents[c.next++ % simulatedEvents.length];
       const ev: RealtimeEvent = { ...tpl, outboxId: c.outboxId, at: new Date(c.now).toISOString() };
+      // Koneksi uji ikut fan-out: rule view dievaluasi pada snapshot event untuk konteks auth-nya.
+      const mine = testRef.current;
+      const mineConn = mine && connectionsRef.current.find((x) => x.id === mine.id);
+      const mineMatches = !!mineConn && mineConn.topics.some((tp) => matchesTopic(tp, ev));
+      const mineGets = mineMatches && !!mine && receivesEvent(collectionsRef.current, ev, mine.subscriber);
+      if (mineMatches) {
+        if (mineGets) ev.delivered += 1;
+        else ev.filtered += 1;
+      }
+      setConnections((cs) =>
+        cs.map((cn) =>
+          cn.topics.some((tp) => matchesTopic(tp, ev)) && (cn.id !== mine?.id || mineGets)
+            ? { ...cn, eventsSent: cn.eventsSent + 1, lastEventAt: ev.at, lastHeartbeatAt: ev.at }
+            : cn,
+        ),
+      );
       setNow(new Date(c.now));
       setFreshId(ev.outboxId);
       setEvents((evs) => [ev, ...evs].slice(0, MAX_EVENTS));
-      setConnections((cs) => cs.map((cn) => (cn.topics.some((tp) => matchesTopic(tp, ev)) ? { ...cn, eventsSent: cn.eventsSent + 1, lastEventAt: ev.at, lastHeartbeatAt: ev.at } : cn)));
     }, TICK_MS);
     return () => window.clearInterval(t);
   }, [paused]);
@@ -205,6 +230,34 @@ export function RealtimePage({ onOpenMenu }: { onOpenMenu: () => void }) {
           <StatCard label="Disaring rule view" value={filtered} icon={Filter} tone={filtered ? "text-danger" : "text-fg"} hint={`dari ${delivered + filtered} pengiriman`} />
         </div>
 
+        <SubscriptionPanel
+          collections={allCollections}
+          maxTopics={runtime.maxTopicsPerConnection}
+          connectedId={test?.id ?? null}
+          received={connections.find((c) => c.id === test?.id)?.eventsSent ?? 0}
+          onConnect={(subscriber, topics) => {
+            const id = `sse_uji${String(clock.current.outboxId).slice(-2)}`;
+            const at = new Date(clock.current.now).toISOString();
+            const conn: RealtimeConnection = {
+              id,
+              instance: runtime.instance,
+              auth: subscriberAuth(subscriber, "admin@contoh.id"),
+              topics,
+              ip: "127.0.0.1",
+              userAgent: "Panel langganan (admin UI)",
+              connectedAt: at,
+              lastHeartbeatAt: at,
+              eventsSent: 0,
+            };
+            setConnections((cs) => [conn, ...cs.filter((c) => c.id !== test?.id)]);
+            setTest({ id, subscriber });
+          }}
+          onDisconnect={() => {
+            setConnections((cs) => cs.filter((c) => c.id !== test?.id));
+            setTest(null);
+          }}
+        />
+
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
           <section aria-labelledby="rt-events-title" className="rounded-lg border border-border bg-surface">
             <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2.5">
@@ -247,7 +300,7 @@ export function RealtimePage({ onOpenMenu }: { onOpenMenu: () => void }) {
             </div>
             <ul className="max-h-[32rem] overflow-auto">
               {connections.map((c) => (
-                <ConnectionRow key={c.id} conn={c} runtime={runtime} now={now} />
+                <ConnectionRow key={c.id} conn={c} runtime={runtime} now={now} mine={c.id === test?.id} />
               ))}
             </ul>
           </section>

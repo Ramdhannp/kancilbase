@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
-import { Plus, Search } from "lucide-react";
+import { Lock, LockOpen, Plus, Search } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
+import { lockStatus } from "@/lib/lock";
 import { cn } from "@/lib/utils";
 
 interface CollectionListProps {
@@ -61,7 +62,8 @@ export function CollectionList({ collections, selectedId, onSelect, onCreate }: 
               >
                 <CollectionTypeIcon collection={c} className={active ? "text-primary" : "text-fg-muted"} />
                 <span className="min-w-0 flex-1 truncate font-mono">{c.name}</span>
-                <span className={cn("font-mono text-xs", active ? "text-primary" : "text-fg-muted")}>{c.records.length}</span>
+                <LockIcon collection={c} />
+                <span className={cn("w-6 text-right font-mono text-xs", active ? "text-primary" : "text-fg-muted")}>{c.records.length}</span>
               </button>
             </li>
           );
@@ -81,5 +83,18 @@ export function CollectionList({ collections, selectedId, onSelect, onCreate }: 
         Tampilkan collection sistem
       </label>
     </section>
+  );
+}
+
+/** Ikon kecil status kunci: gembok = semua rule kosong, gembok terbuka = sebagian. */
+function LockIcon({ collection }: { collection: Collection }) {
+  const s = lockStatus(collection.rules);
+  if (s.level === "open") return <span className="sr-only">Rule terbuka</span>;
+  const Icon = s.level === "locked" ? Lock : LockOpen;
+  return (
+    <span title={`${s.label} — ${s.description}`}>
+      <Icon className={cn("size-3.5", s.level === "locked" ? "text-accent" : "text-fg-muted/70")} aria-hidden="true" />
+      <span className="sr-only">{s.label}</span>
+    </span>
   );
 }

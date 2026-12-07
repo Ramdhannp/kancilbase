@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Menu, Pencil, Plus } from "lucide-react";
+import { CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus } from "lucide-react";
 import { initialCollections } from "@/data/mock";
 import type { Collection } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
@@ -14,6 +14,7 @@ import { ApiPreview } from "@/components/ApiPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { defaultFields, LOCKED_RULES } from "@/lib/collection";
+import { lockStatus } from "@/lib/lock";
 import { cn } from "@/lib/utils";
 
 type Tab = "records" | "fields" | "rules" | "api";
@@ -49,6 +50,7 @@ export default function App() {
   }, []);
 
   const selected = collections.find((c) => c.id === selectedId) ?? collections[0];
+  const lock = lockStatus(selected.rules);
 
   // Notifikasi singkat setelah simpan.
   useEffect(() => {
@@ -148,6 +150,18 @@ export default function App() {
                 <h1 className="min-w-0 font-mono text-xl font-semibold break-all">{selected.name}</h1>
                 <Badge tone={selected.type === "auth" ? "info" : "neutral"}>{typeLabel[selected.type]}</Badge>
                 {selected.isSystem && <Badge tone="accent">sistem</Badge>}
+            <button
+              type="button"
+              onClick={() => setTab("rules")}
+              title={lock.description}
+              className="rounded-full focus-visible:outline-2 focus-visible:outline-primary"
+              aria-label={`Status rule: ${lock.label}. ${lock.description} Buka tab Rules.`}
+            >
+              <Badge tone={lock.level === "locked" ? "accent" : lock.level === "open" ? "primary" : "info"}>
+                {lock.level === "locked" ? <Lock className="size-3" aria-hidden="true" /> : <LockOpen className="size-3" aria-hidden="true" />}
+                {lock.level === "partial" ? `${lock.locked.length}/5 terkunci` : lock.label}
+              </Badge>
+            </button>
                 <span className="text-xs text-fg-muted">
                   <span className="font-mono">{selected.fields.length}</span> field ·{" "}
                   <span className="font-mono">{selected.records.length}</span> record
@@ -182,6 +196,19 @@ export default function App() {
                 ))}
               </div>
             </header>
+
+            {lock.level === "locked" && tab !== "rules" && (
+              <div className="flex flex-wrap items-center gap-2 border-b border-accent/30 bg-accent-soft px-4 py-2 text-xs text-accent">
+                <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="font-semibold">Collection ini masih terkunci.</span> Semua rule kosong, jadi API hanya melayani superuser — request lain
+                  dibalas 200 kosong, 403, atau 404.
+                </span>
+                <button type="button" onClick={() => setTab("rules")} className="ml-auto font-semibold underline underline-offset-2 hover:no-underline">
+                  Atur rule
+                </button>
+              </div>
+            )}
 
             <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="flex min-h-0 flex-1 flex-col">
               {/* key: reset pencarian/urutan/halaman saat ganti collection */}

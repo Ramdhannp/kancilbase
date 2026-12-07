@@ -865,11 +865,7 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 			return err
 		}
 		if c.Type == schema.TypeAuth {
-			for _, table := range []string{"_sessions", "_auth_tokens"} {
-				if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE collection = $1 AND record_id = $2`, c.Name, id); err != nil {
-					return err
-				}
-			}
+			return auth.DeleteRecordSessions(ctx, tx, c.Name, id)
 		}
 		return nil
 	})

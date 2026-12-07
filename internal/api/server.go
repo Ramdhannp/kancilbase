@@ -32,6 +32,8 @@ type Server struct {
 	// @request.auth.* saat rule dievaluasi. Error berarti token ada tetapi tidak valid atau
 	// kedaluwarsa: request dibalas 401.
 	AuthRecord func(*http.Request) (map[string]any, error)
+	// Actor mengembalikan identitas superuser untuk audit perubahan (nil = "superuser").
+	Actor func(*http.Request) collections.Actor
 	// Rules mengompilasi access rule (nil = engine bawaan).
 	Rules     *rules.Engine
 	rulesOnce sync.Once
@@ -80,6 +82,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("DELETE /api/admin/collections/{id}", s.deleteCollection)
 	admin.HandleFunc("GET /api/admin/collections/{id}/api-preview", s.apiPreview)
 	admin.HandleFunc("POST /api/admin/collections/{id}/rules/validate", s.validateRules)
+	admin.HandleFunc("PATCH /api/admin/collections/{id}/rules", s.updateRules)
+	admin.HandleFunc("GET /api/admin/collections/{id}/rules/history", s.ruleHistory)
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)

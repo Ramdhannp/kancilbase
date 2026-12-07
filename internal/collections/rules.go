@@ -57,6 +57,13 @@ func ruleOf(r *schema.Rules, op string) **string {
 	return nil
 }
 
+// SetRule mengganti rule satu operasi.
+func SetRule(r *schema.Rules, op string, rule *string) {
+	if p := ruleOf(r, op); p != nil {
+		*p = rule
+	}
+}
+
 // RuleFor mengembalikan rule satu operasi.
 func RuleFor(r schema.Rules, op string) *string {
 	if p := ruleOf(&r, op); p != nil {

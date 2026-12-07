@@ -50,11 +50,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
 	mux.Handle("/api/admin/", s.adminGuard(admin))
 
-	mux.HandleFunc("GET /api/collections/{collection}/records", s.listRecords)
-	mux.HandleFunc("POST /api/collections/{collection}/records", s.createRecord)
-	mux.HandleFunc("GET /api/collections/{collection}/records/{id}", s.viewRecord)
-	mux.HandleFunc("PATCH /api/collections/{collection}/records/{id}", s.updateRecord)
-	mux.HandleFunc("DELETE /api/collections/{collection}/records/{id}", s.deleteRecord)
+	s.registerCollectionRoutes(mux)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)

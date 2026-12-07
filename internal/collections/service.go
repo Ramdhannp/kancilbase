@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -36,6 +37,10 @@ type Service struct {
 	Pool *pgxpool.Pool
 	// AllowSchemaChanges false = create/rename/delete ditolak (default di production).
 	AllowSchemaChanges bool
+	// CacheTTL umur maksimum cache collection untuk jalur REST (0 = DefaultCacheTTL).
+	CacheTTL time.Duration
+
+	cache cache
 }
 
 // Result adalah hasil perubahan skema: collection terbaru dan SQL yang (akan) dijalankan.
@@ -135,7 +140,15 @@ func (s *Service) schemaTx(ctx context.Context, dryRun bool, fn func(tx pgx.Tx) 
 	if dryRun {
 		return nil
 	}
-	return tx.Commit(ctx)
+	// NOTIFY di dalam transaksi: hanya terkirim bila COMMIT berhasil.
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, '')`, SchemaChannel); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.Invalidate()
+	return nil
 }
 
 func execAll(ctx context.Context, tx pgx.Tx, stmts []string) error {

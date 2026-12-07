@@ -25,19 +25,10 @@ func (s *Server) allowed(r *http.Request, rule *string) bool {
 	return rule != nil && strings.TrimSpace(*rule) == "@public"
 }
 
-func (s *Server) collectionFor(w http.ResponseWriter, r *http.Request) (*schema.Collection, bool) {
-	c, err := s.Collections.Get(r.Context(), r.PathValue("collection"))
-	if err != nil {
-		s.handleError(w, r, err)
-		return nil, false
-	}
-	return c, true
-}
-
 // expander hanya meng-expand relasi ke collection yang boleh dilihat pemanggil.
 func (s *Server) expander(r *http.Request) records.Expander {
 	return func(ctx context.Context, relationTo string) (*schema.Collection, bool) {
-		target, err := s.Collections.Get(ctx, relationTo)
+		target, err := s.Collections.Lookup(ctx, relationTo)
 		if err != nil || !s.allowed(r, target.Rules.View) {
 			return nil, false
 		}

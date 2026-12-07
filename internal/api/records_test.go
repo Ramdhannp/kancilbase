@@ -38,6 +38,7 @@ func (e *testEnv) setRule(collection, op, rule string) {
 		[]string{op}, val, collection); err != nil {
 		e.t.Fatal(err)
 	}
+	e.svc.Invalidate() // ubah langsung di database: buang cache seperti setelah NOTIFY
 }
 
 func TestRecordCRUD(t *testing.T) {

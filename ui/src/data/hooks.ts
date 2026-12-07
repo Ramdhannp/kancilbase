@@ -76,7 +76,47 @@ export const hooksRuntime: HooksRuntime = {
   esbuild: "0.25 (embedded)",
 };
 
+// Urutan muat: path terurut alfabet; hook untuk event yang sama dijalankan sesuai urutan itu,
+// lalu urutan pendaftaran di dalam file.
 export const hookFiles: HookFile[] = [
+  {
+    path: "audit.js",
+    language: "js",
+    status: "loaded",
+    loadedAt: "2026-12-07T04:12:09.000Z",
+    sizeBytes: 731,
+    registrations: [
+      { kind: "record", event: "onRecordAfterCreate", collection: "posts", line: 3 },
+      { kind: "record", event: "onRecordAfterDelete", collection: "posts", line: 8 },
+      { kind: "record", event: "onRecordAfterCreate", collection: "comments", line: 13 },
+      { kind: "record", event: "onRecordBeforeUpdate", collection: "users", line: 18 },
+    ],
+    source: `// Catatan aktivitas untuk dashboard admin.
+
+onRecordAfterCreate("posts", (e) => {
+  $app.logger().info("post dibuat", "id", e.record.id)
+  e.next()
+})
+
+onRecordAfterDelete("posts", (e) => {
+  $app.logger().warn("post dihapus", "id", e.record.id, "oleh", e.auth?.id)
+  e.next()
+})
+
+onRecordAfterCreate("comments", (e) => {
+  $app.logger().info("komentar baru", "post", e.record.get("post"))
+  e.next()
+})
+
+onRecordBeforeUpdate("users", (e) => {
+  // Email hanya boleh diubah lewat alur verifikasi.
+  if (e.record.get("email") !== e.record.original().get("email")) {
+    throw new BadRequestError("Ubah email lewat menu verifikasi.")
+  }
+  e.next()
+})
+`,
+  },
   {
     path: "posts.js",
     language: "js",

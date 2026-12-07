@@ -12,7 +12,15 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RecordHooksView } from "@/components/RecordHooksView";
 import { cn } from "@/lib/utils";
+
+export type HooksView = "files" | "records";
+
+const VIEWS: { id: HooksView; label: string; href: string }[] = [
+  { id: "files", label: "File", href: "#/hooks" },
+  { id: "records", label: "Hook data", href: "#/hooks/records" },
+];
 
 const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 const fmtTime = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "UTC" });
@@ -123,14 +131,16 @@ function SourceView({ file, highlight }: { file: HookFile; highlight: number | n
 }
 
 interface HooksPageProps {
+  view: HooksView;
   files: HookFile[];
+  collections: { name: string; isSystem: boolean }[];
   executions: HookExecution[];
   runtime: HooksRuntime;
   onReload: () => void;
   onOpenMenu: () => void;
 }
 
-export function HooksPage({ files, executions, runtime, onReload, onOpenMenu }: HooksPageProps) {
+export function HooksPage({ view, files, collections, executions, runtime, onReload, onOpenMenu }: HooksPageProps) {
   const [filter, setFilter] = useState<HookKind | "all">("all");
   const [query, setQuery] = useState("");
   const [selectedPath, setSelectedPath] = useState(files[0]?.path ?? "");
@@ -169,8 +179,36 @@ export function HooksPage({ files, executions, runtime, onReload, onOpenMenu }: 
           <RefreshCw aria-hidden="true" />
           Muat ulang
         </Button>
+        <nav aria-label="Bagian JS Hooks" className="-mb-3 flex w-full gap-1">
+          {VIEWS.map((v) => (
+            <a
+              key={v.id}
+              href={v.href}
+              aria-current={view === v.id ? "page" : undefined}
+              className={cn(
+                "border-b-2 px-3 py-2 text-[13px] font-medium whitespace-nowrap",
+                view === v.id ? "border-primary text-primary" : "border-transparent text-fg-muted hover:text-fg",
+              )}
+            >
+              {v.label}
+            </a>
+          ))}
+        </nav>
       </header>
 
+      {view === "records" ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <RecordHooksView
+            files={files}
+            collections={collections}
+            onOpen={(file, line) => {
+              setSelectedPath(file);
+              setHighlight(line);
+              window.location.hash = "#/hooks";
+            }}
+          />
+        </div>
+      ) : (
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
         <p className="max-w-3xl text-[13px] text-fg-muted">
           File <span className="font-mono">.js</span> dan <span className="font-mono">.ts</span> di <span className="font-mono">{HOOKS_DIR}/</span> dimuat ke VM goja. Hook{" "}
@@ -400,6 +438,7 @@ export function HooksPage({ files, executions, runtime, onReload, onOpenMenu }: 
           </section>
         </div>
       </div>
+      )}
     </main>
   );
 }

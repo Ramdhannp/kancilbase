@@ -6,7 +6,7 @@ import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
 import { MigrationsPage } from "@/components/MigrationsPage";
-import { HooksPage } from "@/components/HooksPage";
+import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { hookExecutions, hookFiles, hooksRuntime } from "@/data/hooks";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
@@ -44,6 +44,10 @@ function viewFromHash(): MigrationsView {
   return "files";
 }
 
+function hooksViewFromHash(): HooksView {
+  return window.location.hash.startsWith("#/hooks/records") ? "records" : "files";
+}
+
 function pageFromHash(): Page {
   const h = window.location.hash;
   if (h.startsWith("#/api-explorer")) return "api-explorer";
@@ -62,6 +66,7 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(pageFromHash);
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
+  const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
   const [migrationItems, setMigrationItems] = useState<Migration[]>(initialMigrations);
   // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
   const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>(initialCollections);
@@ -72,6 +77,7 @@ export default function App() {
     const onHash = () => {
       setPage(pageFromHash());
       setMigrationsView(viewFromHash());
+      setHooksView(hooksViewFromHash());
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -128,7 +134,9 @@ export default function App() {
 
       {page === "hooks" ? (
         <HooksPage
+          view={hooksView}
           files={hookFiles}
+          collections={collections}
           executions={hookExecutions}
           runtime={{ ...hooksRuntime, env: schemaSettings.env, hotReload: schemaSettings.env === "dev" }}
           onReload={() => setNotice("File di kb_hooks/ dimuat ulang.")}

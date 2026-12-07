@@ -858,10 +858,10 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 		if len(items) == 0 {
 			return ErrNotFound
 		}
-		if deleted == nil {
-			deleted = items[0]
-		}
-		if err := emit(ctx, tx, c, EventDelete, items[0]); err != nil {
+		// Data terakhir = baris tepat saat DELETE (termasuk perubahan hook before* di transaksi
+		// ini). Event realtime dan hook after* memakai data yang sama.
+		deleted = items[0]
+		if err := emit(ctx, tx, c, EventDelete, deleted); err != nil {
 			return err
 		}
 		if c.Type == schema.TypeAuth {

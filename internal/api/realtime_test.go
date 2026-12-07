@@ -291,3 +291,61 @@ func TestRealtimeFiltersFieldsAndTraversalRules(t *testing.T) {
 		}
 	}
 }
+
+// Event delete membawa data TERAKHIR: perubahan hook before* di transaksi yang sama ikut, hook
+// after* menerima data yang sama, dan record auth tidak membawa password_hash.
+func TestRealtimeDeleteCarriesLastData(t *testing.T) {
+	e := newEnv(t)
+	alice, bob := seedRead(e)
+	e.setRule("posts", "view", "@public")
+	e.setRule("users", "view", "@public")
+	if _, err := e.pool.Exec(context.Background(), `CREATE TABLE after_log (title text)`); err != nil {
+		t.Fatal(err)
+	}
+	withHooks(e, map[string]string{"del.js": `
+onRecordBeforeDelete("posts", (e) => {
+  $app.db().exec("UPDATE posts SET title = 'diarsipkan: ' || title WHERE id = $1", e.record.get("id"));
+  e.next();
+});
+onRecordAfterDelete("posts", (e) => {
+  $app.db().exec("INSERT INTO after_log (title) VALUES ($1)", e.record.get("title"));
+});
+`})
+	startRealtime(e)
+	posts := e.sse("posts", nil)
+	users := e.sse("users", nil)
+
+	_, list := e.do("GET", listPath("owner = '"+alice+"' && status = 'published'"), nil)
+	p := list["items"].([]any)[0].(map[string]any)
+	if code, _ := e.do("DELETE", "/api/collections/posts/records/"+p["id"].(string), nil); code != 204 {
+		t.Fatal("delete")
+	}
+	ev := posts.next()
+	r := ev.Data["record"].(map[string]any)
+	if ev.Data["action"] != "delete" || r["title"] != "diarsipkan: Halo Go" || r["views"].(float64) != 50 || r["owner"] != alice {
+		t.Fatalf("delete harus membawa data terakhir: %+v", ev)
+	}
+	var afterTitle string
+	_ = e.pool.QueryRow(context.Background(), `SELECT title FROM after_log`).Scan(&afterTitle)
+	if afterTitle != "diarsipkan: Halo Go" {
+		t.Fatalf("hook after menerima data lama: %q", afterTitle)
+	}
+
+	// Record auth: snapshot delete lengkap tanpa password_hash.
+	_, bl := e.do("GET", listPath("owner = '"+bob+"'"), nil)
+	for _, it := range bl["items"].([]any) {
+		e.do("DELETE", "/api/collections/posts/records/"+it.(map[string]any)["id"].(string), nil)
+		posts.next()
+	}
+	if code, b := e.do("DELETE", "/api/collections/users/records/"+bob, nil); code != 204 {
+		t.Fatalf("hapus user: %d %v", code, b)
+	}
+	ev = users.next()
+	u := ev.Data["record"].(map[string]any)
+	if ev.Data["action"] != "delete" || u["email"] != "bob@contoh.id" || u["name"] != "Bob" {
+		t.Fatalf("delete user: %+v", ev)
+	}
+	if _, ok := u["password_hash"]; ok {
+		t.Fatal("password_hash bocor di event delete")
+	}
+}

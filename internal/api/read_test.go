@@ -195,3 +195,38 @@ func TestCreateRule(t *testing.T) {
 		t.Fatalf("bad expand must not save: %d", got)
 	}
 }
+
+// TestFilterTraversalRespectsTargetView: filter client tidak bisa menebak isi collection
+// relasi yang tidak boleh dilihat; record yang tidak lolos tetap tersaring diam-diam.
+func TestFilterTraversalRespectsTargetView(t *testing.T) {
+	e := newEnv(t)
+	alice, _ := seedRead(e)
+	e.setRule("posts", "list", "@public")
+	// users tertutup: filter lewat owner.email tidak boleh cocok apa pun.
+	probe := listPath("owner.email ~ 'alice'")
+	if code, b := e.anon("GET", probe, nil); code != 200 || len(titles(b)) != 0 {
+		t.Fatalf("locked users probe: %d %v", code, titles(b))
+	}
+	// Negasi juga tidak membocorkan: relasi dianggap kosong untuk semua baris.
+	if _, b := e.anon("GET", listPath("owner.email !~ 'alice'"), nil); len(titles(b)) != 3 {
+		t.Fatalf("negated probe should treat relation as empty: %v", titles(b))
+	}
+	// Superuser tidak dibatasi.
+	if _, b := e.do("GET", probe, nil); strings.Join(titles(b), "|") != "Draft Alice|Halo Go" {
+		t.Fatalf("superuser: %v", titles(b))
+	}
+	// users hanya bisa melihat dirinya sendiri: alice bisa memfilter lewat datanya sendiri saja.
+	e.setRule("users", "view", `id = @request.auth.id`)
+	if _, b := e.as(alice, "GET", probe, nil); strings.Join(titles(b), "|") != "Draft Alice|Halo Go" {
+		t.Fatalf("alice own relation: %v", titles(b))
+	}
+	if _, b := e.as(alice, "GET", listPath("owner.email ~ 'bob'"), nil); len(titles(b)) != 0 {
+		t.Fatalf("alice probing bob: %v", titles(b))
+	}
+	// Rule akses (ditulis superuser) tetap boleh menelusuri relasi tanpa batasan ini.
+	e.setRule("users", "view", "")
+	e.setRule("posts", "list", `owner.email ~ "alice"`)
+	if _, b := e.anon("GET", listPath(""), nil); strings.Join(titles(b), "|") != "Draft Alice|Halo Go" {
+		t.Fatalf("rule traversal: %v", titles(b))
+	}
+}

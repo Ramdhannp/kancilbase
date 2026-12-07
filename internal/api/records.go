@@ -87,7 +87,15 @@ func (s *Server) readCond(r *http.Request, c *schema.Collection, rule *string, c
 		if err != nil {
 			return records.Cond{}, &schema.ValidationError{Field: "filter", Message: "Filter tidak valid: " + err.Error()}
 		}
-		f, err := filter.Compile(n, c, records.Alias, s.resolver(r.Context()), s.ruleContext(r, nil), filter.Options{}, &args)
+		// Penelusuran relasi di filter client hanya melihat record relasi yang lolos rule view
+		// collection tujuan; rule itu dikompilasi dengan alias subquery-nya sendiri.
+		opts := filter.Options{TraversalCond: func(target *schema.Collection, alias string, a *filter.Args) string {
+			ctx := s.ruleContext(r, nil)
+			return s.rules().Compile(target, target.Rules.View, alias, s.resolver(r.Context()), rules.Request{
+				Superuser: s.superuser(r), Auth: ctx.Auth, Query: ctx.Query, Ctx: ctx,
+			}, a).SQL
+		}}
+		f, err := filter.Compile(n, c, records.Alias, s.resolver(r.Context()), s.ruleContext(r, nil), opts, &args)
 		if err != nil {
 			var ce *filter.CompileError
 			if errors.As(err, &ce) {

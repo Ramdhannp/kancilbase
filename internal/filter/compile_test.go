@@ -66,7 +66,7 @@ func TestCompileShapes(t *testing.T) {
 		{"published_at >= @todayStart-1d", `(t."published_at" >= $1::timestamptz)`, []any{time.Date(2026, 3, 9, 0, 0, 0, 0, time.UTC)}},
 		{"10 < views", `(t."views" > $1::double precision)`, []any{10.0}},
 		{"created_at < updated_at", `(t."created_at" < t."updated_at")`, nil},
-		{"owner.email = 'a@b.c'", `((SELECT r1."email" FROM "users" r1 WHERE r1."id" = t."owner") = $1::text)`, []any{"a@b.c"}},
+		{"owner.email = 'a@b.c'", `((SELECT t_r1."email" FROM "users" t_r1 WHERE t_r1."id" = t."owner") = $1::text)`, []any{"a@b.c"}},
 		{"published = true && (views > 1 || title ~ 'go')", `((t."published" = $1::boolean) AND ((t."views" > $2::double precision) OR (t."title"::text ILIKE $3 ESCAPE '\')))`, []any{true, 1.0, "%go%"}},
 	}
 	cases = append(cases,

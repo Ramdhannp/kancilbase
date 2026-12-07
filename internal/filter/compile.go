@@ -30,6 +30,12 @@ type Context struct {
 // hidden; rule akses (ditulis superuser) boleh.
 type Options struct {
 	AllowHidden bool
+	// TraversalCond (opsional) menambah syarat pada record tujuan saat filter menelusuri
+	// relasi (owner.email). Dipakai untuk filter dari client: hanya record relasi yang boleh
+	// dilihat pemanggil (rule view collection tujuan) yang ikut dibandingkan, sehingga filter
+	// tidak bisa dipakai menebak isi collection yang tertutup. Hasil "FALSE" berarti relasi
+	// itu dianggap kosong.
+	TraversalCond func(target *schema.Collection, alias string, args *Args) string
 }
 
 // Args menampung parameter $1, $2, ... secara berurutan; bisa dipakai bersama potongan
@@ -281,9 +287,17 @@ func (cp *compiler) field(f Field) (side, error) {
 			return side{}, &CompileError{f.Pos, fmt.Sprintf("Collection relasi “%s” tidak ditemukan.", def.RelationTo)}
 		}
 		cp.sub++
-		next := fmt.Sprintf("r%d", cp.sub)
+		// Alias diturunkan dari alias induk agar subquery bertingkat (mis. rule view tujuan
+		// yang punya traversal sendiri) tidak pernah memakai nama yang sama.
+		next := fmt.Sprintf("%s_r%d", cp.alias, cp.sub)
 		// %%s akan diisi ekspresi bagian dalam.
-		wrap = append(wrap, "(SELECT %s FROM "+schema.Ident(target.Name)+" "+next+" WHERE "+next+"."+schema.Ident("id")+" = "+ref+")")
+		where := next + "." + schema.Ident("id") + " = " + ref
+		if cp.opts.TraversalCond != nil {
+			if cond := cp.opts.TraversalCond(target, next, cp.args); cond != "TRUE" {
+				where += " AND " + strings.ReplaceAll(cond, "%", "%%")
+			}
+		}
+		wrap = append(wrap, "(SELECT %s FROM "+schema.Ident(target.Name)+" "+next+" WHERE "+where+")")
 		col, alias = target, next
 	}
 	return side{}, &CompileError{f.Pos, "Field kosong."}

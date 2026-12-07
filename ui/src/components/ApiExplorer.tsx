@@ -1,0 +1,399 @@
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { Clock, FlaskConical, History, Loader2, Menu, Send, Trash2 } from "lucide-react";
+import type { Collection, RecordValue } from "@/data/types";
+import { AccessBadge, CodeBlock, MethodBadge, statusTone } from "@/components/ApiParts";
+import { CopyButton } from "@/components/CopyButton";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { BASE_URL, buildEndpoints, LIST_PARAMS, ruleAccess, type Endpoint } from "@/lib/api";
+import { sendMock, type AuthMode, type MockResponse } from "@/lib/mockServer";
+import { recordLabel } from "@/lib/records";
+import { cn } from "@/lib/utils";
+
+const AUTH_MODES: { id: AuthMode; label: string; hint: string }[] = [
+  { id: "superuser", label: "Superuser", hint: "Melewati semua rule" },
+  { id: "user", label: "Pengguna login", hint: "Token pengguna biasa" },
+  { id: "anon", label: "Anonim", hint: "Tanpa token" },
+];
+
+interface HistoryItem {
+  id: number;
+  method: Endpoint["method"];
+  url: string;
+  auth: AuthMode;
+  status: number;
+  durationMs: number;
+}
+
+const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+function buildCurl(method: Endpoint["method"], url: string, auth: AuthMode, body: string | null) {
+  const lines = [method === "GET" ? `curl ${shellQuote(BASE_URL + url)}` : `curl -X ${method} ${shellQuote(BASE_URL + url)}`];
+  if (auth !== "anon") lines.push(`  -H "Authorization: Bearer $${auth === "superuser" ? "SUPERUSER_TOKEN" : "TOKEN"}"`);
+  if (body !== null) {
+    let compact = body;
+    try {
+      compact = JSON.stringify(JSON.parse(body));
+    } catch {
+      /* kirim apa adanya */
+    }
+    lines.push(`  -H "Content-Type: application/json"`, `  -d ${shellQuote(compact)}`);
+  }
+  return lines.join(" \\\n");
+}
+
+/** Body awal yang lolos validasi: relation menunjuk record yang benar-benar ada. */
+function initialBody(endpoint: Endpoint, c: Collection, collections: Collection[]): string {
+  if (endpoint.method !== "POST" && endpoint.method !== "PATCH") return "{}";
+  const body: Record<string, RecordValue> = {};
+  for (const f of c.fields) {
+    if (f.system || f.hidden || f.type === "file") continue;
+    switch (f.type) {
+      case "relation":
+        body[f.name] = collections.find((x) => x.name === f.relationTo)?.records[0]?.id ?? null;
+        break;
+      case "select":
+        body[f.name] = f.options?.[0] ?? null;
+        break;
+      case "number":
+        body[f.name] = 1;
+        break;
+      case "bool":
+        body[f.name] = false;
+        break;
+      case "date":
+        body[f.name] = new Date().toISOString();
+        break;
+      case "json":
+        body[f.name] = {};
+        break;
+      default:
+        body[f.name] = f.name === "email" ? `baru${Math.floor(Math.random() * 1000)}@contoh.id` : `Contoh ${f.name}`;
+    }
+    if (endpoint.method === "PATCH") break; // cukup satu field untuk contoh update
+  }
+  if (c.type === "auth" && endpoint.method === "POST") {
+    body.password = "rahasia123";
+    body.passwordConfirm = "rahasia123";
+  }
+  return JSON.stringify(body, null, 2);
+}
+
+const DEFAULT_QUERY: Record<string, string> = { page: "1", perPage: "30", filter: "", sort: "-created_at", expand: "", fields: "" };
+
+interface ApiExplorerProps {
+  collections: Collection[];
+  onCollectionsChange: (collections: Collection[]) => void;
+  onOpenMenu: () => void;
+}
+
+export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: ApiExplorerProps) {
+  const [collectionId, setCollectionId] = useState(collections.find((c) => c.name === "posts")?.id ?? collections[0].id);
+  const collection = collections.find((c) => c.id === collectionId) ?? collections[0];
+  const endpoints = useMemo(() => buildEndpoints(collection), [collection]);
+  const [endpointId, setEndpointId] = useState("list");
+  const endpoint = endpoints.find((e) => e.id === endpointId) ?? endpoints[0];
+
+  const [auth, setAuth] = useState<AuthMode>("superuser");
+  const [query, setQuery] = useState(DEFAULT_QUERY);
+  const [recordId, setRecordId] = useState("");
+  const [body, setBody] = useState("{}");
+  const [pending, setPending] = useState(false);
+  const [response, setResponse] = useState<MockResponse | null>(null);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+
+  // Ganti collection/endpoint → isi ulang contoh request.
+  useEffect(() => {
+    setQuery(DEFAULT_QUERY);
+    setBody(initialBody(endpoint, collection, collections));
+    setRecordId((id) => (collection.records.some((r) => r.id === id) ? id : (collection.records[0]?.id ?? "")));
+    setResponse(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collection.id, endpoint.id]);
+
+  const isAuthEndpoint = !endpoint.op;
+  const hasBody = endpoint.method === "POST" || endpoint.method === "PATCH";
+  const needsId = endpoint.path.includes("{id}");
+  const rule = endpoint.op ? collection.rules[endpoint.op] : undefined;
+
+  const url = useMemo(() => {
+    let path = endpoint.path.replace("{id}", encodeURIComponent(recordId || "{id}"));
+    if (endpoint.id === "list") {
+      const qs = new URLSearchParams();
+      for (const [k, v] of Object.entries(query)) if (v.trim()) qs.set(k, v.trim());
+      const s = qs.toString();
+      if (s) path += `?${s}`;
+    }
+    return path;
+  }, [endpoint, recordId, query]);
+
+  let bodyError: string | null = null;
+  if (hasBody) {
+    try {
+      JSON.parse(body);
+    } catch {
+      bodyError = "JSON tidak valid.";
+    }
+  }
+  const canSend = !pending && !isAuthEndpoint && !bodyError && (!needsId || recordId !== "");
+
+  async function send(e?: FormEvent) {
+    e?.preventDefault();
+    if (!canSend) return;
+    setPending(true);
+    const res = await sendMock(collections, { method: endpoint.method, url, auth, body: hasBody ? JSON.parse(body) : undefined });
+    setPending(false);
+    setResponse(res);
+    setHistory((h) => [{ id: Date.now(), method: endpoint.method, url, auth, status: res.status, durationMs: res.durationMs }, ...h].slice(0, 8));
+    if (res.collections !== collections) onCollectionsChange(res.collections);
+  }
+
+  const responseText = response?.body == null ? "" : JSON.stringify(response.body, null, 2);
+  const bytes = new TextEncoder().encode(responseText).length;
+
+  return (
+    <main className="flex min-w-0 flex-1 flex-col">
+      <header className="flex items-center gap-2 border-b border-border bg-surface px-4 py-3">
+        <button
+          type="button"
+          onClick={onOpenMenu}
+          className="rounded-md p-1.5 text-fg-muted hover:bg-surface-muted hover:text-fg lg:hidden"
+          aria-label="Buka menu"
+        >
+          <Menu className="size-5" />
+        </button>
+        <FlaskConical className="size-5 text-fg-muted" aria-hidden="true" />
+        <h1 className="text-xl font-semibold">API Explorer</h1>
+        <Badge tone="accent" className="ml-1" title="Request dijalankan di browser terhadap data tiruan">
+          data tiruan
+        </Badge>
+        <p className="ml-auto hidden font-mono text-xs text-fg-muted sm:block">{BASE_URL}</p>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        <div className="grid gap-4 xl:grid-cols-[17rem_1fr]">
+          {/* Pemilih collection & endpoint */}
+          <aside className="space-y-3 self-start">
+            <div className="rounded-lg border border-border bg-surface p-3">
+              <label htmlFor="explorer-collection" className="mb-1.5 block text-xs font-medium text-fg-muted">
+                Collection
+              </label>
+              <select
+                id="explorer-collection"
+                value={collection.id}
+                onChange={(e) => setCollectionId(e.target.value)}
+                className="h-8 w-full rounded-md border border-border bg-surface px-2 font-mono text-[13px]"
+              >
+                {collections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.records.length})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <nav aria-label="Endpoint" className="rounded-lg border border-border bg-surface p-1.5">
+              <ul className="space-y-0.5">
+                {endpoints.map((e) => (
+                  <li key={e.id}>
+                    <button
+                      type="button"
+                      onClick={() => setEndpointId(e.id)}
+                      aria-current={e.id === endpoint.id ? "true" : undefined}
+                      className={cn(
+                        "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors",
+                        e.id === endpoint.id ? "bg-primary-soft/60 font-medium" : "hover:bg-surface-muted",
+                      )}
+                    >
+                      <MethodBadge method={e.method} />
+                      <span className="min-w-0 flex-1 truncate">{e.title}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </nav>
+
+            {history.length > 0 && (
+              <div className="rounded-lg border border-border bg-surface">
+                <div className="flex items-center justify-between border-b border-border px-3 py-2">
+                  <p className="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+                    <History className="size-3.5" aria-hidden="true" />
+                    Riwayat
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setHistory([])}
+                    className="rounded-sm p-1 text-fg-muted hover:bg-surface-muted hover:text-fg"
+                    aria-label="Hapus riwayat"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </div>
+                <ul className="divide-y divide-border">
+                  {history.map((h) => (
+                    <li key={h.id} className="flex items-center gap-2 px-3 py-1.5 text-xs">
+                      <span className={cn("w-8 font-mono font-semibold", statusTone(h.status))}>{h.status}</span>
+                      <span className="font-mono text-[11px] text-fg-muted">{h.method}</span>
+                      <span className="min-w-0 flex-1 truncate font-mono" title={h.url}>
+                        {h.url.replace(/^\/api\/collections\//, "")}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </aside>
+
+          <section className="min-w-0 space-y-4" aria-label="Request dan response">
+            <form onSubmit={send} className="space-y-4 rounded-lg border border-border bg-surface p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold">{endpoint.title}</h2>
+                {endpoint.op ? <AccessBadge access={ruleAccess(rule ?? null)} rule={rule} /> : <Badge>Auth</Badge>}
+              </div>
+
+              <div className="flex min-w-0 items-center gap-2 rounded-md border border-border bg-surface-muted px-2 py-1.5">
+                <MethodBadge method={endpoint.method} />
+                <code className="min-w-0 flex-1 font-mono text-[13px] break-all" aria-label="URL request">
+                  {url}
+                </code>
+              </div>
+
+              <fieldset>
+                <legend className="mb-1.5 text-xs font-medium text-fg-muted">Kirim sebagai</legend>
+                <div className="inline-flex flex-wrap rounded-md border border-border p-0.5">
+                  {AUTH_MODES.map((m) => (
+                    <label
+                      key={m.id}
+                      title={m.hint}
+                      className={cn(
+                        "cursor-pointer rounded-sm px-3 py-1 text-[13px] has-focus-visible:outline-2 has-focus-visible:outline-primary",
+                        auth === m.id ? "bg-sidebar text-white" : "text-fg-muted hover:text-fg",
+                      )}
+                    >
+                      <input type="radio" name="auth" value={m.id} checked={auth === m.id} onChange={() => setAuth(m.id)} className="sr-only" />
+                      {m.label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+
+              {needsId && (
+                <div>
+                  <label htmlFor="explorer-record" className="mb-1.5 block text-xs font-medium text-fg-muted">
+                    Record <span className="font-mono">{"{id}"}</span>
+                  </label>
+                  {collection.records.length ? (
+                    <select
+                      id="explorer-record"
+                      value={recordId}
+                      onChange={(e) => setRecordId(e.target.value)}
+                      className="h-8 w-full rounded-md border border-border bg-surface px-2 font-mono text-[13px]"
+                    >
+                      {collection.records.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {recordLabel(r) === r.id ? r.id : `${recordLabel(r)} — ${r.id.slice(0, 8)}`}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="text-xs text-fg-muted">Collection ini belum punya record. Buat dulu lewat endpoint “Buat record”.</p>
+                  )}
+                </div>
+              )}
+
+              {endpoint.id === "list" && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {LIST_PARAMS.map((p) => (
+                    <div key={p.name} className={cn(p.name === "filter" && "sm:col-span-2")}>
+                      <label htmlFor={`q-${p.name}`} className="mb-1 flex items-baseline justify-between gap-2 text-xs">
+                        <span className="font-mono font-semibold">{p.name}</span>
+                        <span className="truncate text-fg-muted">{p.text}</span>
+                      </label>
+                      <Input
+                        id={`q-${p.name}`}
+                        value={query[p.name] ?? ""}
+                        onChange={(e) => setQuery((q) => ({ ...q, [p.name]: e.target.value }))}
+                        placeholder={p.example}
+                        className="font-mono"
+                        inputMode={p.name === "page" || p.name === "perPage" ? "numeric" : undefined}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {hasBody && (
+                <div>
+                  <label htmlFor="explorer-body" className="mb-1.5 flex justify-between text-xs font-medium text-fg-muted">
+                    <span>Body (JSON)</span>
+                    {bodyError && <span className="text-danger">{bodyError}</span>}
+                  </label>
+                  <textarea
+                    id="explorer-body"
+                    value={body}
+                    onChange={(e) => setBody(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send();
+                    }}
+                    spellCheck={false}
+                    rows={Math.min(14, Math.max(4, body.split("\n").length))}
+                    aria-invalid={bodyError ? true : undefined}
+                    className={cn(
+                      "w-full rounded-md border bg-surface px-3 py-2 font-mono text-[13px] leading-relaxed focus-visible:outline-2 focus-visible:outline-primary-soft",
+                      bodyError ? "border-danger" : "border-border focus-visible:border-primary",
+                    )}
+                  />
+                </div>
+              )}
+
+              {isAuthEndpoint && (
+                <p className="rounded-md border border-border bg-surface-muted px-3 py-2 text-xs text-fg-muted">
+                  Endpoint auth bisa dicoba setelah login pengguna tersedia. Lihat contoh lengkapnya di tab API Preview.
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="submit" variant="primary" disabled={!canSend}>
+                  {pending ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}
+                  Kirim
+                </Button>
+                {hasBody && <span className="text-xs text-fg-muted">Ctrl/⌘ + Enter</span>}
+                <CopyButton
+                  text={buildCurl(endpoint.method, url, auth, hasBody ? body : null)}
+                  label="Salin curl"
+                  className="ml-auto text-fg-muted hover:bg-surface-muted hover:text-fg"
+                />
+              </div>
+            </form>
+
+            <div aria-live="polite" aria-busy={pending}>
+              {response ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-3 text-[13px]">
+                    <span className={cn("font-mono font-semibold", statusTone(response.status))}>
+                      {response.status} {response.statusText}
+                    </span>
+                    <span className="flex items-center gap-1 text-xs text-fg-muted">
+                      <Clock className="size-3.5" aria-hidden="true" />
+                      <span className="font-mono">{response.durationMs} ms</span>
+                    </span>
+                    <span className="font-mono text-xs text-fg-muted">{bytes} B</span>
+                  </div>
+                  {responseText ? (
+                    <CodeBlock title="Response" code={responseText} copy />
+                  ) : (
+                    <p className="rounded-lg border border-border bg-surface px-4 py-3 text-xs text-fg-muted">Tanpa body.</p>
+                  )}
+                </div>
+              ) : (
+                <p className="rounded-lg border border-dashed border-border-strong px-4 py-8 text-center text-[13px] text-fg-muted">
+                  Tekan <span className="font-medium text-fg">Kirim</span> untuk melihat response. Request create, update, dan delete ikut mengubah data tiruan.
+                </p>
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  );
+}

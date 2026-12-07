@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { CheckCircle2, Menu, Pencil, Plus } from "lucide-react";
 import { initialCollections } from "@/data/mock";
 import type { Collection } from "@/data/types";
-import { AppSidebar } from "@/components/AppSidebar";
+import { AppSidebar, type Page } from "@/components/AppSidebar";
+import { ApiExplorer } from "@/components/ApiExplorer";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
 import { CollectionFormDialog, type CollectionFormMode, type CollectionFormResult } from "@/components/CollectionFormDialog";
@@ -28,6 +29,10 @@ const typeLabel = { base: "base", auth: "auth", view: "view" } as const;
 
 let nextId = 1;
 
+function pageFromHash(): Page {
+  return window.location.hash.startsWith("#/api-explorer") ? "api-explorer" : "collections";
+}
+
 export default function App() {
   const [collections, setCollections] = useState<Collection[]>(initialCollections);
   const [selectedId, setSelectedId] = useState(initialCollections[1].id);
@@ -35,6 +40,13 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [page, setPage] = useState<Page>(pageFromHash);
+
+  useEffect(() => {
+    const onHash = () => setPage(pageFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
 
   const selected = collections.find((c) => c.id === selectedId) ?? collections[0];
 
@@ -82,114 +94,115 @@ export default function App() {
 
   return (
     <div className="flex h-full overflow-hidden">
-      <AppSidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
+      <AppSidebar page={page} open={menuOpen} onClose={() => setMenuOpen(false)} />
 
-      <div className="hidden w-64 shrink-0 lg:block">
-        <CollectionList
-          collections={collections}
-          selectedId={selected.id}
-          onSelect={setSelectedId}
-          onCreate={() => setFormMode({ kind: "create" })}
-        />
-      </div>
-
-      <main className="flex min-w-0 flex-1 flex-col">
-        {/* Bar atas khusus layar sempit: tombol menu + pemilih collection */}
-        <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-2 lg:hidden">
-          <button
-            type="button"
-            onClick={() => setMenuOpen(true)}
-            className="rounded-md p-1.5 text-fg-muted hover:bg-surface-muted hover:text-fg"
-            aria-label="Buka menu"
-            aria-expanded={menuOpen}
-          >
-            <Menu className="size-5" />
-          </button>
-          <label htmlFor="collection-picker" className="sr-only">
-            Pilih collection
-          </label>
-          <select
-            id="collection-picker"
-            value={selected.id}
-            onChange={(e) => setSelectedId(e.target.value)}
-            className="h-8 min-w-0 flex-1 rounded-md border border-border bg-surface px-2 font-mono text-[13px]"
-          >
-            {collections.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.records.length})
-              </option>
-            ))}
-          </select>
-          <Button size="icon" variant="primary" onClick={() => setFormMode({ kind: "create" })} aria-label="Collection baru">
-            <Plus aria-hidden="true" />
-          </Button>
-        </div>
-
-        {/* Header collection */}
-        <header className="border-b border-border bg-surface px-4 pt-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <CollectionTypeIcon collection={selected} className="size-5 text-fg-muted" />
-            <h1 className="min-w-0 font-mono text-xl font-semibold break-all">{selected.name}</h1>
-            <Badge tone={selected.type === "auth" ? "info" : "neutral"}>{typeLabel[selected.type]}</Badge>
-            {selected.isSystem && <Badge tone="accent">sistem</Badge>}
-            <span className="text-xs text-fg-muted">
-              <span className="font-mono">{selected.fields.length}</span> field ·{" "}
-              <span className="font-mono">{selected.records.length}</span> record
-            </span>
-            <Button
-              className="ml-auto"
-              onClick={() => setFormMode({ kind: "rename", collection: selected })}
-              disabled={selected.isSystem}
-              title={selected.isSystem ? "Collection sistem tidak bisa diganti namanya" : undefined}
-            >
-              <Pencil aria-hidden="true" />
-              Ubah nama
-            </Button>
+      {page === "api-explorer" ? (
+        <ApiExplorer collections={collections} onCollectionsChange={setCollections} onOpenMenu={() => setMenuOpen(true)} />
+      ) : (
+        <>
+          <div className="hidden w-64 shrink-0 lg:block">
+            <CollectionList
+              collections={collections}
+              selectedId={selected.id}
+              onSelect={setSelectedId}
+              onCreate={() => setFormMode({ kind: "create" })}
+            />
           </div>
-          <div role="tablist" aria-label="Bagian collection" className="mt-3 -mb-px flex gap-1 overflow-x-auto">
-            {tabs.map((t) => (
+
+          <main className="flex min-w-0 flex-1 flex-col">
+            {/* Bar atas khusus layar sempit: tombol menu + pemilih collection */}
+            <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-2 lg:hidden">
               <button
-                key={t.id}
                 type="button"
-                role="tab"
-                id={`tab-${t.id}`}
-                aria-selected={tab === t.id}
-                aria-controls={`panel-${t.id}`}
-                onClick={() => setTab(t.id)}
-                className={cn(
-                  "shrink-0 border-b-2 px-3 py-2 text-[13px] font-medium whitespace-nowrap transition-colors",
-                  tab === t.id ? "border-primary text-primary" : "border-transparent text-fg-muted hover:text-fg",
-                )}
+                onClick={() => setMenuOpen(true)}
+                className="rounded-md p-1.5 text-fg-muted hover:bg-surface-muted hover:text-fg"
+                aria-label="Buka menu"
+                aria-expanded={menuOpen}
               >
-                {t.label}
+                <Menu className="size-5" />
               </button>
-            ))}
-          </div>
-        </header>
+              <label htmlFor="collection-picker" className="sr-only">
+                Pilih collection
+              </label>
+              <select
+                id="collection-picker"
+                value={selected.id}
+                onChange={(e) => setSelectedId(e.target.value)}
+                className="h-8 min-w-0 flex-1 rounded-md border border-border bg-surface px-2 font-mono text-[13px]"
+              >
+                {collections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.records.length})
+                  </option>
+                ))}
+              </select>
+              <Button size="icon" variant="primary" onClick={() => setFormMode({ kind: "create" })} aria-label="Collection baru">
+                <Plus aria-hidden="true" />
+              </Button>
+            </div>
 
-        <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="flex min-h-0 flex-1 flex-col">
-          {/* key: reset pencarian/urutan/halaman saat ganti collection */}
-          {tab === "records" && (
-            <RecordsTable
-              key={selected.id}
-              collection={selected}
-              collections={collections}
-              onChange={updateCollection}
-              onNotice={setNotice}
-            />
-          )}
-          {tab === "fields" && (
-            <FieldsView
-              collection={selected}
-              collections={collections}
-              onChange={updateCollection}
-              onNotice={setNotice}
-            />
-          )}
-          {tab === "rules" && <RulesView collection={selected} />}
-          {tab === "api" && <ApiPreview key={selected.id} collection={selected} />}
-        </div>
-      </main>
+            {/* Header collection */}
+            <header className="border-b border-border bg-surface px-4 pt-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <CollectionTypeIcon collection={selected} className="size-5 text-fg-muted" />
+                <h1 className="min-w-0 font-mono text-xl font-semibold break-all">{selected.name}</h1>
+                <Badge tone={selected.type === "auth" ? "info" : "neutral"}>{typeLabel[selected.type]}</Badge>
+                {selected.isSystem && <Badge tone="accent">sistem</Badge>}
+                <span className="text-xs text-fg-muted">
+                  <span className="font-mono">{selected.fields.length}</span> field ·{" "}
+                  <span className="font-mono">{selected.records.length}</span> record
+                </span>
+                <Button
+                  className="ml-auto"
+                  onClick={() => setFormMode({ kind: "rename", collection: selected })}
+                  disabled={selected.isSystem}
+                  title={selected.isSystem ? "Collection sistem tidak bisa diganti namanya" : undefined}
+                >
+                  <Pencil aria-hidden="true" />
+                  Ubah nama
+                </Button>
+              </div>
+              <div role="tablist" aria-label="Bagian collection" className="mt-3 -mb-px flex gap-1 overflow-x-auto">
+                {tabs.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    id={`tab-${t.id}`}
+                    aria-selected={tab === t.id}
+                    aria-controls={`panel-${t.id}`}
+                    onClick={() => setTab(t.id)}
+                    className={cn(
+                      "shrink-0 border-b-2 px-3 py-2 text-[13px] font-medium whitespace-nowrap transition-colors",
+                      tab === t.id ? "border-primary text-primary" : "border-transparent text-fg-muted hover:text-fg",
+                    )}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </header>
+
+            <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="flex min-h-0 flex-1 flex-col">
+              {/* key: reset pencarian/urutan/halaman saat ganti collection */}
+              {tab === "records" && (
+                <RecordsTable
+                  key={selected.id}
+                  collection={selected}
+                  collections={collections}
+                  onChange={updateCollection}
+                  onNotice={setNotice}
+                />
+              )}
+              {tab === "fields" && (
+                <FieldsView collection={selected} collections={collections} onChange={updateCollection} onNotice={setNotice} />
+              )}
+              {tab === "rules" && <RulesView collection={selected} />}
+              {tab === "api" && <ApiPreview key={selected.id} collection={selected} />}
+            </div>
+          </main>
+        </>
+      )}
 
       <CollectionFormDialog mode={formMode} collections={collections} onClose={() => setFormMode(null)} onSubmit={handleFormSubmit} />
 

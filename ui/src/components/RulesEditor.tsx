@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { BookOpen, Globe, Lock, LogIn, RotateCcw, Save, ShieldCheck, UserCheck } from "lucide-react";
 import type { Collection, RuleOperation, Rules } from "@/data/types";
+import { AccessTester } from "@/components/AccessTester";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
@@ -249,6 +250,8 @@ export function RulesEditor({ collection, collections, onChange, onNotice }: Rul
               </article>
             );
           })}
+
+          <AccessTester collection={collection} collections={collections} rules={draft} dirty={changed.length > 0} />
         </div>
 
         {/* Contekan sintaks */}

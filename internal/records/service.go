@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"sort"
@@ -56,6 +57,8 @@ func (e FieldErrors) keys() []string {
 // Service menjalankan query record.
 type Service struct {
 	Pool *pgxpool.Pool
+	// Hooks menjalankan JS hooks record (nil = tanpa hook).
+	Hooks HookRunner
 }
 
 // Paging.
@@ -559,8 +562,28 @@ func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[str
 	if errs != nil {
 		return nil, errs
 	}
-	q, args := insertSQL(c, values)
-	return s.insertChecked(ctx, c, q, args, check, false)
+	var before func(tx pgx.Tx) (map[string]any, error)
+	if s.hasHook(HookCreate.BeforeEvent(), c) {
+		// Hook before* berjalan di transaksi yang sama: perubahan lewat $app.db() ikut ROLLBACK bila
+		// rule create gagal. Field yang diubah hook divalidasi ulang sebagai kode server (tepercaya).
+		before = func(tx pgx.Tx) (map[string]any, error) {
+			ev := &HookEvent{Collection: c, Action: HookCreate, Record: maps.Clone(body), Auth: authFrom(ctx), DB: tx}
+			if err := s.Hooks.RunBefore(ctx, ev); err != nil {
+				return nil, err
+			}
+			v, errs := prepare(c, ev.Record, true, true)
+			if errs != nil {
+				return nil, errs
+			}
+			return v, nil
+		}
+	}
+	rec, err := s.insertChecked(ctx, c, values, check, false, before)
+	if err != nil {
+		return nil, err
+	}
+	s.runAfter(ctx, c, HookCreate, rec, nil)
+	return rec, nil
 }
 
 // errSimulated menandai rollback yang disengaja pada simulasi.
@@ -568,9 +591,17 @@ var errSimulated = errors.New("simulasi")
 
 // insertChecked: INSERT → SELECT dengan rule dalam satu transaksi. simulate=true selalu
 // me-ROLLBACK (dipakai uji akses), sehingga hasilnya sama persis dengan request sungguhan.
-func (s *Service) insertChecked(ctx context.Context, c *schema.Collection, q string, args []any, check Cond, simulate bool) (Record, error) {
+func (s *Service) insertChecked(ctx context.Context, c *schema.Collection, values map[string]any, check Cond, simulate bool, before func(pgx.Tx) (map[string]any, error)) (Record, error) {
 	var rec Record
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if before != nil {
+			v, err := before(tx)
+			if err != nil {
+				return err
+			}
+			values = v
+		}
+		q, args := insertSQL(c, values)
 		var id string
 		if err := tx.QueryRow(ctx, q+` RETURNING id::text`, args...).Scan(&id); err != nil {
 			return translateWriteError(c, err)
@@ -614,8 +645,8 @@ func (s *Service) SimulateCreate(ctx context.Context, c *schema.Collection, body
 	if errs != nil {
 		return nil, errs
 	}
-	q, args := insertSQL(c, values)
-	return s.insertChecked(ctx, c, q, args, check, true)
+	// Simulasi tidak menjalankan hook: hook bisa punya efek samping di luar database.
+	return s.insertChecked(ctx, c, values, check, true, nil)
 }
 
 func insertSQL(c *schema.Collection, values map[string]any) (string, []any) {
@@ -720,6 +751,40 @@ func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, b
 	if errs != nil {
 		return nil, errs
 	}
+	var rec, original Record
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if s.hasHook(HookUpdate.BeforeEvent(), c) {
+			// Hook hanya berjalan bila baris lolos rule update; barisnya dikunci sampai COMMIT.
+			row, err := lockRow(ctx, tx, c, id, check)
+			if err != nil {
+				return err
+			}
+			original = row
+			// e.record = baris lama + perubahan dari body, seperti hasil akhir yang akan disimpan.
+			merged := maps.Clone(map[string]any(row))
+			maps.Copy(merged, body)
+			ev := &HookEvent{Collection: c, Action: HookUpdate, Record: merged, Original: maps.Clone(row), Auth: authFrom(ctx), DB: tx}
+			if err := s.Hooks.RunBefore(ctx, ev); err != nil {
+				return err
+			}
+			v, errs := prepare(c, changedFields(body, row, ev.Record), false, true)
+			if errs != nil {
+				return errs
+			}
+			values = v
+		}
+		r, err := updateRow(ctx, tx, c, id, values, check)
+		rec = r
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.runAfter(ctx, c, HookUpdate, rec, original)
+	return rec, nil
+}
+
+func updateRow(ctx context.Context, tx pgx.Tx, c *schema.Collection, id string, values map[string]any, check Cond) (Record, error) {
 	args := append([]any{}, check.Args...)
 	args = append(args, id)
 	idParam := len(args)
@@ -733,7 +798,7 @@ func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, b
 		args = append(args, values[col])
 		sets = append(sets, fmt.Sprintf("%s = $%d", schema.Ident(col), len(args)))
 	}
-	rows, err := s.Pool.Query(ctx,
+	rows, err := tx.Query(ctx,
 		`UPDATE `+schema.Ident(c.Name)+` `+Alias+` SET `+strings.Join(sets, ", ")+
 			fmt.Sprintf(` WHERE `+Alias+`.id = $%d AND `, idParam)+check.sql()+
 			` RETURNING `+selectList(c), args...)
@@ -757,7 +822,20 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 	if !IsUUID(id) || check.none() {
 		return ErrNotFound
 	}
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	var deleted Record
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if s.hasHook(HookDelete.BeforeEvent(), c) || s.hasHook(HookDelete.AfterEvent(), c) {
+			row, err := lockRow(ctx, tx, c, id, check)
+			if err != nil {
+				return err
+			}
+			deleted = row
+			if s.hasHook(HookDelete.BeforeEvent(), c) {
+				if err := s.Hooks.RunBefore(ctx, &HookEvent{Collection: c, Action: HookDelete, Record: maps.Clone(row), Original: row, Auth: authFrom(ctx), DB: tx}); err != nil {
+					return err
+				}
+			}
+		}
 		tag, err := tx.Exec(ctx,
 			`DELETE FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+check.param(1)+` AND `+check.sql(),
 			append(append([]any{}, check.Args...), id)...)
@@ -780,4 +858,11 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if deleted != nil {
+		s.runAfter(ctx, c, HookDelete, deleted, deleted)
+	}
+	return nil
 }

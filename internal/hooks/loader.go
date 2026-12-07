@@ -188,44 +188,70 @@ var parserPos = regexp.MustCompile(`Line (\d+):(\d+) (.*?)(?: \(and \d+ more err
 // mencatat panggilan beserta barisnya. Handler belum dijalankan di tahap ini.
 func collect(opts Options, rel string, prog *goja.Program) ([]Registration, *LoadError) {
 	vm := goja.New()
-	vm.SetFieldNameMapper(goja.UncapFieldNameMapper())
 	regs := []Registration{}
+	env := &vmEnv{file: rel, add: func(r Registration, _ goja.Callable) { regs = append(regs, r) }}
+	installGlobals(vm, env)
 
+	timer := time.AfterFunc(opts.LoadTimeout, func() { vm.Interrupt("timeout") })
+	defer timer.Stop()
+	if _, err := vm.RunProgram(prog); err != nil {
+		return nil, runError(rel, err, opts.LoadTimeout)
+	}
+	return regs, nil
+}
+
+// vmEnv menghubungkan fungsi global di VM dengan pemanggilnya: saat memuat (mencatat registrasi)
+// atau saat runtime (menyimpan handler, $app.db() ke transaksi request).
+type vmEnv struct {
+	// file sedang dijalankan; diganti sebelum tiap RunProgram bila satu VM menjalankan banyak file.
+	file  string
+	count map[string]int
+	add   func(Registration, goja.Callable)
+	// db mengembalikan objek $app.db(); nil = ditolak (saat file dimuat).
+	db func() goja.Value
+	// log menerima $app.logger().<level>() dan console.*; nil = diam.
+	log func(level, file string, args []goja.Value)
+}
+
+// installGlobals memasang onRecord*, routerAdd, cronAdd, $apis, $app, console dan kelas error HTTP.
+func installGlobals(vm *goja.Runtime, env *vmEnv) {
+	vm.SetFieldNameMapper(goja.UncapFieldNameMapper())
+	if env.count == nil {
+		env.count = map[string]int{}
+	}
 	line := func() int {
 		for _, f := range vm.CaptureCallStack(0, nil) {
-			if f.SrcName() == rel {
+			if f.SrcName() == env.file {
 				return f.Position().Line
 			}
 		}
 		return 0
 	}
-	add := func(r Registration) {
-		r.File, r.Line, r.Index = rel, line(), len(regs)
-		regs = append(regs, r)
+	add := func(r Registration, fn goja.Callable) {
+		r.File, r.Line, r.Index = env.file, line(), env.count[env.file]
+		env.count[env.file]++
+		env.add(r, fn)
 	}
 	throw := func(format string, args ...any) {
 		panic(vm.NewTypeError(fmt.Sprintf(format, args...)))
-	}
-	callable := func(v goja.Value) bool {
-		_, ok := goja.AssertFunction(v)
-		return ok
 	}
 
 	for _, ev := range RecordEvents {
 		ev := ev
 		_ = vm.Set(ev, func(call goja.FunctionCall) goja.Value {
 			// onRecordX("posts", fn) atau onRecordX(fn) untuk semua collection.
-			col, fn := "*", call.Argument(0)
+			col, fnv := "*", call.Argument(0)
 			if s, ok := call.Argument(0).Export().(string); ok {
-				col, fn = strings.TrimSpace(s), call.Argument(1)
+				col, fnv = strings.TrimSpace(s), call.Argument(1)
 			}
 			if col == "" {
 				throw("%s: nama collection tidak boleh kosong", ev)
 			}
-			if !callable(fn) {
+			fn, ok := goja.AssertFunction(fnv)
+			if !ok {
 				throw("%s: argumen handler harus fungsi", ev)
 			}
-			add(Registration{Kind: KindRecord, Event: ev, Collection: col})
+			add(Registration{Kind: KindRecord, Event: ev, Collection: col}, fn)
 			return goja.Undefined()
 		})
 	}
@@ -241,7 +267,8 @@ func collect(opts Options, rel string, prog *goja.Program) ([]Registration, *Loa
 		if !strings.HasPrefix(path, "/") {
 			throw("routerAdd: path harus diawali \"/\", dapat %q", path)
 		}
-		if !callable(call.Argument(2)) {
+		fn, ok := goja.AssertFunction(call.Argument(2))
+		if !ok {
 			throw("routerAdd: argumen handler harus fungsi")
 		}
 		auth := RouteAuthPublic
@@ -257,23 +284,22 @@ func collect(opts Options, rel string, prog *goja.Program) ([]Registration, *Loa
 				}
 			}
 		}
-		add(Registration{Kind: KindRoute, Method: method, Path: path, Auth: auth})
+		add(Registration{Kind: KindRoute, Method: method, Path: path, Auth: auth}, fn)
 		return goja.Undefined()
 	})
 
 	_ = vm.Set("cronAdd", func(call goja.FunctionCall) goja.Value {
-		name := strings.TrimSpace(call.Argument(0).String())
-		schedule := strings.TrimSpace(call.Argument(1).String())
-		if name == "" || goja.IsUndefined(call.Argument(0)) {
+		if goja.IsUndefined(call.Argument(0)) || strings.TrimSpace(call.Argument(0).String()) == "" {
 			throw("cronAdd: nama job tidak boleh kosong")
 		}
-		if schedule == "" || goja.IsUndefined(call.Argument(1)) {
+		if goja.IsUndefined(call.Argument(1)) || strings.TrimSpace(call.Argument(1).String()) == "" {
 			throw("cronAdd: jadwal tidak boleh kosong")
 		}
-		if !callable(call.Argument(2)) {
+		fn, ok := goja.AssertFunction(call.Argument(2))
+		if !ok {
 			throw("cronAdd: argumen handler harus fungsi")
 		}
-		add(Registration{Kind: KindCron, Name: name, Schedule: schedule})
+		add(Registration{Kind: KindCron, Name: strings.TrimSpace(call.Argument(0).String()), Schedule: strings.TrimSpace(call.Argument(1).String())}, fn)
 		return goja.Undefined()
 	})
 
@@ -282,31 +308,52 @@ func collect(opts Options, rel string, prog *goja.Program) ([]Registration, *Loa
 	_ = apis.Set("requireSuperuser", func() map[string]any { return map[string]any{"__kbMiddleware": "superuser"} })
 	_ = vm.Set("$apis", apis)
 
-	// Saat file dimuat belum ada request: logger diam, $app.db() ditolak dengan pesan jelas.
-	noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
+	logFn := func(level string) func(goja.FunctionCall) goja.Value {
+		return func(call goja.FunctionCall) goja.Value {
+			if env.log != nil {
+				env.log(level, env.file, call.Arguments)
+			}
+			return goja.Undefined()
+		}
+	}
 	logger := vm.NewObject()
 	for _, m := range []string{"debug", "info", "warn", "error"} {
-		_ = logger.Set(m, noop)
+		_ = logger.Set(m, logFn(m))
 	}
 	app := vm.NewObject()
 	_ = app.Set("logger", func() *goja.Object { return logger })
 	_ = app.Set("db", func() goja.Value {
-		panic(vm.NewGoError(errors.New("$app.db() hanya bisa dipakai di dalam handler, bukan saat file dimuat")))
+		if env.db == nil {
+			panic(vm.NewGoError(errors.New("$app.db() hanya bisa dipakai di dalam handler, bukan saat file dimuat")))
+		}
+		return env.db()
 	})
 	_ = vm.Set("$app", app)
 	console := vm.NewObject()
 	for _, m := range []string{"log", "info", "warn", "error", "debug"} {
-		_ = console.Set(m, noop)
+		level := m
+		if level == "log" {
+			level = "info"
+		}
+		_ = console.Set(m, logFn(level))
 	}
 	_ = vm.Set("console", console)
 
-	timer := time.AfterFunc(opts.LoadTimeout, func() { vm.Interrupt("timeout") })
-	defer timer.Stop()
-	if _, err := vm.RunProgram(prog); err != nil {
-		return nil, runError(rel, err, opts.LoadTimeout)
+	// Error dengan status HTTP: throw new BadRequestError("pesan", { field: "alasan" }).
+	if _, err := vm.RunString(errorClasses); err != nil {
+		panic(err)
 	}
-	return regs, nil
 }
+
+const errorClasses = `
+class ApiError extends Error {
+  constructor(status, message, data) { super(message); this.name = "ApiError"; this.status = status; this.data = data || {}; }
+}
+class BadRequestError extends ApiError { constructor(m, d) { super(400, m || "Permintaan tidak valid.", d); this.name = "BadRequestError"; } }
+class UnauthorizedError extends ApiError { constructor(m, d) { super(401, m || "Perlu login.", d); this.name = "UnauthorizedError"; } }
+class ForbiddenError extends ApiError { constructor(m, d) { super(403, m || "Tidak diizinkan.", d); this.name = "ForbiddenError"; } }
+class NotFoundError extends ApiError { constructor(m, d) { super(404, m || "Tidak ditemukan.", d); this.name = "NotFoundError"; } }
+`
 
 func runError(rel string, err error, timeout time.Duration) *LoadError {
 	var ie *goja.InterruptedError

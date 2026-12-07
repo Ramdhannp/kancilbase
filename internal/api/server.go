@@ -179,7 +179,16 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 	var needConfirm *collections.ConfirmationRequiredError
 	var needMigConfirm *migrate.ConfirmationRequired
 	var locked *migrate.LockedError
+	var hookErr *records.HookError
 	switch {
+	case errors.As(err, &hookErr):
+		if hookErr.Status >= 500 || hookErr.Status < 400 {
+			// Detail error kode hook hanya masuk log server, tidak ke klien.
+			s.logger().Error("hook gagal", "method", r.Method, "path", r.URL.Path, "file", hookErr.File, "line", hookErr.Line, "err", hookErr.Message, "cause", hookErr.Cause)
+			writeError(w, http.StatusInternalServerError, "Terjadi kesalahan di hook server.", nil)
+			return
+		}
+		writeError(w, hookErr.Status, hookErr.Message, hookErr.Data)
 	case errors.As(err, &locked):
 		// Sementara: klien boleh mencoba lagi setelah migrasi yang memegang lock selesai.
 		w.Header().Set("Retry-After", "5")

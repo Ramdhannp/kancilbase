@@ -242,7 +242,7 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	check := records.Cond{SQL: res.SQL, Args: args.Values}
-	rec, err := s.Records.Create(r.Context(), c, body, s.superuser(r), check)
+	rec, err := s.Records.Create(s.hookCtx(r), c, body, s.superuser(r), check)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -303,7 +303,7 @@ func (s *Server) updateRecord(w http.ResponseWriter, r *http.Request) {
 		s.denyWrite(w, r, c, c.Rules.Update, body)
 		return
 	}
-	rec, err := s.Records.Update(r.Context(), c, r.PathValue("id"), body, s.superuser(r), check)
+	rec, err := s.Records.Update(s.hookCtx(r), c, r.PathValue("id"), body, s.superuser(r), check)
 	if errors.Is(err, records.ErrNotFound) {
 		s.denyWrite(w, r, c, c.Rules.Update, body)
 		return
@@ -336,7 +336,7 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		s.denyWrite(w, r, c, c.Rules.Delete, nil)
 		return
 	}
-	err := s.Records.Delete(r.Context(), c, r.PathValue("id"), check)
+	err := s.Records.Delete(s.hookCtx(r), c, r.PathValue("id"), check)
 	if errors.Is(err, records.ErrNotFound) {
 		s.denyWrite(w, r, c, c.Rules.Delete, nil)
 		return
@@ -346,4 +346,9 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// hookCtx menyertakan record pengguna yang login agar tersedia sebagai e.auth di JS hooks.
+func (s *Server) hookCtx(r *http.Request) context.Context {
+	return records.WithAuth(r.Context(), s.authRecord(r))
 }

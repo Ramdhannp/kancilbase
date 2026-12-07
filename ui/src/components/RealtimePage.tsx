@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, EyeOff, Filter, Lock, Layers, Menu, Pause, Play, Radio, Server, Users, Zap, type LucideIcon } from "lucide-react";
+import { ChevronRight, CloudOff, EyeOff, Filter, Lock, Layers, Menu, Pause, Play, Radio, Server, Users, Zap, type LucideIcon } from "lucide-react";
 import {
   realtimeConnections,
   realtimeEvents,
@@ -13,7 +13,8 @@ import {
 } from "@/data/realtime";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { authLabel, durationSince, eventsPerMinute, groupByAuth, applyFeedEvent, authKey, dismissDeleted, emptyFeed, eventAccess, groupDecisions, hiddenFields, recordPreview, sanitizeSnapshot, subscriberFromAuth, type AccessDecision, matchesTopic, receivesEvent, type FeedState, subscriberAuth, type Subscriber } from "@/lib/realtime";
+import { authLabel, durationSince, eventsPerMinute, groupByAuth, applyFeedEvent, authKey, dismissDeleted, emptyFeed, eventAccess, groupDecisions, hiddenFields, recordPreview, sanitizeSnapshot, subscriberFromAuth, type AccessDecision, matchesTopic, receivesEvent, type FeedState, subscriberAuth, type Subscriber, initialSse, retryOutcome, backoffMs, POLL_MS, type NetworkSim, type SseState } from "@/lib/realtime";
+import { SseStatusIndicator } from "@/components/SseStatusIndicator";
 import { SubscriptionPanel } from "@/components/SubscriptionPanel";
 import { LiveFeed } from "@/components/LiveFeed";
 import type { Collection } from "@/data/types";
@@ -99,6 +100,11 @@ function EventRow({ ev, open, onToggle, fresh, collections, connections, access 
             ev.action === "delete" && <span className="ml-2 text-fg-muted">data terakhir: {recordPreview(ev.data, 2)}</span>
           )}
         </span>
+        {ev.via && (
+          <span className="shrink-0 text-[11px] text-fg-muted italic" title="Diterima setelah koneksi pulih">
+            {ev.via === "replay" ? "dikirim ulang" : "lewat polling"}
+          </span>
+        )}
         <span className="shrink-0 font-mono text-fg-muted" title="Terkirim / disaring rule view">
           → {ev.delivered}
           {ev.filtered > 0 && <span className="text-danger"> · ✕{ev.filtered}</span>}
@@ -221,6 +227,37 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
   connectionsRef.current = connections;
   const collectionsRef = useRef(allCollections);
   collectionsRef.current = allCollections;
+  // Koneksi SSE admin UI sendiri: putus, sambung ulang dengan backoff, lalu fallback polling.
+  const [sse, setSse] = useState<SseState>(initialSse);
+  const sseRef = useRef(sse);
+  sseRef.current = sse;
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  const [lastEventId, setLastEventId] = useState(realtimeEvents[0]?.outboxId ?? 0);
+  const bufferRef = useRef<{ ev: RealtimeEvent; mineGets: boolean }[]>([]);
+  const [buffered, setBuffered] = useState(0);
+
+  /** Tampilkan event di UI (urutan kronologis masuk), termasuk feed koneksi uji. */
+  function deliver(items: { ev: RealtimeEvent; mineGets: boolean }[], via?: RealtimeEvent["via"]) {
+    if (items.length === 0) return;
+    const evs = items.map((i) => (via ? { ...i.ev, via } : i.ev));
+    setFreshId(evs[evs.length - 1].outboxId);
+    setLastEventId((id) => Math.max(id, ...evs.map((e) => e.outboxId)));
+    setEvents((prev) => [...[...evs].reverse(), ...prev].slice(0, MAX_EVENTS));
+    const mineEvs = evs.filter((_, i) => items[i].mineGets);
+    if (mineEvs.length) setFeed((f) => mineEvs.reduce((acc, e) => applyFeedEvent(acc, e, via ?? "live"), f));
+  }
+  const deliverRef = useRef(deliver);
+  deliverRef.current = deliver;
+
+  function flush(via: "replay" | "polling") {
+    const items = bufferRef.current;
+    bufferRef.current = [];
+    setBuffered(0);
+    deliverRef.current(items, via);
+  }
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+
   const clock = useRef({ now: new Date(MOCK_NOW).getTime(), next: 0, outboxId: realtimeEvents[0]?.outboxId ?? 0 });
 
   // Tiruan aliran SSE: nanti EventSource ke /api/admin/realtime/stream.
@@ -250,11 +287,54 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
         ),
       );
       setNow(new Date(c.now));
-      setFreshId(ev.outboxId);
-      setEvents((evs) => [ev, ...evs].slice(0, MAX_EVENTS));
+      if (sseRef.current.status === "connected") deliverRef.current([{ ev, mineGets }]);
+      else {
+        // Browser tidak menerima apa-apa; event menunggu di outbox sampai koneksi pulih.
+        bufferRef.current.push({ ev, mineGets });
+        setBuffered(bufferRef.current.length);
+      }
     }, TICK_MS);
     return () => window.clearInterval(t);
   }, [paused]);
+
+  // Percobaan sambung ulang terjadwal (backoff), lalu kirim ulang event lewat Last-Event-ID.
+  useEffect(() => {
+    if (sse.retryAt === null) return;
+    const t = window.setTimeout(() => {
+      const next = retryOutcome(sseRef.current, Date.now());
+      if (next.status === "connected") flushRef.current("replay");
+      setSse(next);
+    }, Math.max(0, sse.retryAt - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [sse.retryAt]);
+
+  // Fallback polling REST selama SSE gagal; ikut gagal bila jaringan benar-benar putus.
+  useEffect(() => {
+    if (sse.status !== "polling") return;
+    const t = window.setInterval(() => {
+      if (sseRef.current.network !== "down") flushRef.current("polling");
+    }, POLL_MS);
+    return () => window.clearInterval(t);
+  }, [sse.status]);
+
+  // Jam untuk hitung mundur percobaan berikutnya.
+  useEffect(() => {
+    if (sse.status === "connected") return;
+    const t = window.setInterval(() => setClockMs(Date.now()), 500);
+    return () => window.clearInterval(t);
+  }, [sse.status]);
+
+  function changeNetwork(network: NetworkSim) {
+    setClockMs(Date.now());
+    setSse((s) => {
+      if (network === "up") {
+        // Event "online" dari browser: langsung coba sambung, tanpa menunggu jeda backoff.
+        return s.status === "connected" ? { ...s, network } : { ...s, network, retryAt: Date.now() };
+      }
+      if (s.status !== "connected") return { ...s, network };
+      return { status: "reconnecting", network, attempt: 0, downSince: new Date(clock.current.now).toISOString(), retryAt: Date.now() + backoffMs(1) };
+    });
+  }
 
   const groups = useMemo(() => groupByAuth(connections), [connections]);
   const topicCount = connections.reduce((n, c) => n + c.topics.length, 0);
@@ -288,6 +368,17 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
           <span className={cn("size-1.5 rounded-full", runtime.listen === "connected" ? "bg-primary" : "bg-danger")} aria-hidden="true" />
           {runtime.listen === "connected" ? `LISTEN ${runtime.channel}` : "LISTEN terputus, menyambung ulang…"}
         </Badge>
+        <SseStatusIndicator
+          sse={sse}
+          clockMs={clockMs}
+          lastEventId={lastEventId}
+          buffered={buffered}
+          onNetworkChange={changeNetwork}
+          onRetryNow={() => {
+            setClockMs(Date.now());
+            setSse((s) => ({ ...s, retryAt: Date.now() }));
+          }}
+        />
         <span className="ml-auto flex items-center gap-1 text-xs text-fg-muted">
           <Server className="size-3.5" aria-hidden="true" />
           Instance <span className="font-mono text-fg">{runtime.instance}</span> dari {runtime.instances.length}
@@ -381,9 +472,12 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
               <h2 id="rt-events-title" className="text-sm font-semibold">
                 Aliran event
               </h2>
-              <span className={cn("flex items-center gap-1 text-xs", paused ? "text-fg-muted" : "text-primary")} role="status">
-                <span className={cn("size-1.5 rounded-full", paused ? "bg-fg-muted" : "animate-pulse bg-primary")} aria-hidden="true" />
-                {paused ? "dijeda" : "live"}
+              <span className={cn("flex items-center gap-1 text-xs", sse.status !== "connected" ? "text-accent" : paused ? "text-fg-muted" : "text-primary")} role="status">
+                <span
+                  className={cn("size-1.5 rounded-full", sse.status !== "connected" ? "bg-accent" : paused ? "bg-fg-muted" : "animate-pulse bg-primary")}
+                  aria-hidden="true"
+                />
+                {sse.status === "reconnecting" ? "terputus" : sse.status === "polling" ? "polling" : paused ? "dijeda" : "live"}
               </span>
               <label className="ml-auto flex items-center gap-1.5 text-xs text-fg-muted">
                 Lihat sebagai
@@ -408,6 +502,25 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
                 </select>
               </label>
             </div>
+            {sse.status !== "connected" && (
+              <div role="alert" className={cn("flex items-start gap-2 border-b border-border px-3 py-2 text-xs", sse.status === "polling" ? "bg-danger-soft text-danger" : "bg-accent-soft text-accent")}>
+                <CloudOff className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                <p>
+                  {sse.status === "reconnecting" ? (
+                    <>
+                      Koneksi realtime terputus sejak {sse.downSince?.slice(11, 19)} UTC. Menyambung ulang
+                      {sse.retryAt !== null && <> dalam {Math.max(0, Math.ceil((sse.retryAt - clockMs) / 1000))} dtk</>} (percobaan {sse.attempt + 1}). {buffered}{" "}
+                      event baru akan dikirim ulang setelah Last-Event-ID {lastEventId}.
+                    </>
+                  ) : (
+                    <>
+                      SSE belum bisa tersambung; data diambil lewat polling tiap {POLL_MS / 1000} dtk
+                      {sse.network === "down" ? ", tapi jaringan juga putus sehingga polling ikut gagal" : ""}. {buffered} event menunggu.
+                    </>
+                  )}
+                </p>
+              </div>
+            )}
             {viewer && (
               <div className="flex flex-wrap items-center gap-2 border-b border-border bg-info-soft/50 px-3 py-1.5 text-xs">
                 <span>

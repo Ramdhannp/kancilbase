@@ -15,6 +15,7 @@ const SOURCE_LABEL: Record<FeedLogEntry["source"], string> = {
   live: "",
   replay: "kirim ulang",
   late: "terlambat",
+  polling: "lewat polling",
 };
 
 const ACTION_TONE = { create: "primary", update: "info", delete: "danger" } as const;

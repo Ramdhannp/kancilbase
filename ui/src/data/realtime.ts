@@ -38,6 +38,8 @@ export interface RealtimeEvent {
   ruleMode: "memory" | "query" | "public";
   /** Snapshot dari outbox (field hidden sudah disaring serializer). */
   data: Record<string, unknown>;
+  /** Diterima setelah koneksi pulih: dikirim ulang lewat Last-Event-ID, atau diambil lewat polling. */
+  via?: "replay" | "polling";
 }
 
 export interface RealtimeRuntime {

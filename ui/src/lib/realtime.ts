@@ -166,7 +166,7 @@ export interface FeedLogEntry {
   action: RealtimeAction;
   outcome: FeedOutcome;
   /** Dikirim ulang (reconnect dengan Last-Event-ID) atau datang terlambat dari instance lain. */
-  source: "live" | "replay" | "late";
+  source: "live" | "replay" | "late" | "polling";
 }
 
 export interface FeedState {
@@ -292,4 +292,41 @@ export function hiddenFields(collections: Collection[], collection: string): str
 export function sanitizeSnapshot(collections: Collection[], collection: string, data: Record<string, unknown>): Record<string, unknown> {
   const hidden = new Set(hiddenFields(collections, collection));
   return Object.fromEntries(Object.entries(data).filter(([k]) => !hidden.has(k)));
+}
+
+// ---- Status koneksi SSE admin UI (putus & sambung ulang) ----
+
+export type SseStatus = "connected" | "reconnecting" | "polling";
+/** Kondisi jaringan tiruan: down = semua request gagal; sse-blocked = HTTP biasa jalan, stream SSE diputus proxy. */
+export type NetworkSim = "up" | "down" | "sse-blocked";
+
+export interface SseState {
+  status: SseStatus;
+  /** Percobaan sambung ulang yang sudah gagal berturut-turut. */
+  attempt: number;
+  /** Waktu (jam browser, ms) percobaan berikutnya; null bila tersambung. */
+  retryAt: number | null;
+  /** Waktu (jam mock) koneksi terputus. */
+  downSince: string | null;
+  network: NetworkSim;
+}
+
+/** Setelah sekian kali gagal, klien beralih ke polling REST sambil tetap mencoba SSE di latar. */
+export const RETRY_LIMIT = 5;
+export const POLL_MS = 10_000;
+export const BACKGROUND_RETRY_MS = 30_000;
+
+export const initialSse: SseState = { status: "connected", attempt: 0, retryAt: null, downSince: null, network: "up" };
+
+/** Backoff eksponensial: 1, 2, 4, 8, 16 dtk, maksimal 30 dtk. */
+export function backoffMs(attempt: number): number {
+  return Math.min(30_000, 1000 * 2 ** Math.max(0, attempt - 1));
+}
+
+/** Hasil satu percobaan sambung ulang pada jam browser `at`. */
+export function retryOutcome(s: SseState, at: number): SseState {
+  if (s.network === "up") return { ...s, status: "connected", attempt: 0, retryAt: null, downSince: null };
+  const attempt = s.attempt + 1;
+  if (attempt >= RETRY_LIMIT) return { ...s, status: "polling", attempt, retryAt: at + BACKGROUND_RETRY_MS };
+  return { ...s, status: s.status === "polling" ? "polling" : "reconnecting", attempt, retryAt: at + backoffMs(attempt + 1) };
 }

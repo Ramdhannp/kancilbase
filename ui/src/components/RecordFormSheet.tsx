@@ -1,5 +1,5 @@
-import { useId, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
-import { EyeOff, KeyRound, Paperclip, Trash2, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { AlertTriangle, EyeOff, KeyRound, Paperclip, Trash2, X } from "lucide-react";
 import type { Collection, CollectionRecord, Field } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,16 +22,80 @@ interface RecordFormSheetProps {
 
 export function RecordFormSheet(props: RecordFormSheetProps) {
   const { mode, onClose } = props;
+  // Isian yang berubah tidak boleh hilang diam-diam: tutup (Batal, Escape, klik latar, ×) minta konfirmasi dulu.
+  const dirtyRef = useRef(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const formKey = mode ? (mode.kind === "edit" ? mode.record.id : "create") : null;
+
+  useEffect(() => {
+    dirtyRef.current = false;
+    setConfirmDiscard(false);
+  }, [formKey]);
+
+  function requestClose() {
+    if (mode && dirtyRef.current) setConfirmDiscard(true);
+    else onClose();
+  }
+
   return (
-    <Dialog open={!!mode} onClose={onClose} labelledBy="record-form-title" variant="sheet">
-      {mode && <RecordForm key={mode.kind === "edit" ? mode.record.id : "create"} {...props} mode={mode} />}
+    <Dialog
+      open={!!mode}
+      onClose={requestClose}
+      onCancel={(e) => {
+        e.preventDefault();
+        requestClose();
+      }}
+      labelledBy="record-form-title"
+      variant="sheet"
+    >
+      {mode && (
+        <RecordForm
+          key={formKey}
+          {...props}
+          mode={mode}
+          onClose={requestClose}
+          onSubmit={(values, before) => {
+            dirtyRef.current = false;
+            props.onSubmit(values, before);
+          }}
+          onDirtyChange={(d) => {
+            dirtyRef.current = d;
+          }}
+          confirmDiscard={confirmDiscard}
+          onKeepEditing={() => setConfirmDiscard(false)}
+          onDiscard={() => {
+            dirtyRef.current = false;
+            setConfirmDiscard(false);
+            onClose();
+          }}
+        />
+      )}
     </Dialog>
   );
 }
 
+interface RecordFormExtraProps {
+  mode: RecordFormMode;
+  onDirtyChange: (dirty: boolean) => void;
+  confirmDiscard: boolean;
+  onKeepEditing: () => void;
+  onDiscard: () => void;
+}
+
 const inputClass = "h-9 w-full rounded-md border border-border bg-surface px-3 text-[13px] text-fg focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-primary-soft";
 
-function RecordForm({ mode, collection, collections, onClose, onSubmit, onDelete }: RecordFormSheetProps & { mode: RecordFormMode }) {
+function RecordForm({
+  mode,
+  collection,
+  collections,
+  onClose,
+  onSubmit,
+  onDelete,
+  onDirtyChange,
+  confirmDiscard,
+  onKeepEditing,
+  onDiscard,
+}: RecordFormSheetProps & RecordFormExtraProps) {
   const before = mode.kind === "edit" ? mode.record : null;
   const isAuth = collection.type === "auth";
   // Field yang bisa diisi: bukan sistem otomatis (id, timestamp) dan bukan hidden.
@@ -45,6 +109,20 @@ function RecordForm({ mode, collection, collections, onClose, onSubmit, onDelete
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
+  const [initialValues] = useState(values);
+  const formRef = useRef<HTMLFormElement>(null);
+  const [submitCount, setSubmitCount] = useState(0);
+
+  const dirty = password !== "" || passwordConfirm !== "" || Object.keys(values).some((k) => values[k] !== initialValues[k]);
+  useEffect(() => {
+    onDirtyChange(dirty);
+  }, [dirty, onDirtyChange]);
+
+  // Setelah submit gagal, fokus ke field pertama yang error supaya langsung terlihat.
+  useEffect(() => {
+    if (submitCount === 0) return;
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [submitCount]);
 
   // ---- Validasi ----
   const errors: Record<string, string> = { ...fileErrors };
@@ -85,7 +163,10 @@ function RecordForm({ mode, collection, collections, onClose, onSubmit, onDelete
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setSubmitted(true);
-    if (hasErrors) return;
+    if (hasErrors) {
+      setSubmitCount((n) => n + 1);
+      return;
+    }
     const out: Record<string, CollectionRecord[string]> = {};
     for (const f of editable) out[f.name] = fromFormValue(f, values[f.name]);
     // Field write-only hanya dikirim bila diisi; nilainya tidak pernah ditampilkan lagi.
@@ -94,7 +175,7 @@ function RecordForm({ mode, collection, collections, onClose, onSubmit, onDelete
   }
 
   return (
-    <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
+    <form ref={formRef} onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
       <header className="flex items-start gap-3 border-b border-border px-5 py-4">
         <div className="min-w-0 flex-1">
           <h2 id="record-form-title" className="text-base font-semibold">
@@ -167,6 +248,20 @@ function RecordForm({ mode, collection, collections, onClose, onSubmit, onDelete
         ))}
       </div>
 
+      {confirmDiscard ? (
+        <footer role="alertdialog" aria-labelledby="discard-title" className="flex flex-wrap items-center gap-2 border-t border-accent/30 bg-accent-soft px-5 py-3">
+          <AlertTriangle className="size-4 shrink-0 text-accent" aria-hidden="true" />
+          <p id="discard-title" className="min-w-0 flex-1 text-[13px] text-accent">
+            <span className="font-semibold">Perubahan belum disimpan.</span> Buang dan tutup form?
+          </p>
+          <Button onClick={onKeepEditing} autoFocus>
+            Lanjut mengisi
+          </Button>
+          <Button variant="danger" onClick={onDiscard}>
+            Buang perubahan
+          </Button>
+        </footer>
+      ) : (
       <footer className="flex items-center gap-2 border-t border-border px-5 py-3">
         {before && (
           <Button variant="ghost" className="text-danger hover:bg-danger-soft hover:text-danger" onClick={() => onDelete(before)}>
@@ -181,6 +276,7 @@ function RecordForm({ mode, collection, collections, onClose, onSubmit, onDelete
           </Button>
         </div>
       </footer>
+      )}
     </form>
   );
 }

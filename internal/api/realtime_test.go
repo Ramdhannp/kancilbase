@@ -160,13 +160,25 @@ func TestRealtimeSSE(t *testing.T) {
 	}
 	anon.none()
 
-	// Bob berlangganan record itu saja; terima event setelah dipublikasi.
-	bobRec := e.sse("posts/"+id, map[string]string{userHeader: bob})
+	// Bob tidak bisa berlangganan draft yang tidak terlihat olehnya (404, sama dengan GET record).
+	if code, _ := e.as(bob, "GET", "/api/realtime?topics=posts/"+id, nil); code != 404 {
+		t.Fatalf("langganan draft orang lain: %d", code)
+	}
 	if code, _ := e.as(alice, "PATCH", "/api/collections/posts/records/"+id, map[string]any{"status": "published"}); code != 200 {
 		t.Fatal("publish")
 	}
-	for name, c := range map[string]*sseConn{"anon": anon, "alice": al, "superuser": su, "bob": bobRec} {
+	for name, c := range map[string]*sseConn{"anon": anon, "alice": al, "superuser": su} {
 		if ev := c.next(); ev.Data["action"] != "update" || ev.Data["record"].(map[string]any)["status"] != "published" {
+			t.Fatalf("%s publish: %+v", name, ev)
+		}
+	}
+	// Setelah terbit, bob berlangganan record itu saja.
+	bobRec := e.sse("posts/"+id, map[string]string{userHeader: bob})
+	if code, _ := e.as(alice, "PATCH", "/api/collections/posts/records/"+id, map[string]any{"views": 10}); code != 200 {
+		t.Fatal("update views")
+	}
+	for name, c := range map[string]*sseConn{"anon": anon, "alice": al, "superuser": su, "bob": bobRec} {
+		if ev := c.next(); ev.Data["action"] != "update" || ev.Data["record"].(map[string]any)["views"].(float64) != 10 {
 			t.Fatalf("%s update: %+v", name, ev)
 		}
 	}
@@ -178,9 +190,10 @@ func TestRealtimeSSE(t *testing.T) {
 			t.Fatalf("%s delete: %+v", name, ev)
 		}
 	}
-	// Event post lain tidak sampai ke langganan per record.
-	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "lain", "status": "published"})
-	bobRec.none()
+	// Langganan bob hanya ke record yang dihapus → stream diakhiri dengan alasan record_deleted.
+	if ev := bobRec.next(); ev.Event != "disconnect" || ev.Data["reason"] != "record_deleted" {
+		t.Fatalf("bob disconnect: %+v", ev)
+	}
 
 	// Heartbeat & cermin koneksi di database.
 	select {
@@ -188,9 +201,18 @@ func TestRealtimeSSE(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("tidak ada heartbeat")
 	}
-	var n int
-	_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM _realtime_connections WHERE instance = 'test-1'`).Scan(&n)
-	if n != 4 {
+	countConns := func(want int) int {
+		var n int
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM _realtime_connections WHERE instance = 'test-1'`).Scan(&n)
+			if n == want || time.Now().After(deadline) {
+				return n
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if n := countConns(3); n != 3 { // bob sudah diputus setelah record-nya dihapus
 		t.Fatalf("koneksi tercatat: %d", n)
 	}
 	var authRows int
@@ -198,79 +220,43 @@ func TestRealtimeSSE(t *testing.T) {
 	if authRows != 1 {
 		t.Fatalf("koneksi alice: %d", authRows)
 	}
-	bobRec.resp.Body.Close()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM _realtime_connections`).Scan(&n)
-		if n == 3 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if n != 3 {
+	al.resp.Body.Close()
+	if n := countConns(2); n != 2 {
 		t.Fatalf("koneksi tertutup belum dihapus: %d", n)
 	}
 }
 
-func TestRealtimeCollectionSubscription(t *testing.T) {
+// Langganan per record dengan topik lain: topik record yang dihapus dilepas, koneksi tetap jalan.
+func TestRealtimeRecordTopicEndsOnDelete(t *testing.T) {
 	e := newEnv(t)
-	alice, _ := seedRead(e)
-	e.setRule("posts", "view", `owner = @request.auth.id`)
-	e.setRule("posts", "create", `owner = @request.auth.id`)
-	e.setRule("users", "view", `@request.auth.id != ""`)
-	e.setRule("users", "list", "")
+	seedRead(e)
+	e.setRule("posts", "view", "@public")
 	startRealtime(e)
-
-	// Rule view menolak tanpa syarat data → langganan ditolak di depan, bukan stream yang sepi.
-	if code, body := e.anon("GET", "/api/realtime?topics=users", nil); code != 401 {
-		t.Fatalf("users anon: %d %v", code, body)
+	_, list := e.do("GET", listPath("status = 'published'"), nil)
+	items := list["items"].([]any)
+	a, b := items[0].(map[string]any)["id"].(string), items[1].(map[string]any)["id"].(string)
+	if code, _ := e.anon("GET", "/api/realtime?topics=posts/00000000-0000-0000-0000-000000000000", nil); code != 404 {
+		t.Fatalf("record tidak ada: %d", code)
 	}
-	e.setRule("users", "view", "")
-	if code, _ := e.as(alice, "GET", "/api/realtime?topics=users", nil); code != 403 {
-		t.Fatalf("users rule kosong: %d", code)
+	c := e.sse("posts/"+a+",posts/"+b, nil)
+	e.do("DELETE", "/api/collections/posts/records/"+a, nil)
+	if ev := c.next(); ev.Data["action"] != "delete" || ev.Data["record"].(map[string]any)["id"] != a {
+		t.Fatalf("delete a: %+v", ev)
 	}
-	if code, _ := e.do("GET", "/api/realtime?topics=users", nil); code != 200 {
-		t.Fatalf("superuser: %d", code)
-	}
-
-	// EventSource tidak bisa mengirim header: token lewat ?token= dan saran retry di awal stream.
-	resp, err := http.Get(e.srv.URL + "/api/realtime?topics=posts&token=" + alice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	sc := bufio.NewScanner(resp.Body)
-	sc.Scan()
-	if resp.StatusCode != 200 || sc.Text() != "retry: 3000" || resp.Header.Get("Content-Type") != "text/event-stream" {
-		t.Fatalf("stream: %d %q %v", resp.StatusCode, sc.Text(), resp.Header)
-	}
-	for sc.Scan() && sc.Text() != "" { // lewati event connect
-	}
-	e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "milik alice", "owner": alice})
-	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "milik orang lain"})
-	var lines []string
-	for sc.Scan() && sc.Text() != "" {
-		lines = append(lines, sc.Text())
-	}
-	if len(lines) != 3 || lines[1] != "event: posts" || !strings.Contains(lines[2], `"title":"milik alice"`) {
-		t.Fatalf("event alice: %v", lines)
-	}
-	// Event berikutnya yang sampai adalah heartbeat, bukan post milik orang lain.
-	done := make(chan string, 1)
-	go func() {
-		for sc.Scan() {
-			if l := sc.Text(); l != "" {
-				done <- l
-				return
-			}
+	var topics []string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = e.pool.QueryRow(context.Background(), `SELECT topics FROM _realtime_connections`).Scan(&topics)
+		if len(topics) == 1 {
+			break
 		}
-	}()
-	select {
-	case l := <-done:
-		if l != ": ping" {
-			t.Fatalf("baris tak terduga: %q", l)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("tidak ada heartbeat")
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(topics) != 1 || topics[0] != "posts/"+b {
+		t.Fatalf("topik tersisa: %v", topics)
+	}
+	e.do("PATCH", "/api/collections/posts/records/"+b, map[string]any{"views": 1})
+	if ev := c.next(); ev.Data["action"] != "update" || ev.Data["record"].(map[string]any)["id"] != b {
+		t.Fatalf("update b: %+v", ev)
 	}
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -76,6 +77,17 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-client.Done():
+			// Kirim dulu event yang sudah antre (mis. event delete sebelum langganan berakhir).
+			for drained := false; !drained; {
+				select {
+				case m := <-client.Messages():
+					if writeSSE(w, m) != nil {
+						return
+					}
+				default:
+					drained = true
+				}
+			}
 			reason, _ := json.Marshal(map[string]string{"reason": client.DropReason()})
 			_ = writeSSE(w, realtime.Message{Event: "disconnect", Data: reason})
 			_ = rc.Flush()
@@ -112,10 +124,15 @@ const reconnectDelay = 3 * time.Second
 // precheckTopics menolak langganan yang pasti tidak pernah menerima event: rule view collection
 // menolak tanpa syarat data (rule kosong → 403) atau butuh login (→ 401). Rule bersyarat
 // (mis. owner = @request.auth.id) tetap boleh; penyaringan per event dilakukan broker.
+// Topik per record ("posts/<id>") juga mensyaratkan record itu ada dan terlihat oleh pemanggil
+// saat berlangganan; bila tidak → 404, sama dengan GET record (keberadaan tidak bocor).
 func (s *Server) precheckTopics(w http.ResponseWriter, r *http.Request, topics []string) bool {
 	checked := map[string]bool{}
 	for _, t := range topics {
-		name, _, _ := strings.Cut(t, "/")
+		name, id, isRecord := strings.Cut(t, "/")
+		if isRecord && !s.recordVisible(w, r, name, id) {
+			return false
+		}
 		if checked[name] {
 			continue
 		}
@@ -134,6 +151,28 @@ func (s *Server) precheckTopics(w http.ResponseWriter, r *http.Request, topics [
 			writeError(w, http.StatusForbidden, fmt.Sprintf("Tidak punya akses ke topik %q.", t), nil)
 			return false
 		}
+	}
+	return true
+}
+
+// recordVisible memeriksa record topik lewat jalur yang sama dengan GET record (rule view).
+func (s *Server) recordVisible(w http.ResponseWriter, r *http.Request, collection, id string) bool {
+	c, err := s.Collections.Lookup(r.Context(), collection)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Collection %q tidak ditemukan.", collection), nil)
+		return false
+	}
+	where, err := s.readCond(r, c, c.Rules.View, "")
+	if err == nil {
+		_, err = s.Records.Get(r.Context(), c, id, where, records.ViewQuery{Fields: []string{"id"}}, s.expander(r))
+	}
+	if err != nil {
+		if errors.Is(err, errUnauthorized) {
+			s.handleError(w, r, err)
+			return false
+		}
+		writeError(w, http.StatusNotFound, fmt.Sprintf("Record untuk topik %s/%s tidak ditemukan.", collection, id), nil)
+		return false
 	}
 	return true
 }

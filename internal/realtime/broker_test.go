@@ -89,3 +89,48 @@ func TestSuperuserOnlyDefault(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestDeleteEndsRecordTopic(t *testing.T) {
+	b := &Broker{Authorize: func(_ context.Context, _ *Event, g map[string]Auth) (map[string]bool, error) {
+		out := map[string]bool{}
+		for k := range g {
+			out[k] = true
+		}
+		return out, nil
+	}}
+	ctx := context.Background()
+	rid := "0b9f3f86-5a52-4a63-9c43-2a7f3b0e9a11"
+	only := b.Subscribe(ctx, Auth{}, []string{"posts/" + rid}, "", "")
+	mixed := b.Subscribe(ctx, Auth{}, []string{"posts/" + rid, "users"}, "", "")
+	whole := b.Subscribe(ctx, Auth{}, []string{"posts"}, "", "")
+
+	b.Dispatch(ctx, &Event{ID: 1, Collection: "posts", RecordID: rid, Action: "delete"})
+	for name, c := range map[string]*Client{"only": only, "mixed": mixed, "whole": whole} {
+		if m := <-c.Messages(); m.ID != 1 {
+			t.Fatalf("%s: event delete harus tetap terkirim dulu", name)
+		}
+	}
+	select {
+	case <-only.Done():
+		if only.DropReason() != "record_deleted" {
+			t.Fatalf("alasan: %q", only.DropReason())
+		}
+	default:
+		t.Fatal("klien yang hanya berlangganan record itu harus diakhiri")
+	}
+	select {
+	case <-mixed.Done():
+		t.Fatal("klien dengan topik lain tidak boleh diputus")
+	case <-whole.Done():
+		t.Fatal("langganan collection tidak terpengaruh")
+	default:
+	}
+	if strings.Join(mixed.Topics, ",") != "users" {
+		t.Fatalf("topik mixed: %v", mixed.Topics)
+	}
+	// Event record itu berikutnya (mis. id dipakai ulang) tidak lagi sampai ke mixed.
+	b.Dispatch(ctx, &Event{ID: 2, Collection: "posts", RecordID: rid, Action: "create"})
+	if len(mixed.Messages()) != 0 || len(whole.Messages()) != 1 {
+		t.Fatal("topik record harus sudah dilepas")
+	}
+}

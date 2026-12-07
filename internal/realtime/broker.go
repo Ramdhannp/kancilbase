@@ -318,6 +318,41 @@ func (b *Broker) Dispatch(ctx context.Context, ev *Event) {
 			c.drop("slow")
 		}
 	}
+	if ev.Action == "delete" {
+		b.endRecordTopic(ctx, ev.Collection+"/"+ev.RecordID)
+	}
+}
+
+// endRecordTopic melepas langganan ke record yang sudah dihapus (setelah event delete-nya
+// diantrekan). Klien yang tidak punya topik lain diputus dengan alasan "record_deleted".
+func (b *Broker) endRecordTopic(ctx context.Context, topic string) {
+	b.mu.Lock()
+	subs := b.byTopic[topic]
+	delete(b.byTopic, topic)
+	var changed, ended []*Client
+	for _, c := range subs {
+		kept := c.Topics[:0:0]
+		for _, t := range c.Topics {
+			if t != topic {
+				kept = append(kept, t)
+			}
+		}
+		c.Topics = kept
+		if len(kept) == 0 {
+			ended = append(ended, c)
+		} else {
+			changed = append(changed, c)
+		}
+	}
+	b.mu.Unlock()
+	for _, c := range ended {
+		c.drop("record_deleted")
+	}
+	if b.Pool != nil {
+		for _, c := range changed {
+			_, _ = b.Pool.Exec(ctx, `UPDATE _realtime_connections SET topics = $2 WHERE id = $1`, c.ID, c.Topics)
+		}
+	}
 }
 
 func (b *Broker) readyChan() chan struct{} {

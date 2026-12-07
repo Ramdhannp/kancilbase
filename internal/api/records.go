@@ -164,7 +164,7 @@ func intParam(r *http.Request, name string) (int, error) {
 	return n, nil
 }
 
-// GET /api/collections/{collection}/records?page=&perPage=&filter=&sort=&fields=&expand=
+// GET /api/collections/{collection}/records?page=&perPage=&skipTotal=&filter=&sort=&fields=&expand=
 // Selalu 200; record yang tidak lolos rule list tersaring diam-diam.
 func (s *Server) listRecords(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.collectionFor(w, r)
@@ -187,6 +187,14 @@ func (s *Server) listRecords(w http.ResponseWriter, r *http.Request) {
 		Sort:    r.URL.Query().Get("sort"),
 		Fields:  splitParam(r.URL.Query().Get("fields")),
 		Expand:  splitParam(r.URL.Query().Get("expand")),
+	}
+	if v := r.URL.Query().Get("skipTotal"); v != "" {
+		skip, err := strconv.ParseBool(v)
+		if err != nil {
+			s.handleError(w, r, &schema.ValidationError{Field: "skipTotal", Message: "skipTotal harus true atau false."})
+			return
+		}
+		q.SkipTotal = skip
 	}
 	where, err := s.readCond(r, c, c.Rules.List, r.URL.Query().Get("filter"))
 	if err != nil {

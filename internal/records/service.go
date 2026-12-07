@@ -71,9 +71,13 @@ type ListQuery struct {
 	Sort    string
 	Fields  []string
 	Expand  []string
+	// SkipTotal melewati hitung total (lebih cepat untuk tabel besar / infinite scroll):
+	// totalItems dan totalPages bernilai -1.
+	SkipTotal bool
 }
 
 // ListResult adalah format respons list: { page, perPage, totalItems, totalPages, items }.
+// Halaman di luar jangkauan tetap 200 dengan items kosong dan metadata yang benar.
 type ListResult struct {
 	Page       int      `json:"page"`
 	PerPage    int      `json:"perPage"`
@@ -246,30 +250,47 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 	}
 
 	res := &ListResult{Page: q.Page, PerPage: q.PerPage, Items: []Record{}}
-	if !where.none() {
-		from := ` FROM ` + schema.Ident(c.Name) + ` ` + Alias + ` WHERE ` + where.sql()
-		if err := s.Pool.QueryRow(ctx, `SELECT count(*)`+from, where.Args...).Scan(&res.TotalItems); err != nil {
-			return nil, err
+	if q.SkipTotal {
+		res.TotalItems, res.TotalPages = -1, -1
+	}
+	if where.none() {
+		return res, nil
+	}
+	from := ` FROM ` + schema.Ident(c.Name) + ` ` + Alias + ` WHERE ` + where.sql()
+	offset := int64(q.Page-1) * int64(q.PerPage)
+	args := append(append([]any{}, where.Args...), q.PerPage, offset)
+	var items []Record
+	// Total dan isi halaman dibaca dari snapshot yang sama, jadi metadata selalu cocok dengan items.
+	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if !q.SkipTotal {
+			if err := tx.QueryRow(ctx, `SELECT count(*)`+from, where.Args...).Scan(&res.TotalItems); err != nil {
+				return err
+			}
+			if res.TotalItems == 0 || offset >= res.TotalItems {
+				return nil // tidak perlu query halaman
+			}
 		}
-		args := append(append([]any{}, where.Args...), q.PerPage, (q.Page-1)*q.PerPage)
-		rows, err := s.Pool.Query(ctx,
+		rows, err := tx.Query(ctx,
 			`SELECT `+selectList(c)+from+` ORDER BY `+orderBy+` LIMIT `+where.param(1)+` OFFSET `+where.param(2),
 			args...)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		items, err := scanRecords(rows)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.expand(ctx, c, items, q.Expand, expand); err != nil {
-			return nil, err
-		}
-		for _, it := range items {
-			res.Items = append(res.Items, project(it, q.Fields))
-		}
+		items, err = scanRecords(rows)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
-	res.TotalPages = int(math.Ceil(float64(res.TotalItems) / float64(q.PerPage)))
+	if err := s.expand(ctx, c, items, q.Expand, expand); err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		res.Items = append(res.Items, project(it, q.Fields))
+	}
+	if !q.SkipTotal {
+		res.TotalPages = int(math.Ceil(float64(res.TotalItems) / float64(q.PerPage)))
+	}
 	return res, nil
 }
 

@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/records"
+	"github.com/Ramdhannp/kancilbase/internal/rules"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
@@ -30,6 +32,9 @@ type Server struct {
 	// @request.auth.* saat rule dievaluasi. Error berarti token ada tetapi tidak valid atau
 	// kedaluwarsa: request dibalas 401.
 	AuthRecord func(*http.Request) (map[string]any, error)
+	// Rules mengompilasi access rule (nil = engine bawaan).
+	Rules     *rules.Engine
+	rulesOnce sync.Once
 	// PublicURL dipakai sebagai base URL di contoh API (kosong = dari host request).
 	PublicURL string
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Ramdhannp/kancilbase/internal/filter"
 	"github.com/Ramdhannp/kancilbase/internal/records"
+	"github.com/Ramdhannp/kancilbase/internal/rules"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
@@ -17,28 +18,6 @@ var (
 	errRuleDenied   = records.ErrForbidden
 	errUnauthorized = errors.New("Silakan login terlebih dahulu (token tidak ada, tidak valid, atau kedaluwarsa).")
 )
-
-// needsLogin: pemanggil anonim dan rule menolak hanya karena belum login, yaitu rule merujuk
-// @request.auth.* dan hasil pre-check-nya (bagian yang tidak bergantung data) sudah FALSE.
-// Kasus ini dibalas 401, bukan 403/404, supaya client tahu harus login dulu.
-func (s *Server) needsLogin(r *http.Request, rule *string, compiled string) bool {
-	if compiled != "FALSE" || rule == nil || !s.anonymous(r) {
-		return false
-	}
-	n, err := filter.Parse(*rule)
-	if err != nil {
-		return false
-	}
-	usesAuth := false
-	filter.Walk(n, func(c filter.Compare) {
-		for _, o := range []filter.Operand{c.Left, c.Right} {
-			if v, ok := o.(filter.Var); ok && strings.HasPrefix(v.Name, "request.auth.") {
-				usesAuth = true
-			}
-		}
-	})
-	return usesAuth
-}
 
 // ruleContext menyusun nilai variabel rule dari request.
 func (s *Server) ruleContext(r *http.Request, body map[string]any) filter.Context {
@@ -59,46 +38,36 @@ func (s *Server) resolver(ctx context.Context) filter.Resolver {
 	}
 }
 
-// ruleCond mengompilasi rule akses menjadi kondisi WHERE ke args:
-// superuser = TRUE, rule kosong (nil) = FALSE (hanya superuser), "@public" = TRUE.
-// Rule yang tidak valid (mis. field-nya sudah dihapus) menolak akses, tidak pernah membuka.
-func (s *Server) ruleCond(r *http.Request, c *schema.Collection, rule *string, body map[string]any, args *filter.Args) string {
-	if s.superuser(r) {
-		return "TRUE"
-	}
-	if rule == nil {
-		return "FALSE"
-	}
-	n, err := filter.Parse(*rule)
-	if err == nil && n == nil {
-		return "FALSE" // rule berisi spasi saja diperlakukan kosong
-	}
-	var sql string
-	if err == nil {
-		mark := len(args.Values)
-		sql, err = filter.Compile(n, c, records.Alias, s.resolver(r.Context()), s.ruleContext(r, body), filter.Options{AllowHidden: true}, args)
-		if err != nil {
-			args.Values = args.Values[:mark]
+// rule mengompilasi rule akses lewat engine: superuser = TRUE, rule kosong (nil) = FALSE
+// (hanya superuser), "@public" = TRUE. Argumen kondisi ditambahkan ke args.
+func (s *Server) rule(r *http.Request, c *schema.Collection, rule *string, body map[string]any, args *filter.Args) rules.Result {
+	ctx := s.ruleContext(r, body)
+	return s.rules().Compile(c, rule, records.Alias, s.resolver(r.Context()), rules.Request{
+		Superuser: s.superuser(r), Auth: ctx.Auth, Body: ctx.Body, Query: ctx.Query, Ctx: ctx,
+	}, args)
+}
+
+func (s *Server) rules() *rules.Engine {
+	s.rulesOnce.Do(func() {
+		if s.Rules == nil {
+			s.Rules = &rules.Engine{Logger: s.logger()}
 		}
-	}
-	if err != nil {
-		s.logger().Warn("rule tidak valid, akses ditolak", "collection", c.Name, "rule", *rule, "err", err)
-		return "FALSE"
-	}
-	return sql
+	})
+	return s.Rules
 }
 
 // readCond menggabungkan rule (list/view) dengan filter dari client (?filter=).
 // Filter yang salah dibalas 400; filter client tidak boleh menyentuh field hidden.
 func (s *Server) readCond(r *http.Request, c *schema.Collection, rule *string, clientFilter string) (records.Cond, error) {
 	var args filter.Args
-	where := s.ruleCond(r, c, rule, nil, &args)
-	if where == "FALSE" {
-		if s.needsLogin(r, rule, where) {
-			return records.Cond{}, errUnauthorized
-		}
+	res := s.rule(r, c, rule, nil, &args)
+	switch res.Verdict {
+	case rules.NeedsLogin:
+		return records.Cond{}, errUnauthorized
+	case rules.Deny:
 		return records.Cond{SQL: "FALSE"}, nil
 	}
+	where := res.SQL
 	if strings.TrimSpace(clientFilter) != "" {
 		n, err := filter.Parse(clientFilter)
 		if err != nil {
@@ -125,8 +94,8 @@ func (s *Server) expander(r *http.Request) records.Expander {
 			return nil, records.Cond{}, false
 		}
 		var args filter.Args
-		where := s.ruleCond(r, target, target.Rules.View, nil, &args)
-		return target, records.Cond{SQL: where, Args: args.Values}, where != "FALSE"
+		res := s.rule(r, target, target.Rules.View, nil, &args)
+		return target, records.Cond{SQL: res.SQL, Args: args.Values}, res.SQL != "FALSE"
 	}
 }
 
@@ -241,17 +210,16 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var args filter.Args
-	check := records.Cond{SQL: s.ruleCond(r, c, c.Rules.Create, body, &args)}
-	check.Args = args.Values
-	if check.SQL == "FALSE" {
-		// Ditolak tanpa syarat data: jangan sentuh database sama sekali.
-		if s.needsLogin(r, c.Rules.Create, check.SQL) {
-			s.handleError(w, r, errUnauthorized)
-			return
-		}
+	res := s.rule(r, c, c.Rules.Create, body, &args)
+	switch res.Verdict { // ditolak tanpa syarat data: jangan sentuh database sama sekali
+	case rules.NeedsLogin:
+		s.handleError(w, r, errUnauthorized)
+		return
+	case rules.Deny:
 		s.handleError(w, r, errRuleDenied)
 		return
 	}
+	check := records.Cond{SQL: res.SQL, Args: args.Values}
 	rec, err := s.Records.Create(r.Context(), c, body, s.superuser(r), check)
 	if err != nil {
 		s.handleError(w, r, err)
@@ -270,7 +238,7 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 // boleh dilihat tapi operasi ditolak → 403.
 func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c *schema.Collection, rule *string, body map[string]any) {
 	var args filter.Args
-	if s.needsLogin(r, rule, s.ruleCond(r, c, rule, body, &args)) {
+	if s.rule(r, c, rule, body, &args).Verdict == rules.NeedsLogin {
 		s.handleError(w, r, errUnauthorized)
 		return
 	}
@@ -307,9 +275,9 @@ func (s *Server) updateRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var args filter.Args
-	check := records.Cond{SQL: s.ruleCond(r, c, c.Rules.Update, body, &args)}
-	check.Args = args.Values
-	if check.SQL == "FALSE" {
+	res := s.rule(r, c, c.Rules.Update, body, &args)
+	check := records.Cond{SQL: res.SQL, Args: args.Values}
+	if res.SQL == "FALSE" {
 		s.denyWrite(w, r, c, c.Rules.Update, body)
 		return
 	}
@@ -340,9 +308,9 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var args filter.Args
-	check := records.Cond{SQL: s.ruleCond(r, c, c.Rules.Delete, nil, &args)}
-	check.Args = args.Values
-	if check.SQL == "FALSE" {
+	res := s.rule(r, c, c.Rules.Delete, nil, &args)
+	check := records.Cond{SQL: res.SQL, Args: args.Values}
+	if res.SQL == "FALSE" {
 		s.denyWrite(w, r, c, c.Rules.Delete, nil)
 		return
 	}

@@ -64,6 +64,34 @@ type Result struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// Migration adalah path file migrasi yang dibuat otomatis (mode dev), bila ada.
 	Migration string `json:"migration,omitempty"`
+	// Impacts: dampak statement destruktif terhadap data saat ini (dihitung sebelum dijalankan).
+	Impacts []migrate.Impact `json:"impacts,omitempty"`
+	// Destructive: perubahan menghapus atau mengubah data; tanpa dryRun butuh konfirmasi.
+	Destructive bool `json:"destructive"`
+	// ConfirmWord: kata yang harus dikirim sebagai konfirmasi (nama collection).
+	ConfirmWord string `json:"confirmWord,omitempty"`
+}
+
+// ConfirmationRequiredError: perubahan destruktif ditolak karena konfirmasi tidak ada atau
+// salah. Transaksi di-rollback; Result berisi SQL dan dampaknya.
+type ConfirmationRequiredError struct {
+	Result *Result
+}
+
+func (e *ConfirmationRequiredError) Error() string {
+	return fmt.Sprintf("Perubahan ini menghapus data secara permanen. Konfirmasi dengan mengetik nama collection %q.", e.Result.ConfirmWord)
+}
+
+type confirmKey struct{}
+
+// WithConfirmation menandai ctx dengan kata konfirmasi dari pengguna untuk perubahan destruktif.
+func WithConfirmation(ctx context.Context, word string) context.Context {
+	return context.WithValue(ctx, confirmKey{}, word)
+}
+
+func confirmation(ctx context.Context) string {
+	w, _ := ctx.Value(confirmKey{}).(string)
+	return strings.TrimSpace(w)
 }
 
 type queryer interface {
@@ -137,7 +165,8 @@ func (s *Service) Count(ctx context.Context, name string) (int64, error) {
 // recordingTx mencatat DDL yang dijalankan lewat execAll, untuk ditulis ke file migrasi.
 type recordingTx struct {
 	pgx.Tx
-	ddl []string
+	ddl     []string
+	impacts []migrate.Impact
 }
 
 // schemaTx menjalankan fn dalam transaksi yang memegang advisory lock skema.
@@ -167,8 +196,20 @@ func (s *Service) schemaTx(ctx context.Context, dryRun bool, res *Result, fn fun
 	if err := fn(tx); err != nil {
 		return err
 	}
+	for _, im := range tx.impacts {
+		res.Impacts = append(res.Impacts, im)
+		if im.Severity == migrate.SeverityDanger {
+			res.Destructive = true
+			if res.ConfirmWord == "" {
+				res.ConfirmWord = im.Table
+			}
+		}
+	}
 	if dryRun {
 		return nil
+	}
+	if res.Destructive && !strings.EqualFold(confirmation(ctx), res.ConfirmWord) {
+		return &ConfirmationRequiredError{Result: res}
 	}
 	var pending migrate.Pending
 	var hasFile bool
@@ -218,13 +259,18 @@ func (s *Service) commitMigration(p migrate.Pending, res *Result) {
 }
 
 func execAll(ctx context.Context, tx pgx.Tx, stmts []string) error {
+	rec, recording := tx.(*recordingTx)
 	for _, stmt := range stmts {
+		// Dampak dihitung sebelum statement berjalan, selagi datanya masih ada.
+		if recording && migrate.IsDestructive(stmt) {
+			rec.impacts = append(rec.impacts, migrate.AnalyzeDDL(ctx, rec, stmt)...)
+		}
 		if _, err := tx.Exec(ctx, stmt); err != nil {
 			return translatePgError(err)
 		}
 	}
-	if r, ok := tx.(*recordingTx); ok {
-		r.ddl = append(r.ddl, stmts...)
+	if recording {
+		rec.ddl = append(rec.ddl, stmts...)
 	}
 	return nil
 }

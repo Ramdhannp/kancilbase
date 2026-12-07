@@ -25,6 +25,7 @@ type testEnv struct {
 	pool *pgxpool.Pool
 	srv  *httptest.Server
 	svc  *collections.Service
+	api  *api.Server
 }
 
 // superuserHeader menandai request test sebagai superuser.
@@ -56,7 +57,7 @@ func newEnv(t *testing.T) *testEnv {
 	s := &api.Server{Pool: pool, Collections: svc, Records: &records.Service{Pool: pool}, IsSuperuser: isSuperuser, AuthRecord: authRecord}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return &testEnv{t: t, pool: pool, srv: srv, svc: svc}
+	return &testEnv{t: t, pool: pool, srv: srv, svc: svc, api: s}
 }
 
 // do mengirim request sebagai superuser.

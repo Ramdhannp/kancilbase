@@ -169,7 +169,18 @@ func TestDeleteField(t *testing.T) {
 	if exists, _ := e.columnNullable("posts", "owner"); !exists {
 		t.Fatal("dry run dropped column")
 	}
-	code, body = e.do("DELETE", "/api/admin/collections/posts/fields/owner", nil)
+	// Kolom berisi data: tanpa konfirmasi (atau konfirmasi salah) ditolak 409 dan tidak berubah.
+	for _, q := range []string{"", "?confirm=users"} {
+		code, body = e.do("DELETE", "/api/admin/collections/posts/fields/owner"+q, nil)
+		data, _ := body["data"].(map[string]any)
+		if code != 409 || data["code"] != "confirmation_required" || data["confirmWord"] != "posts" || len(data["impacts"].([]any)) != 1 {
+			t.Fatalf("unconfirmed delete %q: %d %v", q, code, body)
+		}
+		if exists, _ := e.columnNullable("posts", "owner"); !exists {
+			t.Fatal("unconfirmed delete dropped column")
+		}
+	}
+	code, body = e.do("DELETE", "/api/admin/collections/posts/fields/owner?confirm=posts", nil)
 	if code != 200 || fieldNames(body["collection"].(map[string]any)) != "id,created_at,updated_at" {
 		t.Fatalf("delete: %d %v", code, body)
 	}

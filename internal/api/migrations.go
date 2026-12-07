@@ -40,3 +40,37 @@ func (s *Server) previewMigrations(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, rep)
 }
+
+// POST /api/admin/migrations/run  body: { "confirm": ["<file>", …], "force": false }
+// Menjalankan migrasi yang belum dijalankan. File destruktif harus disebut di confirm, dan
+// konflik metadata butuh force; bila ada yang belum dikonfirmasi, tidak ada file yang
+// dijalankan dan responsnya 409 berisi pratinjau file tersebut.
+func (s *Server) runMigrations(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Confirm []string `json:"confirm"`
+		Force   bool     `json:"force"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(w, r, &body); err != nil {
+			s.handleError(w, r, err)
+			return
+		}
+	}
+	migs, err := s.userMigrations()
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	ran, err := migrate.UpChecked(r.Context(), s.Pool, migs, migrate.UpOptions{Confirm: body.Confirm, Force: body.Force})
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	if len(ran) > 0 {
+		s.Collections.Invalidate()
+	}
+	if ran == nil {
+		ran = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ran": ran})
+}

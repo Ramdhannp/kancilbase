@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/collections"
+	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/rules"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
@@ -88,10 +89,11 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/collections/{id}/rules/history", s.ruleHistory)
 	admin.HandleFunc("POST /api/admin/collections/{id}/rules/simulate", s.simulateAccess)
 	admin.HandleFunc("GET /api/admin/migrations/preview", s.previewMigrations)
+	admin.HandleFunc("POST /api/admin/migrations/run", s.runMigrations)
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
-	mux.Handle("/api/admin/", s.adminGuard(admin))
+	mux.Handle("/api/admin/", s.adminGuard(withConfirmation(admin)))
 
 	s.registerCollectionRoutes(mux)
 
@@ -154,7 +156,20 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 	var verr *schema.ValidationError
 	var conflict *collections.ConflictError
 	var ferrs records.FieldErrors
+	var needConfirm *collections.ConfirmationRequiredError
+	var needMigConfirm *migrate.ConfirmationRequired
 	switch {
+	case errors.As(err, &needConfirm):
+		res := needConfirm.Result
+		writeError(w, http.StatusConflict, needConfirm.Error(), map[string]any{
+			"code": "confirmation_required", "confirmWord": res.ConfirmWord, "impacts": res.Impacts, "sql": res.SQL,
+		})
+	case errors.As(err, &needMigConfirm):
+		writeError(w, http.StatusConflict, "Ada migrasi destruktif atau konflik metadata yang belum dikonfirmasi. Tidak ada migrasi yang dijalankan.", map[string]any{
+			"code": "confirmation_required", "files": needMigConfirm.Files,
+		})
+	case errors.Is(err, migrate.ErrChecksumMismatch), errors.Is(err, migrate.ErrWouldFail):
+		writeError(w, http.StatusConflict, err.Error(), nil)
 	case errors.As(err, &ferrs):
 		data := map[string]any{}
 		for k, msg := range ferrs {
@@ -190,6 +205,21 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		return &schema.ValidationError{Field: "body", Message: "Body harus JSON yang valid."}
 	}
 	return nil
+}
+
+// withConfirmation meneruskan ?confirm=<nama collection> (atau header X-Kancil-Confirm)
+// sebagai konfirmasi perubahan skema destruktif.
+func withConfirmation(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		word := r.URL.Query().Get("confirm")
+		if word == "" {
+			word = r.Header.Get("X-Kancil-Confirm")
+		}
+		if word != "" {
+			r = r.WithContext(collections.WithConfirmation(r.Context(), word))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func isDryRun(r *http.Request) bool {

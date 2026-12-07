@@ -1,0 +1,121 @@
+package migrate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// ErrWouldFail: dry-run menunjukkan file migrasi akan gagal; tidak ada yang dijalankan.
+var ErrWouldFail = errors.New("migrasi akan gagal")
+
+// AnalyzeDDL menghitung dampak statement DDL terhadap data saat ini di tx, SEBELUM
+// statement itu dijalankan (jumlah baris yang akan hilang, kolom yang masih kosong, dst).
+func AnalyzeDDL(ctx context.Context, tx pgx.Tx, stmts ...string) []Impact {
+	return analyzeDDL(ctx, tx, strings.Join(stmts, ";\n"))
+}
+
+// HasDanger: ada dampak yang bisa menghapus atau merusak data.
+func HasDanger(impacts []Impact) bool {
+	for _, im := range impacts {
+		if im.Severity == SeverityDanger {
+			return true
+		}
+	}
+	return false
+}
+
+// ConfirmationRequired: perubahan destruktif ditolak karena belum dikonfirmasi. Tidak ada
+// yang diubah. Files berisi pratinjau file yang butuh konfirmasi (atau --force untuk
+// konflik metadata).
+type ConfirmationRequired struct {
+	Files []FilePreview `json:"files"`
+}
+
+func (e *ConfirmationRequired) Error() string {
+	names := make([]string, len(e.Files))
+	for i, f := range e.Files {
+		names[i] = f.File
+	}
+	return "migrasi destruktif butuh konfirmasi: " + strings.Join(names, ", ")
+}
+
+// UpOptions mengatur pemeriksaan sebelum migrasi dijalankan.
+type UpOptions struct {
+	// Confirm berisi nama file destruktif yang sudah dikonfirmasi pengguna.
+	Confirm []string
+	// ConfirmAll mengonfirmasi semua file destruktif (mis. flag --yes di CI).
+	ConfirmAll bool
+	// Force menjalankan file walau metadata "sebelum" berbeda dengan database.
+	Force bool
+}
+
+func (o UpOptions) confirmed(name string) bool {
+	if o.ConfirmAll {
+		return true
+	}
+	for _, c := range o.Confirm {
+		if c == name {
+			return true
+		}
+	}
+	return false
+}
+
+// needsGuard: alasan file harus ditahan, atau "" bila aman dijalankan.
+func (o UpOptions) needsGuard(fp FilePreview) string {
+	if fp.Destructive && !o.confirmed(fp.File) {
+		return "destructive"
+	}
+	if !o.Force {
+		for _, c := range fp.Conflicts {
+			if c.Severity == SeverityDanger {
+				return "conflict"
+			}
+		}
+	}
+	return ""
+}
+
+// UpChecked menjalankan migrasi pengguna dengan pengaman: semua file pending dipratinjau
+// dulu (dry-run). Bila ada file yang akan gagal, drift, destruktif tanpa konfirmasi, atau
+// konflik metadata tanpa Force, tidak ada satu file pun yang dijalankan. Pemeriksaan
+// diulang di transaksi tiap file supaya perubahan database di antara pratinjau dan
+// eksekusi tetap tertangkap.
+func UpChecked(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts UpOptions) ([]string, error) {
+	rep, err := Preview(ctx, pool, migs)
+	if err != nil {
+		return nil, err
+	}
+	var held []FilePreview
+	for _, fp := range rep.Files {
+		switch {
+		case fp.Status == "drift":
+			return nil, fmt.Errorf("%w: %s", ErrChecksumMismatch, fp.File)
+		case fp.DryRun == "failed":
+			return nil, fmt.Errorf("%w: %s: %s", ErrWouldFail, fp.File, fp.Error)
+		case opts.needsGuard(fp) != "":
+			held = append(held, fp)
+		}
+	}
+	if len(held) > 0 {
+		return nil, &ConfirmationRequired{Files: held}
+	}
+	return up(ctx, pool, migs, func(ctx context.Context, tx pgx.Tx, m Migration, meta []MetaChange) error {
+		fp := FilePreview{File: m.Name}
+		_, fp.Destructive = headerInfo(m.SQL)
+		fp.Impacts = analyzeDDL(ctx, tx, m.SQL)
+		fp.Conflicts, _ = compareMetadata(ctx, tx, meta)
+		if HasDanger(fp.Impacts) {
+			fp.Destructive = true
+		}
+		if opts.needsGuard(fp) != "" {
+			return &ConfirmationRequired{Files: []FilePreview{fp}}
+		}
+		return nil
+	})
+}

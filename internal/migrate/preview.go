@@ -226,7 +226,11 @@ func analyzeDDL(ctx context.Context, tx pgx.Tx, sql string) []Impact {
 			out = append(out, Impact{Kind: "create_table", Table: t, Title: "Buat tabel " + t, Detail: "Tidak menyentuh data yang ada.", Severity: SeveritySafe})
 		} else if m := reDropTable.FindStringSubmatch(st); m != nil {
 			t := unquote(m[1])
-			out = append(out, Impact{Kind: "drop_table", Table: t, Title: "Hapus tabel " + t, Detail: "Semua baris hilang permanen.", Rows: rows(t), Severity: SeverityDanger})
+			im := Impact{Kind: "drop_table", Table: t, Title: "Hapus tabel " + t, Detail: "Semua baris hilang permanen.", Rows: rows(t), Severity: SeverityDanger}
+			if im.Rows != nil && *im.Rows == 0 {
+				im.Detail, im.Severity = "Tabel kosong: tidak ada data yang hilang.", SeverityWarn
+			}
+			out = append(out, im)
 		} else if m := reAddColumn.FindStringSubmatch(st); m != nil {
 			t, c, rest := unquote(m[1]), unquote(m[2]), strings.ToUpper(m[3])
 			notNull := strings.Contains(rest, "NOT NULL") && !strings.Contains(rest, "DEFAULT")
@@ -247,8 +251,12 @@ func analyzeDDL(ctx context.Context, tx pgx.Tx, sql string) []Impact {
 		} else if m := reDropColumn.FindStringSubmatch(st); m != nil {
 			t, c := unquote(m[1]), unquote(m[2])
 			filled := count(ctx, tx, `SELECT count(*) FROM `+quote(t)+` WHERE `+quote(c)+` IS NOT NULL`)
-			out = append(out, Impact{Kind: "drop_column", Table: t, Column: c, Title: "Hapus kolom " + t + "." + c,
-				Detail: "Isi kolom hilang permanen (baris yang terisi dihitung di sini).", Rows: filled, Severity: SeverityDanger})
+			im := Impact{Kind: "drop_column", Table: t, Column: c, Title: "Hapus kolom " + t + "." + c,
+				Detail: "Isi kolom hilang permanen (baris yang terisi dihitung di sini).", Rows: filled, Severity: SeverityDanger}
+			if filled != nil && *filled == 0 {
+				im.Detail, im.Severity = "Kolom belum pernah diisi: tidak ada data yang hilang.", SeverityWarn
+			}
+			out = append(out, im)
 		} else if m := reSetNotNull.FindStringSubmatch(st); m != nil {
 			t, c := unquote(m[1]), unquote(m[2])
 			nulls := count(ctx, tx, `SELECT count(*) FROM `+quote(t)+` WHERE `+quote(c)+` IS NULL`)

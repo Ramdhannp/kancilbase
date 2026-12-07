@@ -79,7 +79,7 @@ func TestNewCollectionDefaultLocked(t *testing.T) {
 	// Rule merujuk field yang lalu dihapus → ditandai broken dan tetap menolak.
 	e.setRule("notes", "list", `body != ""`)
 	e.setRule("notes", "view", "@public")
-	if code, _ := e.do("DELETE", "/api/admin/collections/notes/fields/body", nil); code != 200 {
+	if code, _ := e.do("DELETE", "/api/admin/collections/notes/fields/body?confirm=notes", nil); code != 200 {
 		t.Fatalf("delete field: %d", code)
 	}
 	_, got = e.do("GET", "/api/admin/collections/notes", nil)

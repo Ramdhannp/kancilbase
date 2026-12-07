@@ -103,8 +103,17 @@ func Applied(ctx context.Context, q interface {
 // file yang sudah tercatat dilewati (checksum harus sama), instance lain menunggu lock lalu
 // melihat file itu sudah tercatat. File buatan generator ikut menerapkan metadata
 // _collections-nya.
+// Up tidak meminta konfirmasi: dipakai untuk migrasi sistem dan file yang sudah diperiksa.
+// Migrasi pengguna dijalankan lewat UpChecked.
 // Mengembalikan nama migrasi yang baru dijalankan.
 func Up(ctx context.Context, pool *pgxpool.Pool, migs []Migration) ([]string, error) {
+	return up(ctx, pool, migs, nil)
+}
+
+// check dijalankan di transaksi tiap file sebelum DDL-nya; error membatalkan file itu.
+type checkFunc func(ctx context.Context, tx pgx.Tx, m Migration, meta []MetaChange) error
+
+func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, check checkFunc) ([]string, error) {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -143,6 +152,11 @@ func Up(ctx context.Context, pool *pgxpool.Pool, migs []Migration) ([]string, er
 		// Satu file = satu transaksi: DDL, metadata _collections, dan catatan _migrations
 		// berhasil bersama atau batal bersama, jadi file tidak pernah setengah jalan.
 		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if check != nil {
+				if err := check(ctx, tx, m, meta); err != nil {
+					return err
+				}
+			}
 			if _, err := tx.Exec(ctx, m.SQL); err != nil {
 				return err
 			}

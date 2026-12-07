@@ -1,0 +1,222 @@
+package collections
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Ramdhannp/kancilbase/internal/filter"
+	"github.com/Ramdhannp/kancilbase/internal/schema"
+)
+
+// RuleOps adalah operasi yang punya rule, sesuai urutan tampilan.
+var RuleOps = []string{"list", "view", "create", "update", "delete"}
+
+// RuleChangeKind menandai baris _logs yang berisi perubahan rule.
+const RuleChangeKind = "rule_change"
+
+// MaxRuleLength sama dengan batas parser.
+const MaxRuleLength = filter.MaxLength
+
+// Actor adalah pelaku perubahan (dicatat di _logs).
+type Actor struct {
+	Collection string // mis. "_superusers"
+	ID         string // uuid record aktor (boleh kosong)
+	Display    string // mis. email, untuk tampilan riwayat
+}
+
+// RuleChange adalah satu entri riwayat perubahan rule.
+type RuleChange struct {
+	ID           string    `json:"id"`
+	CollectionID string    `json:"collectionId"`
+	Op           string    `json:"op"`
+	Before       *string   `json:"before"`
+	After        *string   `json:"after"`
+	Actor        string    `json:"actor"`
+	At           time.Time `json:"at"`
+}
+
+func ruleOf(r *schema.Rules, op string) **string {
+	switch op {
+	case "list":
+		return &r.List
+	case "view":
+		return &r.View
+	case "create":
+		return &r.Create
+	case "update":
+		return &r.Update
+	case "delete":
+		return &r.Delete
+	}
+	return nil
+}
+
+// RuleFor mengembalikan rule satu operasi.
+func RuleFor(r schema.Rules, op string) *string {
+	if p := ruleOf(&r, op); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// NormalizeRules merapikan rule: spasi di tepi dibuang, string kosong = null (hanya superuser).
+func NormalizeRules(r schema.Rules) schema.Rules {
+	for _, op := range RuleOps {
+		p := ruleOf(&r, op)
+		if *p == nil {
+			continue
+		}
+		v := strings.TrimSpace(**p)
+		if v == "" {
+			*p = nil
+		} else {
+			*p = &v
+		}
+	}
+	return r
+}
+
+// ValidateRules memeriksa setiap rule terhadap skema collection: sintaks, field yang dirujuk
+// (termasuk traversal relasi), tipe nilai, dan batas panjang. Error berupa ValidationError
+// dengan Field "rules.<op>".
+func ValidateRules(c *schema.Collection, r schema.Rules, resolve filter.Resolver) error {
+	for _, op := range RuleOps {
+		rule := RuleFor(r, op)
+		if rule == nil {
+			continue
+		}
+		field := "rules." + op
+		if len(*rule) > MaxRuleLength {
+			return &schema.ValidationError{Field: field, Message: fmt.Sprintf("Rule maksimal %d karakter.", MaxRuleLength)}
+		}
+		n, err := filter.Parse(*rule)
+		if err == nil {
+			var args filter.Args
+			_, err = filter.Compile(n, c, "t", resolve, filter.Context{Now: time.Now()}, filter.Options{AllowHidden: true}, &args)
+		}
+		if err != nil {
+			return &schema.ValidationError{Field: field, Message: "Rule " + op + " tidak valid: " + err.Error()}
+		}
+	}
+	return nil
+}
+
+// UpdateRules menyimpan rule collection. Berbeda dengan perubahan skema, rule boleh diubah
+// walau skema dikunci (production). Setiap operasi yang berubah dicatat di _logs dalam
+// transaksi yang sama, lalu instance lain diberi tahu lewat NOTIFY.
+func (s *Service) UpdateRules(ctx context.Context, idOrName string, rules schema.Rules, actor Actor, dryRun bool) (*schema.Collection, []RuleChange, error) {
+	rules = NormalizeRules(rules)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	c, err := scan(tx.QueryRow(ctx, `SELECT `+selectCols+` FROM _collections WHERE id::text = $1 OR name = $1 FOR UPDATE`, idOrName))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	resolve := func(name string) (*schema.Collection, bool) {
+		if name == c.Name {
+			return c, true
+		}
+		t, err := get(ctx, tx, name)
+		return t, err == nil
+	}
+	if err := ValidateRules(c, rules, resolve); err != nil {
+		return nil, nil, err
+	}
+
+	var changes []RuleChange
+	for _, op := range RuleOps {
+		before, after := RuleFor(c.Rules, op), RuleFor(rules, op)
+		if equalRule(before, after) {
+			continue
+		}
+		changes = append(changes, RuleChange{CollectionID: c.ID, Op: op, Before: before, After: after, Actor: actor.Display})
+	}
+	c.Rules = rules
+	if len(changes) == 0 || dryRun {
+		return c, changes, nil
+	}
+
+	raw, _ := json.Marshal(rules)
+	if err := tx.QueryRow(ctx, `UPDATE _collections SET rules = $1, updated_at = now() WHERE id = $2 RETURNING updated_at`, raw, c.ID).Scan(&c.UpdatedAt); err != nil {
+		return nil, nil, err
+	}
+	for i := range changes {
+		ch := &changes[i]
+		data, _ := json.Marshal(map[string]any{
+			"kind": RuleChangeKind, "collectionId": ch.CollectionID, "collection": c.Name,
+			"op": ch.Op, "before": ch.Before, "after": ch.After, "actor": ch.Actor,
+		})
+		var actorID any
+		if actor.ID != "" {
+			actorID = actor.ID
+		}
+		if err := tx.QueryRow(ctx,
+			`INSERT INTO _logs (level, message, collection, actor_collection, actor_id, data)
+			 VALUES ('info', $1, $2, NULLIF($3, ''), $4::uuid, $5) RETURNING id::text, created_at`,
+			fmt.Sprintf("Rule %s collection %s diubah", ch.Op, c.Name), c.Name, actor.Collection, actorID, data,
+		).Scan(&ch.ID, &ch.At); err != nil {
+			return nil, nil, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, '')`, SchemaChannel); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+	s.Invalidate()
+	return c, changes, nil
+}
+
+func equalRule(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+// RuleHistory mengembalikan riwayat perubahan rule satu collection (terbaru dulu).
+// Riwayat mengikuti id collection, jadi tetap utuh walau collection di-rename.
+func (s *Service) RuleHistory(ctx context.Context, idOrName string, limit int) ([]RuleChange, error) {
+	c, err := s.Get(ctx, idOrName)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.Pool.Query(ctx,
+		`SELECT id::text, data, created_at FROM _logs
+		 WHERE data ->> 'kind' = $1 AND data ->> 'collectionId' = $2
+		 ORDER BY created_at DESC, id DESC LIMIT $3`, RuleChangeKind, c.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RuleChange{}
+	for rows.Next() {
+		var ch RuleChange
+		var data []byte
+		if err := rows.Scan(&ch.ID, &data, &ch.At); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &ch); err != nil {
+			return nil, err
+		}
+		out = append(out, ch)
+	}
+	return out, rows.Err()
+}

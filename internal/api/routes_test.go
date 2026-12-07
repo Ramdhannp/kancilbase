@@ -33,7 +33,7 @@ func TestCollectionRoutesUnknownAndInternal(t *testing.T) {
 	}
 	// Collection internal tidak dilayani lewat REST publik, walau tercatat di _collections.
 	if _, err := e.pool.Exec(context.Background(),
-		`INSERT INTO _collections (name, type, fields, rules, is_system) VALUES ('_internal', 'base', '[]', '{}', true)`); err != nil {
+		`INSERT INTO _collections (name, type, fields, rules, is_system) VALUES ('_internal', 'base', '[]', DEFAULT, true)`); err != nil {
 		t.Fatal(err)
 	}
 	e.svc.Invalidate()
@@ -73,7 +73,7 @@ func TestCacheInvalidatedByNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Instance lain mengubah metadata lalu NOTIFY.
-	if _, err := e.pool.Exec(ctx, `UPDATE _collections SET rules = '{"list":"@public"}' WHERE name = 'users'`); err != nil {
+	if _, err := e.pool.Exec(ctx, `UPDATE _collections SET rules = jsonb_set(rules, '{list}', '"@public"') WHERE name = 'users'`); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond) // beri waktu LISTEN tersambung

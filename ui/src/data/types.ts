@@ -42,3 +42,15 @@ export interface Collection {
   isSystem: boolean;
   records: CollectionRecord[];
 }
+
+/** Satu baris perubahan rule di `_logs` (PRD FR-07: setiap perubahan rule dicatat). */
+export interface RuleLogEntry {
+  id: string;
+  /** id collection (stabil walau collection di-rename). */
+  collectionId: string;
+  op: RuleOperation;
+  before: string | null;
+  after: string | null;
+  actor: string;
+  at: string;
+}

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { BookOpen, Globe, Lock, LogIn, RotateCcw, Save, ShieldCheck, UserCheck } from "lucide-react";
-import type { Collection, RuleOperation, Rules } from "@/data/types";
+import type { Collection, RuleLogEntry, RuleOperation, Rules } from "@/data/types";
 import { AccessTester } from "@/components/AccessTester";
+import { RuleLog } from "@/components/RuleLog";
 import { StatusBadge } from "@/components/ApiParts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -59,11 +60,13 @@ const OPERATORS = ["=", "!=", ">", ">=", "<", "<=", "~", "!~", "?=", "&&", "||",
 interface RulesEditorProps {
   collection: Collection;
   collections: Collection[];
+  logs: RuleLogEntry[];
+  onLog: (entries: RuleLogEntry[]) => void;
   onChange: (c: Collection) => void;
   onNotice: (msg: string) => void;
 }
 
-export function RulesEditor({ collection, collections, onChange, onNotice }: RulesEditorProps) {
+export function RulesEditor({ collection, collections, logs, onLog, onChange, onNotice }: RulesEditorProps) {
   const [draft, setDraft] = useState<Rules>(collection.rules);
   // Teks kustom diingat per operasi supaya tidak hilang saat berpindah mode.
   const [customText, setCustomText] = useState<Record<RuleOperation, string>>(() => {
@@ -115,6 +118,18 @@ export function RulesEditor({ collection, collections, onChange, onNotice }: Rul
   function save() {
     const rules = { ...draft };
     for (const { op } of OPERATIONS) if (typeof rules[op] === "string") rules[op] = (rules[op] as string).trim();
+    const at = new Date().toISOString();
+    onLog(
+      changed.map(({ op }) => ({
+        id: `log_${at}_${op}`,
+        collectionId: collection.id,
+        op,
+        before: collection.rules[op],
+        after: rules[op],
+        actor: "admin@contoh.id",
+        at,
+      })),
+    );
     onChange({ ...collection, rules });
     setDraft(rules);
     setConfirming(false);
@@ -256,6 +271,16 @@ export function RulesEditor({ collection, collections, onChange, onNotice }: Rul
           })}
 
           <AccessTester collection={collection} collections={collections} rules={draft} dirty={changed.length > 0} />
+
+          <RuleLog
+            entries={logs}
+            onRestore={(op, rule) => {
+              setDraft((d) => (layout === "ringkas" && (op === "list" || op === "view") && d.list === d.view ? { ...d, list: rule, view: rule } : { ...d, [op]: rule }));
+              setCustomText((t) => ({ ...t, [op]: rule ?? "" }));
+              setForcedCustom((f) => ({ ...f, [op]: false }));
+              onNotice(`Rule ${op} dikembalikan ke draf — tekan Simpan rule untuk menerapkan.`);
+            }}
+          />
         </div>
 
         {/* Contekan sintaks */}

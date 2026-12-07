@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus } from "lucide-react";
-import { initialCollections } from "@/data/mock";
-import type { Collection } from "@/data/types";
+import { initialCollections, initialRuleLogs } from "@/data/mock";
+import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
 import { CollectionList } from "@/components/CollectionList";
@@ -36,6 +36,7 @@ function pageFromHash(): Page {
 
 export default function App() {
   const [collections, setCollections] = useState<Collection[]>(initialCollections);
+  const [ruleLogs, setRuleLogs] = useState<RuleLogEntry[]>(initialRuleLogs);
   const [selectedId, setSelectedId] = useState(initialCollections[1].id);
   const [tab, setTab] = useState<Tab>("records");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -225,7 +226,15 @@ export default function App() {
                 <FieldsView collection={selected} collections={collections} onChange={updateCollection} onNotice={setNotice} />
               )}
               {tab === "rules" && (
-            <RulesEditor key={selected.id} collection={selected} collections={collections} onChange={updateCollection} onNotice={setNotice} />
+            <RulesEditor
+                key={selected.id}
+                collection={selected}
+                collections={collections}
+                logs={ruleLogs.filter((l) => l.collectionId === selected.id)}
+                onLog={(entries) => setRuleLogs((ls) => [...entries, ...ls])}
+                onChange={updateCollection}
+                onNotice={setNotice}
+              />
           )}
               {tab === "api" && <ApiPreview key={selected.id} collection={selected} />}
             </div>

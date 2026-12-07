@@ -1,5 +1,5 @@
 // Data tiruan untuk frontend fase 1. Nanti diganti panggilan ke /api/admin/*.
-import type { Collection, CollectionRecord, Field } from "./types";
+import type { Collection, CollectionRecord, Field, RuleLogEntry } from "./types";
 
 const systemFields: Field[] = [
   { name: "id", type: "text", system: true, required: true },
@@ -200,4 +200,13 @@ export const initialCollections: Collection[] = [
     rules: { list: null, view: null, create: null, update: null, delete: null },
     records: [{ id: fakeUuid(900), email: "admin@contoh.id", ...timestamps(0) }],
   },
+];
+
+/** Riwayat perubahan rule contoh, terbaru dulu. */
+export const initialRuleLogs: RuleLogEntry[] = [
+  { id: "log_5", collectionId: "col_posts", op: "delete", before: null, after: "@request.auth.id = owner", actor: "admin@contoh.id", at: "2026-11-28T03:12:00.000Z" },
+  { id: "log_4", collectionId: "col_posts", op: "update", before: null, after: "@request.auth.id = owner", actor: "admin@contoh.id", at: "2026-11-28T03:11:00.000Z" },
+  { id: "log_3", collectionId: "col_posts", op: "create", before: null, after: '@request.auth.id != ""', actor: "admin@contoh.id", at: "2026-11-20T09:40:00.000Z" },
+  { id: "log_2", collectionId: "col_posts", op: "view", before: '@request.auth.id != ""', after: "@public", actor: "marco@contoh.id", at: "2026-11-14T15:05:00.000Z" },
+  { id: "log_1", collectionId: "col_posts", op: "list", before: '@request.auth.id != ""', after: "@public", actor: "marco@contoh.id", at: "2026-11-14T15:05:00.000Z" },
 ];

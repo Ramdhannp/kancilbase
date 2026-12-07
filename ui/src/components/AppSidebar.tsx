@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { Code2, Radio, Database, FileStack, FileText, FlaskConical, Rocket, Settings, Users, X, type LucideIcon } from "lucide-react";
+import { Code2, Home, Radio, Database, FileStack, FileText, FlaskConical, Rocket, Settings, Users, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type Page = "collections" | "api-explorer" | "migrations" | "hooks" | "realtime" | "quickstart";
+export type Page = "overview" | "collections" | "api-explorer" | "migrations" | "hooks" | "realtime" | "quickstart";
 
 interface NavItem {
   label: string;
@@ -13,6 +13,7 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
+  { label: "Beranda", icon: Home, page: "overview" },
   { label: "Collections", icon: Database, page: "collections" },
   { label: "API Explorer", icon: FlaskConical, page: "api-explorer" },
   { label: "Migrasi", icon: FileStack, page: "migrations" },

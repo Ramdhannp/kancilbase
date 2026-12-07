@@ -9,6 +9,7 @@ import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
 import { QuickstartPage } from "@/components/QuickstartPage";
+import { OverviewPage } from "@/components/OverviewPage";
 import { LoginPage } from "@/components/LoginPage";
 import { SetupPage } from "@/components/SetupPage";
 import { loadSession, logout, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
@@ -67,7 +68,9 @@ function pageFromHash(): Page {
   if (h.startsWith("#/hooks")) return "hooks";
   if (h.startsWith("#/realtime")) return "realtime";
   if (h.startsWith("#/quickstart")) return "quickstart";
-  return "collections";
+  if (h.startsWith("#/collections")) return "collections";
+  // Hash kosong / tak dikenal → halaman utama panel (Beranda).
+  return "overview";
 }
 
 export default function App() {
@@ -158,6 +161,8 @@ export default function App() {
       setCollections((cs) => [...cs, created]);
       setSelectedId(created.id);
       setTab("fields");
+      // Dibuat dari Beranda pun langsung dibuka di halaman Collections.
+      if (!window.location.hash.startsWith("#/collections")) window.location.hash = "#/collections";
       setNotice(`Collection ${created.name} dibuat.`);
     } else {
       const old = collections.find((c) => c.id === result.id);
@@ -249,7 +254,24 @@ export default function App() {
       }
     >
 
-      {page === "hooks" ? (
+      {page === "overview" ? (
+        <OverviewPage
+          collections={collections}
+          migrations={migrationItems}
+          hookFiles={hookFiles}
+          hookRuns={hookRuns}
+          env={schemaSettings.env}
+          canEditSchema={canEditSchema}
+          schemaLockedReason={SCHEMA_LOCKED_REASON}
+          onOpenCollection={(id) => {
+            setSelectedId(id);
+            setTab("records");
+            window.location.hash = "#/collections";
+          }}
+          onCreateCollection={() => setFormMode({ kind: "create" })}
+          onOpenMenu={() => setMenuOpen(true)}
+        />
+      ) : page === "hooks" ? (
         <HooksPage
           view={hooksView}
           files={hookFiles}

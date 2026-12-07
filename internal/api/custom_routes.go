@@ -1,0 +1,90 @@
+package api
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/Ramdhannp/kancilbase/internal/hooks"
+)
+
+// customRoutes melayani endpoint dari routerAdd(). Path bawaan selalu menang karena sudah
+// terdaftar lebih dulu di mux dan prefix-nya ditolak registry. Tidak ada yang cocok → 404 JSON.
+func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
+	if s.Hooks == nil {
+		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
+		return
+	}
+	route, params, found, allowed := s.Hooks.Current().MatchRoute(r.Method, r.URL.Path)
+	if !found {
+		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
+		return
+	}
+	if !allowed {
+		writeError(w, http.StatusMethodNotAllowed, "Method tidak diizinkan untuk endpoint ini.", nil)
+		return
+	}
+	// Sesi dibaca sekali; token yang tidak sah selalu 401, juga untuk endpoint publik.
+	r, err := s.withAuth(r)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	superuser := s.superuser(r)
+	switch route.Auth {
+	case hooks.RouteAuthUser:
+		if s.anonymous(r) {
+			writeError(w, http.StatusUnauthorized, "Endpoint ini butuh login.", nil)
+			return
+		}
+	case hooks.RouteAuthSuperuser:
+		if !superuser {
+			if s.anonymous(r) {
+				writeError(w, http.StatusUnauthorized, "Endpoint ini butuh sesi superuser.", nil)
+			} else {
+				writeError(w, http.StatusForbidden, "Endpoint ini hanya untuk superuser.", nil)
+			}
+			return
+		}
+	}
+
+	var body []byte
+	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		if err != nil {
+			var tooBig *http.MaxBytesError
+			if errors.As(err, &tooBig) {
+				writeError(w, http.StatusRequestEntityTooLarge, "Body terlalu besar.", nil)
+				return
+			}
+			writeError(w, http.StatusBadRequest, "Body tidak bisa dibaca.", nil)
+			return
+		}
+	}
+
+	rt := &hooks.Runtime{Store: s.Hooks, Logger: s.logger()}
+	resp, err := rt.ServeRoute(r.Context(), s.Pool, hooks.RouteRequest{
+		Route: route, Params: params, Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(),
+		Header: r.Header, Body: body, Auth: s.authRecord(r), Superuser: superuser,
+	})
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	for k, v := range resp.Header {
+		w.Header()[k] = v
+	}
+	switch {
+	case !resp.HasBody:
+		w.WriteHeader(resp.Status)
+	case resp.Text != nil:
+		if w.Header().Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		}
+		w.WriteHeader(resp.Status)
+		_, _ = io.Copy(w, strings.NewReader(*resp.Text))
+	default:
+		writeJSON(w, resp.Status, resp.JSON)
+	}
+}

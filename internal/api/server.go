@@ -14,6 +14,7 @@ import (
 
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/config"
+	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/rules"
@@ -48,6 +49,8 @@ type Server struct {
 	startup   *collections.StartupReport
 	// PublicURL dipakai sebagai base URL di contoh API (kosong = dari host request).
 	PublicURL string
+	// Hooks memegang registry JS hooks dari folder kb_hooks/ (nil = hooks tidak aktif).
+	Hooks *hooks.Store
 }
 
 func (s *Server) superuser(r *http.Request) bool {
@@ -108,6 +111,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
+	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
+	admin.HandleFunc("POST /api/admin/hooks/reload", s.reloadHooks)
 	mux.Handle("/api/admin/", s.adminGuard(withConfirmation(admin)))
 
 	s.registerCollectionRoutes(mux)

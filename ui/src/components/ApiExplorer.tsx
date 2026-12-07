@@ -4,10 +4,10 @@ import type { Collection, RecordValue } from "@/data/types";
 import { AccessBadge, CodeBlock, MethodBadge, statusTone } from "@/components/ApiParts";
 import { CopyButton } from "@/components/CopyButton";
 import { FilterSortControls } from "@/components/FilterSortControls";
+import { PageFieldsControls, ResponsePager } from "@/components/PageFieldsControls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { BASE_URL, buildEndpoints, LIST_PARAMS, ruleAccess, type Endpoint } from "@/lib/api";
+import { BASE_URL, buildEndpoints, ruleAccess, type Endpoint } from "@/lib/api";
 import { sendMock, type AuthMode, type MockResponse } from "@/lib/mockServer";
 import { recordLabel } from "@/lib/records";
 import { cn } from "@/lib/utils";
@@ -129,16 +129,17 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
   const needsId = endpoint.path.includes("{id}");
   const rule = endpoint.op ? collection.rules[endpoint.op] : undefined;
 
-  const url = useMemo(() => {
+  const buildUrl = (q: Record<string, string>) => {
     let path = endpoint.path.replace("{id}", encodeURIComponent(recordId || "{id}"));
     if (endpoint.id === "list") {
       const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(query)) if (v.trim()) qs.set(k, v.trim());
+      for (const [k, v] of Object.entries(q)) if (v.trim()) qs.set(k, v.trim());
       const s = qs.toString();
       if (s) path += `?${s}`;
     }
     return path;
-  }, [endpoint, recordId, query]);
+  };
+  const url = buildUrl(query);
 
   let bodyError: string | null = null;
   if (hasBody) {
@@ -150,9 +151,10 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
   }
   const canSend = !pending && !isAuthEndpoint && !bodyError && (!needsId || recordId !== "");
 
-  async function send(e?: FormEvent) {
+  async function send(e?: FormEvent, override?: Record<string, string>) {
     e?.preventDefault();
     if (!canSend) return;
+    const url = buildUrl(override ?? query);
     setPending(true);
     const res = await sendMock(collections, { method: endpoint.method, url, auth, body: hasBody ? JSON.parse(body) : undefined });
     setPending(false);
@@ -163,6 +165,10 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
 
   const responseText = response?.body == null ? "" : JSON.stringify(response.body, null, 2);
   const bytes = new TextEncoder().encode(responseText).length;
+  const listMeta =
+    endpoint.id === "list" && response?.status === 200 && response.body && typeof response.body === "object" && "totalPages" in response.body
+      ? (response.body as { page: number; totalPages: number; totalItems: number })
+      : null;
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -323,23 +329,8 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                     onFilterChange={(filter) => setQuery((q) => ({ ...q, filter }))}
                     onSortChange={(sort) => setQuery((q) => ({ ...q, sort }))}
                   />
-                  <div className="grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
-                    {LIST_PARAMS.filter((p) => p.name !== "filter" && p.name !== "sort").map((p) => (
-                      <div key={p.name}>
-                        <label htmlFor={`q-${p.name}`} className="mb-1 flex items-baseline justify-between gap-2 text-xs">
-                          <span className="font-mono font-semibold">{p.name}</span>
-                          <span className="truncate text-fg-muted">{p.text}</span>
-                        </label>
-                        <Input
-                          id={`q-${p.name}`}
-                          value={query[p.name] ?? ""}
-                          onChange={(e) => setQuery((q) => ({ ...q, [p.name]: e.target.value }))}
-                          placeholder={p.example}
-                          className="font-mono"
-                          inputMode={p.name === "page" || p.name === "perPage" ? "numeric" : undefined}
-                        />
-                      </div>
-                    ))}
+                  <div className="border-t border-border pt-4">
+                    <PageFieldsControls collection={collection} query={query} onChange={(patch) => setQuery((q) => ({ ...q, ...patch }))} />
                   </div>
                 </div>
               )}
@@ -401,6 +392,17 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                     </span>
                     <span className="font-mono text-xs text-fg-muted">{bytes} B</span>
                   </div>
+                  {listMeta && (
+                    <ResponsePager
+                      {...listMeta}
+                      disabled={pending}
+                      onGo={(page) => {
+                        const next = { ...query, page: String(page) };
+                        setQuery(next);
+                        send(undefined, next);
+                      }}
+                    />
+                  )}
                   {responseText ? (
                     <CodeBlock title="Response" code={responseText} copy />
                   ) : (

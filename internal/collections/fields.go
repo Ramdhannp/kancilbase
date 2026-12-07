@@ -54,7 +54,7 @@ func countRows(ctx context.Context, tx pgx.Tx, table, where string) (int64, erro
 func (s *Service) AddField(ctx context.Context, idOrName string, f schema.Field, dryRun bool) (*Result, error) {
 	f = schema.NormalizeField(f)
 	res := &Result{DryRun: dryRun}
-	err := s.schemaTx(ctx, dryRun, func(tx pgx.Tx) error {
+	err := s.schemaTx(ctx, dryRun, res, func(tx pgx.Tx) error {
 		c, err := editableCollection(ctx, tx, idOrName)
 		if err != nil {
 			return err
@@ -103,7 +103,7 @@ func (s *Service) AddField(ctx context.Context, idOrName string, f schema.Field,
 // UpdateField mengubah nama, wajib/tidak, hidden, dan opsi field. Tipe dan tujuan relation tetap.
 func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f schema.Field, dryRun bool) (*Result, error) {
 	res := &Result{DryRun: dryRun}
-	err := s.schemaTx(ctx, dryRun, func(tx pgx.Tx) error {
+	err := s.schemaTx(ctx, dryRun, res, func(tx pgx.Tx) error {
 		c, err := editableCollection(ctx, tx, idOrName)
 		if err != nil {
 			return err
@@ -167,7 +167,7 @@ func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f
 // DeleteField menghapus field beserta datanya (tidak bisa dipulihkan).
 func (s *Service) DeleteField(ctx context.Context, idOrName, fieldName string, dryRun bool) (*Result, error) {
 	res := &Result{DryRun: dryRun}
-	err := s.schemaTx(ctx, dryRun, func(tx pgx.Tx) error {
+	err := s.schemaTx(ctx, dryRun, res, func(tx pgx.Tx) error {
 		c, err := editableCollection(ctx, tx, idOrName)
 		if err != nil {
 			return err

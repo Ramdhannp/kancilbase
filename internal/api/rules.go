@@ -123,7 +123,7 @@ func (s *Server) updateRules(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, firstMsg, invalid)
 		return
 	}
-	updated, changes, err := s.Collections.UpdateRules(r.Context(), c.ID, next, s.actor(r), isDryRun(r))
+	updated, changes, migration, err := s.Collections.UpdateRulesWithMigration(r.Context(), c.ID, next, s.actor(r), isDryRun(r))
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -136,7 +136,11 @@ func (s *Server) updateRules(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"collection": v, "changes": changes, "warnings": warnings, "dryRun": isDryRun(r)})
+	out := map[string]any{"collection": v, "changes": changes, "warnings": warnings, "dryRun": isDryRun(r)}
+	if migration != "" {
+		out["migration"] = migration
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // GET /api/admin/collections/{id}/rules/history?limit=50 — riwayat perubahan rule (terbaru dulu).

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -39,8 +40,19 @@ type Service struct {
 	AllowSchemaChanges bool
 	// CacheTTL umur maksimum cache collection untuk jalur REST (0 = DefaultCacheTTL).
 	CacheTTL time.Duration
+	// Migrations (mode dev) menulis file migrasi otomatis setiap kali skema atau rule berubah.
+	// nil = tidak menulis file (production: skema dikunci, rule dicatat di _logs).
+	Migrations *migrate.Generator
+	Logger     *slog.Logger
 
 	cache cache
+}
+
+func (s *Service) logger() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
 }
 
 // Result adalah hasil perubahan skema: collection terbaru dan SQL yang (akan) dijalankan.
@@ -50,6 +62,8 @@ type Result struct {
 	DryRun     bool               `json:"dryRun"`
 	// Warnings berisi hal yang perlu diperhatikan, mis. rule yang masih memakai field terhapus.
 	Warnings []string `json:"warnings,omitempty"`
+	// Migration adalah path file migrasi yang dibuat otomatis (mode dev), bila ada.
+	Migration string `json:"migration,omitempty"`
 }
 
 type queryer interface {
@@ -120,25 +134,49 @@ func (s *Service) Count(ctx context.Context, name string) (int64, error) {
 	return n, err
 }
 
+// recordingTx mencatat DDL yang dijalankan lewat execAll, untuk ditulis ke file migrasi.
+type recordingTx struct {
+	pgx.Tx
+	ddl []string
+}
+
 // schemaTx menjalankan fn dalam transaksi yang memegang advisory lock skema.
 // Saat dryRun, transaksi selalu di-rollback sehingga SQL tervalidasi tanpa mengubah apa pun.
-func (s *Service) schemaTx(ctx context.Context, dryRun bool, fn func(tx pgx.Tx) error) error {
+// Bila Migrations diisi (mode dev), DDL yang dijalankan beserta diff metadata _collections
+// ditulis menjadi file migrasi setelah COMMIT; path-nya dikembalikan di res.Migration.
+func (s *Service) schemaTx(ctx context.Context, dryRun bool, res *Result, fn func(tx pgx.Tx) error) error {
 	if !s.AllowSchemaChanges && !dryRun {
 		return ErrSchemaLocked
 	}
-	tx, err := s.Pool.Begin(ctx)
+	raw, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = raw.Rollback(ctx) }()
+	tx := &recordingTx{Tx: raw}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrate.LockKey); err != nil {
 		return err
+	}
+	record := s.Migrations != nil && !dryRun
+	var before []*schema.Collection
+	if record {
+		if before, err = list(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := fn(tx); err != nil {
 		return err
 	}
 	if dryRun {
 		return nil
+	}
+	var file migrate.File
+	if record {
+		after, err := list(ctx, tx)
+		if err != nil {
+			return err
+		}
+		file = migrate.NewFile(tx.ddl, migrate.DiffCollections(before, after))
 	}
 	// NOTIFY di dalam transaksi: hanya terkirim bila COMMIT berhasil.
 	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, '')`, SchemaChannel); err != nil {
@@ -148,7 +186,28 @@ func (s *Service) schemaTx(ctx context.Context, dryRun bool, fn func(tx pgx.Tx) 
 		return err
 	}
 	s.Invalidate()
+	if record {
+		s.writeMigration(file, res)
+	}
 	return nil
+}
+
+// writeMigration menulis file migrasi. Perubahan di database sudah COMMIT, jadi kegagalan
+// menulis file tidak membatalkan operasi; pengguna diberi peringatan agar bisa membuat
+// snapshot ulang.
+func (s *Service) writeMigration(f migrate.File, res *Result) {
+	path, err := s.Migrations.Write(f)
+	if err != nil {
+		msg := "Gagal menulis file migrasi: " + err.Error() + ". Jalankan `kancil migrate snapshot` untuk menyusulkannya."
+		if res != nil {
+			res.Warnings = append(res.Warnings, msg)
+		}
+		s.logger().Error("gagal menulis file migrasi", "err", err)
+		return
+	}
+	if res != nil {
+		res.Migration = path
+	}
 }
 
 func execAll(ctx context.Context, tx pgx.Tx, stmts []string) error {
@@ -156,6 +215,9 @@ func execAll(ctx context.Context, tx pgx.Tx, stmts []string) error {
 		if _, err := tx.Exec(ctx, stmt); err != nil {
 			return translatePgError(err)
 		}
+	}
+	if r, ok := tx.(*recordingTx); ok {
+		r.ddl = append(r.ddl, stmts...)
 	}
 	return nil
 }
@@ -193,7 +255,7 @@ func (s *Service) Create(ctx context.Context, name, collectionType string, dryRu
 	fields := schema.DefaultFields(collectionType)
 	res := &Result{SQL: schema.CreateTableSQL(name, fields), DryRun: dryRun}
 
-	err := s.schemaTx(ctx, dryRun, func(tx pgx.Tx) error {
+	err := s.schemaTx(ctx, dryRun, res, func(tx pgx.Tx) error {
 		taken, err := nameTaken(ctx, tx, name, "")
 		if err != nil {
 			return err
@@ -226,7 +288,7 @@ func (s *Service) Rename(ctx context.Context, idOrName, newName string, dryRun b
 		return nil, err
 	}
 	res := &Result{DryRun: dryRun}
-	err := s.schemaTx(ctx, dryRun, func(tx pgx.Tx) error {
+	err := s.schemaTx(ctx, dryRun, res, func(tx pgx.Tx) error {
 		c, err := get(ctx, tx, idOrName)
 		if err != nil {
 			return err
@@ -300,7 +362,7 @@ func renameRelations(ctx context.Context, tx pgx.Tx, oldName, newName string) er
 // Delete menghapus collection dan tabelnya. Ditolak bila collection lain masih punya relation ke sini.
 func (s *Service) Delete(ctx context.Context, idOrName string, dryRun bool) (*Result, error) {
 	res := &Result{DryRun: dryRun}
-	err := s.schemaTx(ctx, dryRun, func(tx pgx.Tx) error {
+	err := s.schemaTx(ctx, dryRun, res, func(tx pgx.Tx) error {
 		c, err := get(ctx, tx, idOrName)
 		if err != nil {
 			return err

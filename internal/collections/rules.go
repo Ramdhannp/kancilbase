@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Ramdhannp/kancilbase/internal/filter"
+	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
@@ -117,20 +118,28 @@ func ValidateRules(c *schema.Collection, r schema.Rules, resolve filter.Resolver
 // UpdateRules menyimpan rule collection. Berbeda dengan perubahan skema, rule boleh diubah
 // walau skema dikunci (production). Setiap operasi yang berubah dicatat di _logs dalam
 // transaksi yang sama, lalu instance lain diberi tahu lewat NOTIFY.
+// Mode dev (Migrations diisi): perubahan juga ditulis sebagai file migrasi metadata.
 func (s *Service) UpdateRules(ctx context.Context, idOrName string, rules schema.Rules, actor Actor, dryRun bool) (*schema.Collection, []RuleChange, error) {
+	c, changes, _, err := s.UpdateRulesWithMigration(ctx, idOrName, rules, actor, dryRun)
+	return c, changes, err
+}
+
+// UpdateRulesWithMigration sama dengan UpdateRules dan mengembalikan path file migrasi
+// yang ditulis (kosong bila tidak ada).
+func (s *Service) UpdateRulesWithMigration(ctx context.Context, idOrName string, rules schema.Rules, actor Actor, dryRun bool) (*schema.Collection, []RuleChange, string, error) {
 	rules = NormalizeRules(rules)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	c, err := scan(tx.QueryRow(ctx, `SELECT `+selectCols+` FROM _collections WHERE id::text = $1 OR name = $1 FOR UPDATE`, idOrName))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, ErrNotFound
+		return nil, nil, "", ErrNotFound
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	resolve := func(name string) (*schema.Collection, bool) {
 		if name == c.Name {
@@ -140,7 +149,7 @@ func (s *Service) UpdateRules(ctx context.Context, idOrName string, rules schema
 		return t, err == nil
 	}
 	if err := ValidateRules(c, rules, resolve); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 
 	var changes []RuleChange
@@ -151,14 +160,15 @@ func (s *Service) UpdateRules(ctx context.Context, idOrName string, rules schema
 		}
 		changes = append(changes, RuleChange{CollectionID: c.ID, Op: op, Before: before, After: after, Actor: actor.Display})
 	}
+	beforeState := *c
 	c.Rules = rules
 	if len(changes) == 0 || dryRun {
-		return c, changes, nil
+		return c, changes, "", nil
 	}
 
 	raw, _ := json.Marshal(rules)
 	if err := tx.QueryRow(ctx, `UPDATE _collections SET rules = $1, updated_at = now() WHERE id = $2 RETURNING updated_at`, raw, c.ID).Scan(&c.UpdatedAt); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	for i := range changes {
 		ch := &changes[i]
@@ -175,17 +185,23 @@ func (s *Service) UpdateRules(ctx context.Context, idOrName string, rules schema
 			 VALUES ('info', $1, $2, NULLIF($3, ''), $4::uuid, $5) RETURNING id::text, created_at`,
 			fmt.Sprintf("Rule %s collection %s diubah", ch.Op, c.Name), c.Name, actor.Collection, actorID, data,
 		).Scan(&ch.ID, &ch.At); err != nil {
-			return nil, nil, err
+			return nil, nil, "", err
 		}
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, '')`, SchemaChannel); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	s.Invalidate()
-	return c, changes, nil
+	var path string
+	if s.Migrations != nil {
+		res := &Result{}
+		s.writeMigration(migrate.NewFile(nil, migrate.DiffCollections([]*schema.Collection{&beforeState}, []*schema.Collection{c})), res)
+		path = res.Migration
+	}
+	return c, changes, path, nil
 }
 
 func equalRule(a, b *string) bool {

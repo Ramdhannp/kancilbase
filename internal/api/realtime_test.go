@@ -260,3 +260,34 @@ func TestRealtimeRecordTopicEndsOnDelete(t *testing.T) {
 		t.Fatalf("update b: %+v", ev)
 	}
 }
+
+// Saring field saat kirim: snapshot lama yang memuat field (kini) hidden tetap disaring, dan
+// rule yang menelusuri relasi dinilai lewat query (di luar cakupan evaluator memori).
+func TestRealtimeFiltersFieldsAndTraversalRules(t *testing.T) {
+	e := newEnv(t)
+	alice, bob := seedRead(e)
+	e.setRule("posts", "view", `owner.name = "Alice"`)
+	startRealtime(e)
+	anon := e.sse("posts", nil)
+	su := e.sse("posts", map[string]string{superuserHeader: "1"})
+
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "punya bob", "owner": bob})
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "punya alice", "owner": alice})
+	if ev := anon.next(); ev.Data["record"].(map[string]any)["title"] != "punya alice" {
+		t.Fatalf("anon (rule relasi): %+v", ev)
+	}
+	su.next()
+	su.next()
+
+	// Event lama (mis. ditulis sebelum field ditandai hidden) yang masih memuat nilai rahasia.
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO _realtime_outbox (collection, record_id, action, data)
+		VALUES ('posts', gen_random_uuid(), 'update', jsonb_build_object('title', 'lama', 'owner', $1::text, 'secret', 'bocor', 'kolom_hilang', 1))`, alice); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]*sseConn{"anon": anon, "superuser": su} {
+		r := c.next().Data["record"].(map[string]any)
+		if r["title"] != "lama" || r["secret"] != nil || r["kolom_hilang"] != nil {
+			t.Fatalf("%s: field tidak disaring: %v", name, r)
+		}
+	}
+}

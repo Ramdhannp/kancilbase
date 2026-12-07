@@ -202,29 +202,42 @@ func clientIP(r *http.Request) string {
 	return strings.Trim(host, "[]")
 }
 
-// RealtimeAuthorizer mengevaluasi rule view collection terhadap snapshot event, sekali per
-// kelompok konteks auth. Snapshot diubah menjadi baris tabel lewat jsonb_populate_record sehingga
-// rule dikompilasi oleh compiler SQL yang sama dengan REST (berlaku juga untuk event delete,
-// saat barisnya sudah tidak ada). Field hidden tidak ada di snapshot → bernilai NULL, sehingga
-// rule yang bergantung padanya cenderung menolak (aman).
+// RealtimeAuthorizer menyaring field lalu mengevaluasi rule view collection terhadap snapshot
+// event, sekali per kelompok konteks auth:
+//
+//  1. Snapshot disaring ulang dengan skema SAAT INI: field yang baru ditandai hidden setelah event
+//     ditulis (atau field yang sudah dihapus) tidak ikut terkirim.
+//  2. Rule sederhana (field langsung vs @request.auth.*/literal) dinilai di memori lewat
+//     rules.Engine.Eval — hasilnya dijaga identik dengan compiler SQL oleh differential test.
+//  3. Rule di luar cakupan memori (menelusuri relasi, json, field hidden) dinilai lewat query:
+//     snapshot dijadikan baris tabel dengan jsonb_populate_record, sehingga tetap memakai compiler
+//     SQL yang sama dengan REST — juga untuk event delete, saat barisnya sudah tidak ada. Field
+//     hidden tidak ada di snapshot → NULL, sehingga rule yang bergantung padanya cenderung menolak.
 func (s *Server) RealtimeAuthorizer(ctx context.Context, ev *realtime.Event, groups map[string]realtime.Auth) (map[string]bool, error) {
 	out := map[string]bool{}
 	c, err := s.Collections.Lookup(ctx, ev.Collection)
 	if err != nil {
 		return out, nil // collection sudah dihapus: tidak ada yang menerima
 	}
-	snapshot, err := json.Marshal(ev.Data)
-	if err != nil {
-		return nil, err
-	}
+	ev.Data = records.Snapshot(c, ev.Data)
+	var snapshot []byte
 	for key, a := range groups {
 		if a.Superuser {
 			out[key] = true
 			continue
 		}
+		req := rules.Request{Auth: a.Record, Ctx: filter.Context{Auth: a.Record, Now: time.Now()}}
+		if ok, inMemory := s.rules().Eval(c, c.Rules.View, req, ev.Data); inMemory {
+			out[key] = ok
+			continue
+		}
+		if snapshot == nil {
+			if snapshot, err = json.Marshal(ev.Data); err != nil {
+				return nil, err
+			}
+		}
 		args := filter.Args{Values: []any{snapshot}}
-		fctx := filter.Context{Auth: a.Record, Now: time.Now()}
-		res := s.rules().Compile(c, c.Rules.View, records.Alias, s.resolver(ctx), rules.Request{Auth: a.Record, Ctx: fctx}, &args)
+		res := s.rules().Compile(c, c.Rules.View, records.Alias, s.resolver(ctx), req, &args)
 		switch res.Verdict {
 		case rules.Allow:
 			out[key] = true

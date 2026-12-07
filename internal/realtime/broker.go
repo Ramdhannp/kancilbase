@@ -60,6 +60,7 @@ func (a Auth) Key() string {
 
 // Authorizer memutuskan kelompok auth mana yang boleh menerima event (rule view collection).
 // Dipanggil sekali per event dengan satu wakil per kelompok; mengembalikan kunci yang lolos.
+// Authorizer juga boleh menyaring ev.Data (mis. field yang kini hidden) sebelum payload dibuat.
 type Authorizer func(ctx context.Context, ev *Event, groups map[string]Auth) (map[string]bool, error)
 
 // SuperuserOnly Authorizer bawaan yang aman: hanya superuser yang menerima event.

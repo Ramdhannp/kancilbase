@@ -140,6 +140,29 @@ func (e *Engine) Compile(c *schema.Collection, rule *string, alias string, resol
 	return Result{Verdict: Conditional, SQL: sql}
 }
 
+// Eval menilai rule terhadap snapshot record di memori (dipakai fan-out realtime). ok=false
+// berarti rule di luar cakupan evaluator memori (relasi, json, field hidden, ...) sehingga
+// pemanggil harus memakai Compile + query. Hasilnya identik dengan Compile (differential test).
+func (e *Engine) Eval(c *schema.Collection, rule *string, req Request, rec map[string]any) (allowed, ok bool) {
+	if req.Superuser {
+		return true, true
+	}
+	if rule == nil {
+		return false, true
+	}
+	p := e.parse(*rule)
+	if p.err != nil || p.node == nil {
+		return false, true // rule rusak/kosong selalu menolak, sama dengan Compile
+	}
+	ctx := req.Ctx
+	ctx.Auth, ctx.Body, ctx.Query = req.Auth, req.Body, req.Query
+	res, err := filter.Eval(p.node, c, rec, ctx)
+	if err != nil {
+		return false, false
+	}
+	return res, true
+}
+
 // Forget mengosongkan cache AST (mis. setelah banyak rule berubah). Tidak wajib: cache
 // dikunci oleh teks rule, jadi rule yang berubah otomatis memakai entri baru.
 func (e *Engine) Forget() {

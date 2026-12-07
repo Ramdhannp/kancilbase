@@ -276,7 +276,7 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 			}
 		}
 		rows, err := tx.Query(ctx,
-			`SELECT `+selectFields(proj.columns(c, q.Expand))+from+` ORDER BY `+orderBy+` LIMIT `+where.param(1)+` OFFSET `+where.param(2),
+			`SELECT `+selectFields(proj.columns(c))+from+` ORDER BY `+orderBy+` LIMIT `+where.param(1)+` OFFSET `+where.param(2),
 			args...)
 		if err != nil {
 			return err
@@ -287,7 +287,7 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 	if err != nil {
 		return nil, err
 	}
-	if err := s.expand(ctx, c, items, q.Expand, proj, expand); err != nil {
+	if err := s.expand(ctx, c, items, proj.tree, proj, expand); err != nil {
 		return nil, err
 	}
 	for _, it := range items {
@@ -297,66 +297,6 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 		res.TotalPages = int(math.Ceil(float64(res.TotalItems) / float64(q.PerPage)))
 	}
 	return res, nil
-}
-
-// expand mengisi rec["expand"][field] dengan record relasi (satu query per field relation).
-func (s *Service) expand(ctx context.Context, c *schema.Collection, items []Record, names []string, proj *projection, allow Expander) error {
-	if len(names) == 0 || len(items) == 0 || allow == nil {
-		return nil
-	}
-	for _, name := range names {
-		f, _ := c.Field(name)
-		target, cond, ok := allow(ctx, f.RelationTo)
-		if target != nil {
-			if err := proj.checkExpandFields(name, target); err != nil {
-				return err
-			}
-		}
-		if !ok || cond.none() {
-			continue // tidak boleh dilihat: relasi tidak di-expand, tanpa error
-		}
-		idSet := map[string]bool{}
-		var ids []string
-		for _, it := range items {
-			if id, ok := it[name].(string); ok && !idSet[id] {
-				idSet[id] = true
-				ids = append(ids, id)
-			}
-		}
-		if len(ids) == 0 {
-			continue
-		}
-		// Record relasi yang tidak lolos rule view target tidak ikut di-expand.
-		rows, err := s.Pool.Query(ctx,
-			`SELECT `+selectList(target)+` FROM `+schema.Ident(target.Name)+` `+Alias+
-				` WHERE `+Alias+`.id = ANY(`+cond.param(1)+`::uuid[]) AND `+cond.sql(),
-			append(append([]any{}, cond.Args...), ids)...)
-		if err != nil {
-			return err
-		}
-		related, err := scanRecords(rows)
-		if err != nil {
-			return err
-		}
-		byID := map[string]Record{}
-		for _, r := range related {
-			byID[r["id"].(string)] = r
-		}
-		for _, it := range items {
-			id, _ := it[name].(string)
-			rel, ok := byID[id]
-			if !ok {
-				continue
-			}
-			exp, _ := it["expand"].(map[string]any)
-			if exp == nil {
-				exp = map[string]any{}
-				it["expand"] = exp
-			}
-			exp[name] = rel
-		}
-	}
-	return nil
 }
 
 // ---- view ----
@@ -381,7 +321,7 @@ func (s *Service) Get(ctx context.Context, c *schema.Collection, id string, wher
 		return nil, ErrNotFound
 	}
 	rows, err := s.Pool.Query(ctx,
-		`SELECT `+selectFields(proj.columns(c, q.Expand))+` FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+where.param(1)+` AND `+where.sql(),
+		`SELECT `+selectFields(proj.columns(c))+` FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+where.param(1)+` AND `+where.sql(),
 		append(append([]any{}, where.Args...), id)...)
 	if err != nil {
 		return nil, err
@@ -393,7 +333,7 @@ func (s *Service) Get(ctx context.Context, c *schema.Collection, id string, wher
 	if len(items) == 0 {
 		return nil, ErrNotFound
 	}
-	if err := s.expand(ctx, c, items, q.Expand, proj, allow); err != nil {
+	if err := s.expand(ctx, c, items, proj.tree, proj, allow); err != nil {
 		return nil, err
 	}
 	return proj.apply(items[0]), nil
@@ -673,7 +613,7 @@ func (s *Service) Shape(ctx context.Context, c *schema.Collection, rec Record, f
 	if err != nil {
 		return nil, err
 	}
-	if err := s.expand(ctx, c, []Record{rec}, expandNames, proj, allow); err != nil {
+	if err := s.expand(ctx, c, []Record{rec}, proj.tree, proj, allow); err != nil {
 		return nil, err
 	}
 	return proj.apply(rec), nil

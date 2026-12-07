@@ -23,6 +23,7 @@ type projection struct {
 	expand map[string]map[string]bool
 	// expandFiltered: fields menyebut expand.*, sehingga relasi yang tidak disebut tidak dikirim.
 	expandFiltered bool
+	tree           expandTree
 }
 
 func fieldsError(format string, a ...any) error {
@@ -36,14 +37,15 @@ func parseProjection(c *schema.Collection, fields, expandNames []string) (*proje
 	for _, f := range visibleFields(c) {
 		visible[f.Name] = f
 	}
+	tree, err := parseExpand(c, expandNames)
+	if err != nil {
+		return nil, err
+	}
 	expandSet := map[string]bool{}
-	for _, name := range expandNames {
-		if f, ok := visible[name]; !ok || f.Type != schema.FieldRelation {
-			return nil, &schema.ValidationError{Field: "expand", Message: fmt.Sprintf("“%s” bukan field relation.", name)}
-		}
+	for name := range tree {
 		expandSet[name] = true
 	}
-	p := &projection{all: len(fields) == 0, top: map[string]bool{}, expand: map[string]map[string]bool{}}
+	p := &projection{all: len(fields) == 0, top: map[string]bool{}, expand: map[string]map[string]bool{}, tree: tree}
 	if len(fields) > MaxFields {
 		return nil, fieldsError("Maksimal %d entri di fields.", MaxFields)
 	}
@@ -91,12 +93,12 @@ func parseProjection(c *schema.Collection, fields, expandNames []string) (*proje
 }
 
 // columns adalah field yang perlu dibaca: yang diminta + kolom relasi untuk expand.
-func (p *projection) columns(c *schema.Collection, expandNames []string) []schema.Field {
+func (p *projection) columns(c *schema.Collection) []schema.Field {
 	need := map[string]bool{}
 	for k := range p.top {
 		need[k] = true
 	}
-	for _, rel := range expandNames {
+	for rel := range p.tree {
 		need[rel] = true
 	}
 	var out []schema.Field
@@ -157,7 +159,7 @@ func (p *projection) checkExpandFields(rel string, target *schema.Collection) er
 		visible[f.Name] = true
 	}
 	for f := range p.expand[rel] {
-		if !visible[f] {
+		if !visible[f] && f != "expand" { // "expand" = pertahankan expand tingkat berikutnya
 			return fieldsError("Field “%s” tidak ada di %s.", f, target.Name)
 		}
 	}

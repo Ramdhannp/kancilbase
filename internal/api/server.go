@@ -96,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /api/admin/migrations/run", s.runMigrations)
 	admin.HandleFunc("GET /api/admin/settings/schema", s.getSchemaSettings)
 	admin.HandleFunc("GET /api/admin/migrations/lock", s.migrationLock)
+	admin.HandleFunc("POST /api/admin/migrations/snapshot", s.snapshotMigration)
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
@@ -200,7 +201,7 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, http.StatusUnauthorized, err.Error(), nil)
 	case errors.Is(err, errRuleDenied):
 		writeError(w, http.StatusForbidden, err.Error(), nil)
-	case errors.Is(err, collections.ErrSchemaLocked):
+	case errors.Is(err, collections.ErrSchemaLocked), errors.Is(err, collections.ErrMigrationFilesDisabled):
 		writeError(w, http.StatusForbidden, err.Error(), nil)
 	default:
 		s.logger().Error("request gagal", "method", r.Method, "path", r.URL.Path, "err", err)

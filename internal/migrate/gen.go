@@ -371,6 +371,17 @@ func (g *Generator) Commit(p Pending) (string, error) {
 	return path, nil
 }
 
+// Release membatalkan nama yang dipesan Prepare tanpa menulis file (transaksi gagal atau
+// hanya pratinjau).
+func (g *Generator) Release(p Pending) {
+	g.mu.Lock()
+	delete(g.reserved, p.Name)
+	g.mu.Unlock()
+}
+
+// Directory adalah folder tujuan file migrasi.
+func (g *Generator) Directory() string { return g.dir() }
+
 // Write = Prepare + Commit, untuk file yang tidak perlu dicatat di _migrations.
 func (g *Generator) Write(f File) (string, error) {
 	p, ok := g.Prepare(f)

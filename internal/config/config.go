@@ -193,6 +193,12 @@ func resolveDir(dir, base string) (string, error) {
 	return dir, nil
 }
 
+// AllowSchemaChanges: perubahan skema dari admin UI selalu boleh di dev; di production
+// hanya bila diizinkan eksplisit (setting allowSchemaChangesInProduction).
+func (c Config) AllowSchemaChanges(allowInProduction bool) bool {
+	return c.Env == EnvDev || allowInProduction
+}
+
 // Generator mengembalikan penulis file migrasi untuk mode dev, atau nil bila penulisan
 // file dimatikan (production, atau writeMigrationFiles=false).
 func (c Config) Generator() *migrate.Generator {

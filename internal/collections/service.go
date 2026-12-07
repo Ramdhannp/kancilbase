@@ -235,6 +235,12 @@ func (s *Service) schemaTx(ctx context.Context, dryRun bool, res *Result, fn fun
 		}
 		pending, hasFile = s.Migrations.Prepare(migrate.NewFile(tx.ddl, migrate.DiffCollections(before, after)))
 		if hasFile {
+			// Nama file dilepas bila transaksi batal sebelum file ditulis.
+			defer func() {
+				if hasFile {
+					s.Migrations.Release(pending)
+				}
+			}()
 			// Database ini sudah berisi perubahannya: catat file sebagai sudah dijalankan.
 			if err := migrate.RecordApplied(ctx, tx, pending.Migration()); err != nil {
 				return err
@@ -251,6 +257,7 @@ func (s *Service) schemaTx(ctx context.Context, dryRun bool, res *Result, fn fun
 	s.Invalidate()
 	if hasFile {
 		s.commitMigration(pending, res)
+		hasFile = false
 	}
 	return nil
 }

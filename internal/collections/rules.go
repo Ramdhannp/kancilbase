@@ -200,6 +200,11 @@ func (s *Service) UpdateRulesWithMigration(ctx context.Context, idOrName string,
 	if s.Migrations != nil {
 		pending, hasFile = s.Migrations.Prepare(migrate.NewFile(nil, migrate.DiffCollections([]*schema.Collection{&beforeState}, []*schema.Collection{c})))
 		if hasFile {
+			defer func() {
+				if hasFile {
+					s.Migrations.Release(pending)
+				}
+			}()
 			if err := migrate.RecordApplied(ctx, tx, pending.Migration()); err != nil {
 				return nil, nil, "", err
 			}
@@ -216,6 +221,7 @@ func (s *Service) UpdateRulesWithMigration(ctx context.Context, idOrName string,
 	if hasFile {
 		res := &Result{}
 		s.commitMigration(pending, res)
+		hasFile = false
 		path = res.Migration
 	}
 	return c, changes, path, nil

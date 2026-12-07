@@ -147,3 +147,18 @@ func TestSchemaChangeWaitsForMigrationLock(t *testing.T) {
 		t.Errorf("free: %d %v", code, body)
 	}
 }
+
+func TestSnapshotEndpoint(t *testing.T) {
+	e := newEnv(t)
+	if code, _ := e.do("POST", "/api/admin/migrations/snapshot?dryRun=true", nil); code != 403 {
+		t.Errorf("disabled: %d", code)
+	}
+	e.svc.Migrations = &migrate.Generator{Dir: t.TempDir()}
+	code, body := e.do("POST", "/api/admin/migrations/snapshot?dryRun=true", nil)
+	if code != 200 || body["empty"] != true {
+		t.Fatalf("empty: %d %v", code, body)
+	}
+	if code, _ := e.anon("POST", "/api/admin/migrations/snapshot", nil); code != 401 {
+		t.Errorf("guard: %d", code)
+	}
+}

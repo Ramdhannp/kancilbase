@@ -122,3 +122,14 @@ func (s *Server) migrationLock(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"locked": h != nil, "holder": h})
 }
+
+// POST /api/admin/migrations/snapshot?dryRun=true — mode dev: tulis file migrasi susulan
+// berisi perubahan skema/rule yang belum ada di folder migrasi (mis. file gagal ditulis).
+func (s *Server) snapshotMigration(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Collections.Snapshot(r.Context(), isDryRun(r))
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

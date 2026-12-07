@@ -139,3 +139,55 @@ func TestListViewRules(t *testing.T) {
 		t.Fatalf("invalid rule must deny: %d %v", code, body)
 	}
 }
+
+func TestCreateRule(t *testing.T) {
+	e := newEnv(t)
+	alice, bob := seedRead(e)
+	count := func() int {
+		_, b := e.do("GET", listPath(""), nil)
+		return int(b["totalItems"].(float64))
+	}
+	before := count()
+
+	// Rule kosong: hanya superuser.
+	if code, _ := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "x"}); code != 403 {
+		t.Fatalf("empty rule: %d", code)
+	}
+	// Pemilik harus diri sendiri dan judul tidak boleh kosong (@request.body.*).
+	e.setRule("users", "view", `id = @request.auth.id`)
+	e.setRule("posts", "create", `@request.auth.id != "" && owner = @request.auth.id && @request.body.title ~ "go"`)
+	code, rec := e.as(alice, "POST", "/api/collections/posts/records?expand=owner&fields=id,title,owner",
+		map[string]any{"title": "Belajar Go", "owner": alice})
+	if code != 200 || rec["title"] != "Belajar Go" || rec["id"] == nil {
+		t.Fatalf("allowed create: %d %v", code, rec)
+	}
+	if _, ok := rec["views"]; ok {
+		t.Errorf("fields= not applied: %v", rec)
+	}
+	if exp, _ := rec["expand"].(map[string]any); exp == nil || exp["owner"] == nil {
+		t.Errorf("expand= not applied: %v", rec)
+	}
+	// Baris baru melanggar rule → 403 dan tidak ada yang tersimpan (rollback).
+	if code, body := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "Go Bob", "owner": bob}); code != 403 {
+		t.Fatalf("owner mismatch: %d %v", code, body)
+	}
+	if code, _ := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "Rust", "owner": alice}); code != 403 {
+		t.Fatalf("body rule: %d", code)
+	}
+	if code, _ := e.anon("POST", "/api/collections/posts/records", map[string]any{"title": "go anon"}); code != 403 {
+		t.Fatalf("anon: %d", code)
+	}
+	if got := count(); got != before+1 {
+		t.Fatalf("rows after denied creates: %d, want %d", got, before+1)
+	}
+	// Validasi tetap 400 dan expand salah ditolak sebelum menyimpan.
+	if code, _ := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"owner": alice}); code != 400 {
+		t.Fatalf("missing title: %d", code)
+	}
+	if code, _ := e.as(alice, "POST", "/api/collections/posts/records?expand=title", map[string]any{"title": "go", "owner": alice}); code != 400 {
+		t.Fatalf("bad expand: %d", code)
+	}
+	if got := count(); got != before+1 {
+		t.Fatalf("bad expand must not save: %d", got)
+	}
+}

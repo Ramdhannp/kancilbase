@@ -13,7 +13,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
-var errRuleDenied = errors.New("Rule menolak akses.")
+var errRuleDenied = records.ErrForbidden
 
 // allowed memutuskan akses satu operasi tanpa memandang isi record:
 //   - superuser selalu boleh;
@@ -193,14 +193,12 @@ func (s *Server) viewRecord(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rec)
 }
 
-// POST /api/collections/{collection}/records — 403 bila rule create menolak.
+// POST /api/collections/{collection}/records?fields=&expand=
+// Mengembalikan record yang baru dibuat. Rule create dievaluasi terhadap baris baru di dalam
+// transaksi (boleh memakai @request.body.*); gagal → 403 dan tidak ada yang tersimpan.
 func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.collectionFor(w, r)
 	if !ok {
-		return
-	}
-	if !s.allowed(r, c.Rules.Create) {
-		s.handleError(w, r, errRuleDenied)
 		return
 	}
 	var body map[string]any
@@ -208,7 +206,29 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	rec, err := s.Records.Create(r.Context(), c, body, s.superuser(r))
+	if body == nil {
+		body = map[string]any{}
+	}
+	q := r.URL.Query()
+	fields, expand := splitParam(q.Get("fields")), splitParam(q.Get("expand"))
+	if err := records.ValidateShape(c, fields, expand); err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	var args filter.Args
+	check := records.Cond{SQL: s.ruleCond(r, c, c.Rules.Create, body, &args)}
+	check.Args = args.Values
+	if check.SQL == "FALSE" {
+		// Ditolak tanpa syarat data: jangan sentuh database sama sekali.
+		s.handleError(w, r, errRuleDenied)
+		return
+	}
+	rec, err := s.Records.Create(r.Context(), c, body, s.superuser(r), check)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	rec, err = s.Records.Shape(r.Context(), c, rec, fields, expand, s.expander(r))
 	if err != nil {
 		s.handleError(w, r, err)
 		return

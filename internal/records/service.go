@@ -30,6 +30,8 @@ var (
 	ErrNotFound = errors.New("Record tidak ditemukan.")
 	// ErrReferenced: record masih dirujuk lewat relation (foreign key).
 	ErrReferenced = errors.New("Record masih dirujuk record lain. Hapus atau ubah record yang merujuk terlebih dahulu.")
+	// ErrForbidden: rule operasi menolak (HTTP 403).
+	ErrForbidden = errors.New("Rule menolak akses.")
 )
 
 // FieldErrors adalah kesalahan validasi per field (HTTP 400).
@@ -575,8 +577,13 @@ func translateWriteError(c *schema.Collection, err error) error {
 	return err
 }
 
-// Create menyimpan record baru.
-func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[string]any, superuser bool) (Record, error) {
+// Create menyimpan record baru lalu memeriksa rule create terhadap baris barunya, dalam satu
+// transaksi (PRD 2.3): INSERT → SELECT ... WHERE id = $n AND <rule>. Bila baris baru tidak
+// lolos, transaksi di-ROLLBACK dan ErrForbidden dikembalikan: tidak ada yang tersimpan.
+func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[string]any, superuser bool, check Cond) (Record, error) {
+	if check.none() {
+		return nil, ErrForbidden
+	}
 	values, errs := prepare(c, body, true, superuser)
 	if errs != nil {
 		return nil, errs
@@ -595,15 +602,48 @@ func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[str
 	} else {
 		q += ` (` + strings.Join(cols, ", ") + `) VALUES (` + strings.Join(marks, ", ") + `)`
 	}
-	rows, err := s.Pool.Query(ctx, q+` RETURNING `+selectList(c), args...)
+	var rec Record
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		var id string
+		if err := tx.QueryRow(ctx, q+` RETURNING id::text`, args...).Scan(&id); err != nil {
+			return translateWriteError(c, err)
+		}
+		rows, err := tx.Query(ctx,
+			`SELECT `+selectList(c)+` FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+check.param(1)+` AND `+check.sql(),
+			append(append([]any{}, check.Args...), id)...)
+		if err != nil {
+			return err
+		}
+		items, err := scanRecords(rows)
+		if err != nil {
+			return err
+		}
+		if len(items) == 0 {
+			return ErrForbidden // ROLLBACK
+		}
+		rec = items[0]
+		return nil
+	})
 	if err != nil {
-		return nil, translateWriteError(c, err)
+		return nil, err
 	}
-	items, err := scanRecords(rows)
-	if err != nil {
-		return nil, translateWriteError(c, err)
+	return rec, nil
+}
+
+// ValidateShape memeriksa ?fields= dan ?expand= sebelum operasi tulis dijalankan.
+func ValidateShape(c *schema.Collection, fields, expandNames []string) error {
+	return validateProjection(c, ListQuery{Fields: fields, Expand: expandNames})
+}
+
+// Shape menerapkan ?fields= dan ?expand= pada satu record hasil tulis.
+func (s *Service) Shape(ctx context.Context, c *schema.Collection, rec Record, fields, expandNames []string, allow Expander) (Record, error) {
+	if err := validateProjection(c, ListQuery{Fields: fields, Expand: expandNames}); err != nil {
+		return nil, err
 	}
-	return items[0], nil
+	if err := s.expand(ctx, c, []Record{rec}, expandNames, allow); err != nil {
+		return nil, err
+	}
+	return project(rec, fields), nil
 }
 
 // Update mengubah sebagian field record.

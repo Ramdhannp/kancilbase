@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1
+# Image KancilBase: satu binary statis + folder migrations. Build:
+#   docker build -t kancilbase --build-arg VERSION=v0.1.0 .
+
+# 1) Admin UI (Vite). Hasilnya ui/dist, disalin ke tahap Go.
+FROM node:22-alpine AS ui
+WORKDIR /src/ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY ui/ ./
+RUN npm run build
+
+# 2) Binary Go statis (tanpa cgo), jadi bisa jalan di image runtime minimal.
+FROM golang:1.24-alpine AS build
+WORKDIR /src
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ cmd/
+COPY internal/ internal/
+COPY --from=ui /src/ui/dist ui/dist
+ARG VERSION=dev
+RUN go build -trimpath -ldflags "-s -w -X github.com/Ramdhannp/kancilbase/internal/cli.Version=${VERSION}" \
+      -o /out/kancil ./cmd/kancil
+
+# 3) Runtime: alpine kecil + sertifikat CA (OAuth2 ke Google/GitHub) + wget untuk healthcheck.
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates tzdata \
+ && addgroup -S -g 1000 kancil && adduser -S -D -H -u 1000 -G kancil kancil \
+ && mkdir -p /app/migrations /app/kb_hooks && chown -R kancil:kancil /app
+COPY --from=build /out/kancil /usr/local/bin/kancil
+WORKDIR /app
+# Image proyek menambahkan migrasinya sendiri (lihat docs/docker.md):
+#   FROM kancilbase
+#   COPY --chown=kancil:kancil migrations/ /app/migrations/
+USER kancil
+ENV KANCIL_HTTP=:8090 \
+    KANCIL_MIGRATIONS_DIR=/app/migrations \
+    KANCIL_HOOKS_DIR=/app/kb_hooks
+EXPOSE 8090
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
+  CMD wget -q -O /dev/null http://127.0.0.1:8090/api/health || exit 1
+ENTRYPOINT ["kancil"]
+CMD ["serve"]

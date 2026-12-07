@@ -7,3 +7,6 @@
 # Binary hasil build
 /kancil
 /dist/
+
+# Data Postgres lokal kancil dev
+/kb_data/

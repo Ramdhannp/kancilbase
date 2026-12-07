@@ -1,0 +1,12 @@
+.git
+.claude
+.bikinpakeai
+.bikinpakeaiignore
+**/node_modules
+ui/dist
+ui/tsconfig.tsbuildinfo
+kb_data
+/kancil
+/dist
+*.log
+.env*

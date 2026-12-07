@@ -4,6 +4,7 @@ import { initialCollections, initialRuleLogs } from "@/data/mock";
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
+import { MigrationsPage } from "@/components/MigrationsPage";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
 import { CollectionFormDialog, type CollectionFormMode, type CollectionFormResult } from "@/components/CollectionFormDialog";
@@ -31,7 +32,10 @@ const typeLabel = { base: "base", auth: "auth", view: "view" } as const;
 let nextId = 1;
 
 function pageFromHash(): Page {
-  return window.location.hash.startsWith("#/api-explorer") ? "api-explorer" : "collections";
+  const h = window.location.hash;
+  if (h.startsWith("#/api-explorer")) return "api-explorer";
+  if (h.startsWith("#/migrations")) return "migrations";
+  return "collections";
 }
 
 export default function App() {
@@ -99,7 +103,9 @@ export default function App() {
     <div className="flex h-full overflow-hidden">
       <AppSidebar page={page} open={menuOpen} onClose={() => setMenuOpen(false)} />
 
-      {page === "api-explorer" ? (
+      {page === "migrations" ? (
+        <MigrationsPage onOpenMenu={() => setMenuOpen(true)} />
+      ) : page === "api-explorer" ? (
         <ApiExplorer collections={collections} onCollectionsChange={setCollections} onOpenMenu={() => setMenuOpen(true)} />
       ) : (
         <>

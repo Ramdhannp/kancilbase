@@ -559,20 +559,16 @@ func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[str
 	if errs != nil {
 		return nil, errs
 	}
-	cols := make([]string, 0, len(values))
-	marks := make([]string, 0, len(values))
-	args := make([]any, 0, len(values))
-	for col, v := range values {
-		args = append(args, v)
-		cols = append(cols, schema.Ident(col))
-		marks = append(marks, fmt.Sprintf("$%d", len(args)))
-	}
-	q := `INSERT INTO ` + schema.Ident(c.Name)
-	if len(cols) == 0 {
-		q += ` DEFAULT VALUES`
-	} else {
-		q += ` (` + strings.Join(cols, ", ") + `) VALUES (` + strings.Join(marks, ", ") + `)`
-	}
+	q, args := insertSQL(c, values)
+	return s.insertChecked(ctx, c, q, args, check, false)
+}
+
+// errSimulated menandai rollback yang disengaja pada simulasi.
+var errSimulated = errors.New("simulasi")
+
+// insertChecked: INSERT → SELECT dengan rule dalam satu transaksi. simulate=true selalu
+// me-ROLLBACK (dipakai uji akses), sehingga hasilnya sama persis dengan request sungguhan.
+func (s *Service) insertChecked(ctx context.Context, c *schema.Collection, q string, args []any, check Cond, simulate bool) (Record, error) {
 	var rec Record
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		var id string
@@ -593,12 +589,105 @@ func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[str
 			return ErrForbidden // ROLLBACK
 		}
 		rec = items[0]
+		if simulate {
+			return errSimulated
+		}
 		return nil
 	})
+	if errors.Is(err, errSimulated) {
+		return rec, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	return rec, nil
+}
+
+// SimulateCreate menjalankan create sungguhan (validasi, constraint, rule create pada baris
+// baru) lalu selalu ROLLBACK: tidak ada yang tersimpan. Hasilnya ErrForbidden bila rule
+// menolak, FieldErrors bila data tidak valid, atau record yang akan dibuat.
+func (s *Service) SimulateCreate(ctx context.Context, c *schema.Collection, body map[string]any, superuser bool, check Cond) (Record, error) {
+	if check.none() {
+		return nil, ErrForbidden
+	}
+	values, errs := prepare(c, body, true, superuser)
+	if errs != nil {
+		return nil, errs
+	}
+	q, args := insertSQL(c, values)
+	return s.insertChecked(ctx, c, q, args, check, true)
+}
+
+func insertSQL(c *schema.Collection, values map[string]any) (string, []any) {
+	cols := make([]string, 0, len(values))
+	for col := range values {
+		cols = append(cols, col)
+	}
+	sort.Strings(cols)
+	marks := make([]string, 0, len(cols))
+	args := make([]any, 0, len(cols))
+	quoted := make([]string, 0, len(cols))
+	for _, col := range cols {
+		args = append(args, values[col])
+		quoted = append(quoted, schema.Ident(col))
+		marks = append(marks, fmt.Sprintf("$%d", len(args)))
+	}
+	q := `INSERT INTO ` + schema.Ident(c.Name)
+	if len(cols) == 0 {
+		return q + ` DEFAULT VALUES`, args
+	}
+	return q + ` (` + strings.Join(quoted, ", ") + `) VALUES (` + strings.Join(marks, ", ") + `)`, args
+}
+
+// Matches memeriksa apakah record id ada dan memenuhi kondisi (dipakai simulasi rule
+// view/update/delete: sama dengan WHERE id = $n AND <rule> pada operasi sungguhan).
+func (s *Service) Matches(ctx context.Context, c *schema.Collection, id string, cond Cond) (bool, error) {
+	if !IsUUID(id) || cond.none() {
+		return false, nil
+	}
+	var ok bool
+	err := s.Pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+cond.param(1)+` AND `+cond.sql()+`)`,
+		append(append([]any{}, cond.Args...), id)...).Scan(&ok)
+	return ok, err
+}
+
+// Count menghitung record yang memenuhi kondisi.
+func (s *Service) Count(ctx context.Context, c *schema.Collection, cond Cond) (int64, error) {
+	if cond.none() {
+		return 0, nil
+	}
+	var n int64
+	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+cond.sql(), cond.Args...).Scan(&n)
+	return n, err
+}
+
+// LoadAuth membaca record auth lengkap (termasuk field hidden) untuk dipakai sebagai
+// @request.auth.* di server. Hasilnya tidak pernah dikirim ke client.
+func (s *Service) LoadAuth(ctx context.Context, c *schema.Collection, id string) (Record, error) {
+	if !IsUUID(id) {
+		return nil, ErrNotFound
+	}
+	cols := make([]string, 0, len(c.Fields))
+	for _, f := range c.Fields {
+		col := schema.Ident(f.Name)
+		if f.Name == "id" || f.Type == schema.FieldRelation {
+			col += "::text"
+		}
+		cols = append(cols, col+" AS "+schema.Ident(f.Name))
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT `+strings.Join(cols, ", ")+` FROM `+schema.Ident(c.Name)+` WHERE id = $1`, id)
+	if err != nil {
+		return nil, err
+	}
+	items, err := scanRecords(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, ErrNotFound
+	}
+	return items[0], nil
 }
 
 // ValidateShape memeriksa ?fields= dan ?expand= sebelum operasi tulis dijalankan.

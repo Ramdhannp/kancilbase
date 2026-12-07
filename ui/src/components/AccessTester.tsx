@@ -87,16 +87,22 @@ export function simulate(
 
   if (!record) return { status: 404, summary: "Record tidak ada.", steps };
   const view = check(rules.view, { ...base, record }, "rule view");
-  steps.push(view.step);
-  if (view.needsLogin) return { status: 401, summary: "Rule butuh pengguna yang login.", steps };
-  if (!view.pass) return { status: 404, summary: "Tidak lolos rule view, jadi dibalas 404 supaya keberadaan record tidak bocor.", steps };
-  if (op === "view") return { status: 200, summary: "Record boleh dilihat.", steps };
+  if (op === "view") {
+    steps.push(view.step);
+    if (view.needsLogin) return { status: 401, summary: "Rule butuh pengguna yang login.", steps };
+    if (!view.pass) return { status: 404, summary: "Tidak lolos rule view, jadi dibalas 404 supaya keberadaan record tidak bocor.", steps };
+    return { status: 200, summary: "Record boleh dilihat.", steps };
+  }
 
+  // update/delete: rule operasi dinilai dulu (WHERE id = $1 AND rule); view hanya
+  // menentukan jenis penolakan — sama dengan server.
   const c = check(rules[op], { ...base, record }, `rule ${op}${op === "update" ? " (pada data sebelum diubah)" : ""}`);
   steps.push(c.step);
   if (c.needsLogin) return { status: 401, summary: "Rule butuh pengguna yang login.", steps };
-  if (!c.pass) return { status: 403, summary: `Record terlihat, tapi rule ${op} menolak.`, steps };
-  return { status: OK_STATUS[op], summary: op === "update" ? "Record diperbarui." : "Record dihapus.", steps };
+  if (c.pass) return { status: OK_STATUS[op], summary: op === "update" ? "Record diperbarui." : "Record dihapus.", steps };
+  steps.push(view.step);
+  if (!view.pass) return { status: 404, summary: `Tidak lolos rule ${op} dan rule view, jadi dibalas 404 supaya keberadaan record tidak bocor.`, steps };
+  return { status: 403, summary: `Record terlihat, tapi rule ${op} menolak.`, steps };
 }
 
 interface AccessTesterProps {

@@ -161,14 +161,24 @@ func IsUUID(s string) bool { return uuidPattern.MatchString(s) }
 
 // ---- list ----
 
-// ParseSort mengubah "-created_at,title" menjadi ORDER BY yang aman (hanya field yang terlihat).
+// MaxSortFields membatasi jumlah kolom pengurutan per request.
+const MaxSortFields = 8
+
+// ParseSort mengubah "-created_at,title" menjadi ORDER BY yang aman: "-" = turun, "+"/tanpa
+// tanda = naik, beberapa kolom dipisah koma dan diterapkan berurutan. Hanya field yang
+// terlihat (bukan hidden) yang boleh dipakai; "@random" mengacak urutan. Nilai kosong (null)
+// selalu di akhir di kedua arah, dan id ditambahkan sebagai pemecah seri agar pagination stabil.
 func ParseSort(c *schema.Collection, sort string) (string, error) {
 	visible := map[string]bool{}
 	for _, f := range visibleFields(c) {
 		visible[f.Name] = true
 	}
+	invalid := func(format string, a ...any) error {
+		return &schema.ValidationError{Field: "sort", Message: fmt.Sprintf(format, a...)}
+	}
 	var parts []string
-	hasID := false
+	seen := map[string]bool{}
+	hasID, random := false, false
 	for _, item := range strings.Split(sort, ",") {
 		item = strings.TrimSpace(item)
 		if item == "" {
@@ -176,23 +186,38 @@ func ParseSort(c *schema.Collection, sort string) (string, error) {
 		}
 		dir := "ASC"
 		if strings.HasPrefix(item, "-") {
-			dir, item = "DESC", item[1:]
+			dir, item = "DESC", strings.TrimSpace(item[1:])
 		} else if strings.HasPrefix(item, "+") {
-			item = item[1:]
+			item = strings.TrimSpace(item[1:])
+		}
+		if item == "@random" {
+			if random {
+				return "", invalid("“@random” hanya boleh sekali.")
+			}
+			random = true
+			parts = append(parts, "random()")
+			continue
 		}
 		if !visible[item] {
-			return "", &schema.ValidationError{Field: "sort", Message: fmt.Sprintf("Tidak bisa mengurutkan berdasarkan “%s”.", item)}
+			return "", invalid("Tidak bisa mengurutkan berdasarkan “%s”.", item)
 		}
+		if seen[item] {
+			return "", invalid("Field “%s” disebut lebih dari sekali di sort.", item)
+		}
+		seen[item] = true
 		if item == "id" {
 			hasID = true
 		}
-		parts = append(parts, schema.Ident(item)+" "+dir+" NULLS LAST")
+		parts = append(parts, Alias+"."+schema.Ident(item)+" "+dir+" NULLS LAST")
+	}
+	if len(parts) > MaxSortFields {
+		return "", invalid("Maksimal %d kolom pengurutan.", MaxSortFields)
 	}
 	if len(parts) == 0 {
-		parts = append(parts, schema.Ident("created_at")+" DESC")
+		parts = append(parts, Alias+"."+schema.Ident("created_at")+" DESC")
 	}
-	if !hasID {
-		parts = append(parts, schema.Ident("id")+" ASC") // tie-breaker agar pagination stabil
+	if !hasID && !random {
+		parts = append(parts, Alias+"."+schema.Ident("id")+" ASC") // tie-breaker agar pagination stabil
 	}
 	return strings.Join(parts, ", "), nil
 }

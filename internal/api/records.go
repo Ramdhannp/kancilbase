@@ -47,6 +47,20 @@ func (s *Server) rule(r *http.Request, c *schema.Collection, rule *string, body 
 	}, args)
 }
 
+// preCheckLogin menjalankan pre-check rule sebelum body dibaca atau divalidasi: pemanggil
+// anonim yang ditolak hanya karena belum login langsung dibalas 401 (PRD 2.3).
+func (s *Server) preCheckLogin(w http.ResponseWriter, r *http.Request, c *schema.Collection, rule *string) bool {
+	if !s.anonymous(r) {
+		return true
+	}
+	var args filter.Args
+	if s.rule(r, c, rule, nil, &args).Verdict == rules.NeedsLogin {
+		s.handleError(w, r, errUnauthorized)
+		return false
+	}
+	return true
+}
+
 func (s *Server) rules() *rules.Engine {
 	s.rulesOnce.Do(func() {
 		if s.Rules == nil {
@@ -192,7 +206,7 @@ func (s *Server) viewRecord(w http.ResponseWriter, r *http.Request) {
 // transaksi (boleh memakai @request.body.*); gagal → 403 dan tidak ada yang tersimpan.
 func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.collectionFor(w, r)
-	if !ok {
+	if !ok || !s.preCheckLogin(w, r, c, c.Rules.Create) {
 		return
 	}
 	var body map[string]any
@@ -257,7 +271,7 @@ func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c *schema.Col
 // Gagal: belum login padahal rule butuh login → 401; tanpa akses view → 404; selain itu 403.
 func (s *Server) updateRecord(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.collectionFor(w, r)
-	if !ok {
+	if !ok || !s.preCheckLogin(w, r, c, c.Rules.Update) {
 		return
 	}
 	var body map[string]any

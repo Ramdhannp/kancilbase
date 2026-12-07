@@ -162,6 +162,7 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.Is(err, records.ErrReferenced):
 		writeError(w, http.StatusConflict, err.Error(), nil)
 	case errors.Is(err, errUnauthorized):
+		w.Header().Set("WWW-Authenticate", `Bearer realm="kancilbase"`)
 		writeError(w, http.StatusUnauthorized, err.Error(), nil)
 	case errors.Is(err, errRuleDenied):
 		writeError(w, http.StatusForbidden, err.Error(), nil)

@@ -237,3 +237,59 @@ export function recordPreview(data: Record<string, unknown>, max = 3): string {
     .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
     .join(" · ");
 }
+
+// ---- Penyaringan tampilan sesuai akses ----
+
+/** Konteks auth koneksi → subscriber untuk evaluasi rule (record auth tiruan cukup berisi id). */
+export function subscriberFromAuth(a: AuthContext, collections: Collection[]): Subscriber {
+  if (a.kind === "anon") return { kind: "anon" };
+  if (a.kind === "superuser") return { kind: "superuser" };
+  const col = collections.find((c) => c.name === a.collection);
+  const record = col?.records.find((r) => shortId(r.id) === a.recordId) ?? { id: a.recordId };
+  return { kind: "user", record };
+}
+
+export interface AccessDecision {
+  ok: boolean;
+  reason: string;
+}
+
+/** Apakah pemilik konteks auth ini boleh melihat event (rule view pada snapshot), plus alasannya. */
+export function eventAccess(collections: Collection[], ev: Pick<RealtimeEvent, "collection" | "data">, s: Subscriber): AccessDecision {
+  if (s.kind === "superuser") return { ok: true, reason: "Superuser melewati rule." };
+  const col = collections.find((c) => c.name === ev.collection);
+  if (!col) return { ok: false, reason: `Collection ${ev.collection} tidak dikenal.` };
+  const rule = col.rules.view;
+  if (rule === null) return { ok: false, reason: "Rule view terkunci: hanya superuser." };
+  if (rule.trim() === "@public") return { ok: true, reason: "Rule view publik." };
+  const ok = receivesEvent(collections, ev, s);
+  const who = s.kind === "anon" ? "tanpa login" : "untuk pengguna ini";
+  return { ok, reason: ok ? `Rule view “${rule}” lolos ${who}.` : `Rule view “${rule}” tidak lolos ${who}.` };
+}
+
+export interface GroupDecision extends AccessDecision {
+  key: string;
+  auth: AuthContext;
+  connections: number;
+}
+
+/** Keputusan fan-out per kelompok konteks auth untuk koneksi yang berlangganan topik event ini. */
+export function groupDecisions(collections: Collection[], ev: RealtimeEvent, conns: RealtimeConnection[]): GroupDecision[] {
+  const subscribed = conns.filter((c) => c.topics.some((t) => matchesTopic(t, ev)));
+  return groupByAuth(subscribed).map((g) => ({
+    key: g.key,
+    auth: g.auth,
+    connections: g.connections.length,
+    ...eventAccess(collections, ev, subscriberFromAuth(g.auth, collections)),
+  }));
+}
+
+/** Field hidden collection ini; serializer membuangnya sebelum snapshot masuk outbox. */
+export function hiddenFields(collections: Collection[], collection: string): string[] {
+  return collections.find((c) => c.name === collection)?.fields.filter((f) => f.hidden).map((f) => f.name) ?? [];
+}
+
+export function sanitizeSnapshot(collections: Collection[], collection: string, data: Record<string, unknown>): Record<string, unknown> {
+  const hidden = new Set(hiddenFields(collections, collection));
+  return Object.fromEntries(Object.entries(data).filter(([k]) => !hidden.has(k)));
+}

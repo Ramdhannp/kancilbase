@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Filter, Layers, Menu, Pause, Play, Radio, Server, Users, Zap, type LucideIcon } from "lucide-react";
+import { ChevronRight, EyeOff, Filter, Lock, Layers, Menu, Pause, Play, Radio, Server, Users, Zap, type LucideIcon } from "lucide-react";
 import {
   realtimeConnections,
   realtimeEvents,
@@ -13,7 +13,7 @@ import {
 } from "@/data/realtime";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { authLabel, durationSince, eventsPerMinute, groupByAuth, applyFeedEvent, dismissDeleted, emptyFeed, recordPreview, matchesTopic, receivesEvent, type FeedState, subscriberAuth, type Subscriber } from "@/lib/realtime";
+import { authLabel, durationSince, eventsPerMinute, groupByAuth, applyFeedEvent, authKey, dismissDeleted, emptyFeed, eventAccess, groupDecisions, hiddenFields, recordPreview, sanitizeSnapshot, subscriberFromAuth, type AccessDecision, matchesTopic, receivesEvent, type FeedState, subscriberAuth, type Subscriber } from "@/lib/realtime";
 import { SubscriptionPanel } from "@/components/SubscriptionPanel";
 import { LiveFeed } from "@/components/LiveFeed";
 import type { Collection } from "@/data/types";
@@ -62,10 +62,24 @@ export function AuthBadge({ auth }: { auth: AuthContext }) {
   );
 }
 
-function EventRow({ ev, open, onToggle, fresh }: { ev: RealtimeEvent; open: boolean; onToggle: () => void; fresh: boolean }) {
+interface EventRowProps {
+  ev: RealtimeEvent;
+  open: boolean;
+  onToggle: () => void;
+  fresh: boolean;
+  collections: Collection[];
+  connections: RealtimeConnection[];
+  /** Keputusan akses untuk identitas "Lihat sebagai" (tidak ada = tampilan admin). */
+  access?: AccessDecision;
+}
+
+function EventRow({ ev, open, onToggle, fresh, collections, connections, access }: EventRowProps) {
   const meta = ACTION_META[ev.action];
+  const blocked = access && !access.ok;
+  const hidden = hiddenFields(collections, ev.collection);
+  const decisions = open ? groupDecisions(collections, ev, connections) : [];
   return (
-    <li className={cn("border-b border-border last:border-b-0", fresh && "bg-primary-soft/40")}>
+    <li className={cn("border-b border-border last:border-b-0", fresh && !blocked && "bg-primary-soft/40", blocked && "bg-surface-muted/60 text-fg-muted")}>
       <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-surface-muted">
         <ChevronRight className={cn("size-3.5 shrink-0 text-fg-muted transition-transform", open && "rotate-90")} aria-hidden="true" />
         <span className="w-16 shrink-0 font-mono text-fg-muted">{fmtTime(ev.at)}</span>
@@ -76,7 +90,14 @@ function EventRow({ ev, open, onToggle, fresh }: { ev: RealtimeEvent; open: bool
           <span className="font-mono">
             {ev.collection}/<span className="text-fg-muted">{ev.recordId}</span>
           </span>
-          {ev.action === "delete" && <span className="ml-2 text-fg-muted">data terakhir: {recordPreview(ev.data, 2)}</span>}
+          {blocked ? (
+            <span className="ml-2 inline-flex items-center gap-1 text-danger">
+              <Lock className="size-3" aria-hidden="true" />
+              disaring: isi tidak dikirim
+            </span>
+          ) : (
+            ev.action === "delete" && <span className="ml-2 text-fg-muted">data terakhir: {recordPreview(ev.data, 2)}</span>
+          )}
         </span>
         <span className="shrink-0 font-mono text-fg-muted" title="Terkirim / disaring rule view">
           → {ev.delivered}
@@ -97,17 +118,51 @@ function EventRow({ ev, open, onToggle, fresh }: { ev: RealtimeEvent; open: bool
               {ev.delivered} koneksi{ev.filtered > 0 && <span className="text-danger"> · {ev.filtered} disaring rule view</span>}
             </dd>
           </dl>
+          {access && (
+            <p className={cn("flex items-center gap-1.5 rounded-md px-2.5 py-1.5", access.ok ? "bg-primary-soft text-primary" : "bg-danger-soft text-danger")}>
+              {access.ok ? <Filter className="size-3.5" aria-hidden="true" /> : <Lock className="size-3.5" aria-hidden="true" />}
+              {access.ok ? "Diterima" : "Tidak diterima"}: {access.reason}
+            </p>
+          )}
+          {decisions.length > 0 && (
+            <div>
+              <p className="mb-1 font-medium">Keputusan per kelompok auth (koneksi aktif sekarang)</p>
+              <ul className="divide-y divide-border rounded-md border border-border">
+                {decisions.map((d) => (
+                  <li key={d.key} className="flex items-center gap-2 px-2.5 py-1.5">
+                    <AuthBadge auth={d.auth} />
+                    <span className="text-fg-muted">{d.connections} koneksi</span>
+                    <span className={cn("ml-auto text-right", d.ok ? "text-primary" : "text-danger")}>
+                      {d.ok ? "dikirim" : "disaring"} · <span className="text-fg-muted">{d.reason}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {blocked ? (
+            <p className="rounded-md border border-dashed border-border px-2.5 py-3 text-center">Isi record tidak ditampilkan karena identitas ini tidak berhak melihatnya.</p>
+          ) : (
+          <>
           {ev.action === "delete" && (
             <p className="font-medium text-danger">Snapshot terakhir sebelum DELETE, dibaca dari _realtime_outbox #{ev.outboxId}:</p>
           )}
           <pre className="overflow-auto rounded-md bg-sidebar p-2.5 font-mono text-[11px] leading-relaxed text-sidebar-text">
-            {JSON.stringify({ action: ev.action, record: ev.data }, null, 2)}
+            {JSON.stringify({ action: ev.action, record: sanitizeSnapshot(collections, ev.collection, ev.data) }, null, 2)}
           </pre>
+          {hidden.length > 0 && (
+            <p className="flex items-center gap-1 text-fg-muted">
+              <EyeOff className="size-3.5" aria-hidden="true" />
+              Field hidden tidak pernah ikut, termasuk untuk superuser: <span className="font-mono">{hidden.join(", ")}</span>
+            </p>
+          )}
           {ev.action === "delete" && (
             <p className="text-fg-muted">
               Snapshot dicatat di transaksi yang sama sebelum baris dihapus, jadi subscriber tetap menerima data lengkap walau barisnya sudah hilang. Rule view
               dievaluasi pada snapshot ini; baris outbox dibersihkan setelah TTL.
             </p>
+          )}
+          </>
           )}
         </div>
       )}
@@ -155,6 +210,8 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
   const [openId, setOpenId] = useState<number | null>(null);
   const [freshId, setFreshId] = useState<number | null>(null);
   const [collection, setCollection] = useState("all");
+  const [viewAs, setViewAs] = useState("admin");
+  const [showFiltered, setShowFiltered] = useState(true);
 
   const [test, setTest] = useState<{ id: string; subscriber: Subscriber } | null>(null);
   const [feed, setFeed] = useState<FeedState>(emptyFeed);
@@ -203,7 +260,19 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
   const topicCount = connections.reduce((n, c) => n + c.topics.length, 0);
   const rate = eventsPerMinute(events, now);
   const collections = [...new Set(events.map((e) => e.collection))].sort();
-  const visible = collection === "all" ? events : events.filter((e) => e.collection === collection);
+  // Identitas untuk "Lihat sebagai": kelompok auth koneksi aktif, ditambah anonim & superuser.
+  const viewers = useMemo(() => {
+    const list: AuthContext[] = [{ kind: "anon" }, ...groups.map((g) => g.auth).filter((a) => a.kind === "record"), { kind: "superuser", email: "admin@contoh.id" }];
+    return list.filter((a, i) => list.findIndex((b) => authKey(b) === authKey(a)) === i);
+  }, [groups]);
+  const viewer = viewers.find((a) => authKey(a) === viewAs);
+  const viewerSub = viewer ? subscriberFromAuth(viewer, allCollections) : null;
+  const rows = (collection === "all" ? events : events.filter((e) => e.collection === collection)).map((ev) => ({
+    ev,
+    access: viewerSub ? eventAccess(allCollections, ev, viewerSub) : undefined,
+  }));
+  const hiddenCount = rows.filter((r) => r.access && !r.access.ok).length;
+  const visible = showFiltered ? rows : rows.filter((r) => !r.access || r.access.ok);
   const delivered = events.reduce((n, e) => n + e.delivered, 0);
   const filtered = events.reduce((n, e) => n + e.filtered, 0);
 
@@ -317,6 +386,17 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
                 {paused ? "dijeda" : "live"}
               </span>
               <label className="ml-auto flex items-center gap-1.5 text-xs text-fg-muted">
+                Lihat sebagai
+                <select value={viewAs} onChange={(e) => setViewAs(e.target.value)} className="h-7 max-w-44 rounded-md border border-border bg-surface px-1.5 font-mono text-xs text-fg">
+                  <option value="admin">semua event (admin)</option>
+                  {viewers.map((a) => (
+                    <option key={authKey(a)} value={authKey(a)}>
+                      {authLabel(a)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-1.5 text-xs text-fg-muted">
                 Collection
                 <select value={collection} onChange={(e) => setCollection(e.target.value)} className="h-7 rounded-md border border-border bg-surface px-1.5 font-mono text-xs text-fg">
                   <option value="all">semua</option>
@@ -328,12 +408,35 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
                 </select>
               </label>
             </div>
+            {viewer && (
+              <div className="flex flex-wrap items-center gap-2 border-b border-border bg-info-soft/50 px-3 py-1.5 text-xs">
+                <span>
+                  Menampilkan event seperti yang diterima <span className="font-mono font-medium">{authLabel(viewer)}</span>:{" "}
+                  {rows.length - hiddenCount} diterima, {hiddenCount} disaring rule view.
+                </span>
+                <label className="ml-auto flex items-center gap-1 text-fg-muted">
+                  <input type="checkbox" checked={showFiltered} onChange={(e) => setShowFiltered(e.target.checked)} className="accent-primary" />
+                  Tampilkan yang disaring
+                </label>
+              </div>
+            )}
             {visible.length === 0 ? (
-              <p className="px-3 py-8 text-center text-xs text-fg-muted">Belum ada event untuk collection ini.</p>
+              <p className="px-3 py-8 text-center text-xs text-fg-muted">
+                {rows.length === 0 ? "Belum ada event untuk collection ini." : "Semua event disaring untuk identitas ini."}
+              </p>
             ) : (
               <ol aria-live={paused ? "off" : "polite"} className="max-h-[32rem] overflow-auto">
-                {visible.map((ev) => (
-                  <EventRow key={ev.outboxId} ev={ev} fresh={ev.outboxId === freshId} open={openId === ev.outboxId} onToggle={() => setOpenId((o) => (o === ev.outboxId ? null : ev.outboxId))} />
+                {visible.map(({ ev, access }) => (
+                  <EventRow
+                    key={ev.outboxId}
+                    ev={ev}
+                    access={access}
+                    collections={allCollections}
+                    connections={connections}
+                    fresh={ev.outboxId === freshId}
+                    open={openId === ev.outboxId}
+                    onToggle={() => setOpenId((o) => (o === ev.outboxId ? null : ev.outboxId))}
+                  />
                 ))}
               </ol>
             )}

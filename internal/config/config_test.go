@@ -20,6 +20,9 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !cfg.WarnRuleDrift {
+		t.Error("warnRuleDrift defaults to true")
+	}
 	if cfg.Env != "dev" || cfg.MigrationsDir != filepath.Join(wd, "migrations") || cfg.MigrationsDirSource != "default" || !cfg.WriteMigrationFiles || cfg.ConfigFile != "" {
 		t.Errorf("defaults: %+v", cfg)
 	}
@@ -110,5 +113,18 @@ func TestReadMigrationsFromCustomDir(t *testing.T) {
 	migs, err := cfg.Migrations()
 	if err != nil || len(migs) != 2 || migs[0].Name != "0001_a.sql" {
 		t.Fatalf("read: %+v %v", migs, err)
+	}
+}
+
+func TestLoadWarnRuleDrift(t *testing.T) {
+	wd := t.TempDir()
+	_ = os.WriteFile(filepath.Join(wd, "kancil.json"), []byte(`{"warnRuleDrift": false}`), 0o644)
+	cfg, err := config.Load(config.Flags{}, nil, wd)
+	if err != nil || cfg.WarnRuleDrift {
+		t.Fatalf("file: %+v %v", cfg, err)
+	}
+	cfg, err = config.Load(config.Flags{}, envMap(map[string]string{"KANCIL_WARN_RULE_DRIFT": "true"}), wd)
+	if err != nil || !cfg.WarnRuleDrift {
+		t.Fatalf("env: %+v %v", cfg, err)
 	}
 }

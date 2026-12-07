@@ -2,7 +2,8 @@
 //
 // Urutan prioritas (yang pertama terisi menang):
 //  1. flag baris perintah (--env, --migrations-dir)
-//  2. variabel lingkungan (KANCIL_ENV, KANCIL_MIGRATIONS_DIR, KANCIL_WRITE_MIGRATIONS)
+//  2. variabel lingkungan (KANCIL_ENV, KANCIL_MIGRATIONS_DIR, KANCIL_WRITE_MIGRATIONS,
+//     KANCIL_WARN_RULE_DRIFT)
 //  3. file kancil.json di folder kerja (atau KANCIL_CONFIG)
 //  4. bawaan: dev, ./migrations
 //
@@ -41,6 +42,8 @@ type Config struct {
 	MigrationsDirSource string `json:"migrationsDirSource"`
 	// WriteMigrationFiles: mode dev menulis setiap perubahan skema sebagai file migrasi.
 	WriteMigrationFiles bool `json:"writeMigrationFiles"`
+	// WarnRuleDrift: saat startup, peringatkan rule di database yang berbeda dari file migrasi.
+	WarnRuleDrift bool `json:"warnRuleDrift"`
 	// ConfigFile: path kancil.json yang dibaca, bila ada.
 	ConfigFile string `json:"configFile,omitempty"`
 }
@@ -64,6 +67,7 @@ type fileConfig struct {
 	Env                 string `json:"env"`
 	MigrationsDir       string `json:"migrationsDir"`
 	WriteMigrationFiles *bool  `json:"writeMigrationFiles"`
+	WarnRuleDrift       *bool  `json:"warnRuleDrift"`
 }
 
 // Error menjelaskan konfigurasi yang tidak valid beserta asalnya.
@@ -91,7 +95,7 @@ func Load(f Flags, getenv func(string) (string, bool), workDir string) (Config, 
 		workDir = abs
 	}
 
-	cfg := Config{Env: EnvDev, WriteMigrationFiles: true}
+	cfg := Config{Env: EnvDev, WriteMigrationFiles: true, WarnRuleDrift: true}
 
 	// 3. File konfigurasi.
 	var fc fileConfig
@@ -162,6 +166,16 @@ func Load(f Flags, getenv func(string) (string, bool), workDir string) (Config, 
 			return Config{}, &Error{Source: "KANCIL_WRITE_MIGRATIONS", Msg: "harus true atau false"}
 		}
 		cfg.WriteMigrationFiles = on
+	}
+	if fc.WarnRuleDrift != nil {
+		cfg.WarnRuleDrift = *fc.WarnRuleDrift
+	}
+	if v := env("KANCIL_WARN_RULE_DRIFT"); v != "" {
+		on, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, &Error{Source: "KANCIL_WARN_RULE_DRIFT", Msg: "harus true atau false"}
+		}
+		cfg.WarnRuleDrift = on
 	}
 	if cfg.Env != EnvDev {
 		cfg.WriteMigrationFiles = false

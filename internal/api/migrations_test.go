@@ -178,3 +178,28 @@ func TestRuleDriftEndpoint(t *testing.T) {
 		t.Fatalf("drift: %d %v", code, body)
 	}
 }
+
+func TestStartupReportEndpoint(t *testing.T) {
+	e := newEnv(t)
+	dir := t.TempDir()
+	e.api.MigrationsDir = dir
+	if err := os.WriteFile(filepath.Join(dir, "0001_x.sql"), []byte("SELECT 1;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep := e.api.RunStartupCheck(context.Background())
+	if len(rep.Pending) != 1 || !rep.RuleDriftChecked {
+		t.Fatalf("startup: %+v", rep)
+	}
+	code, body := e.do("GET", "/api/admin/migrations/startup-report", nil)
+	if code != 200 || len(body["pending"].([]any)) != 1 || len(body["warnings"].([]any)) != 1 {
+		t.Fatalf("report: %d %v", code, body)
+	}
+	// Rule diubah setelah startup: baru terlihat setelah refresh.
+	e.do("PATCH", "/api/admin/collections/users/rules", map[string]any{"rules": map[string]any{"view": "id = @request.auth.id"}})
+	if _, body := e.do("GET", "/api/admin/migrations/startup-report", nil); len(body["ruleDrift"].([]any)) != 0 {
+		t.Errorf("cached report changed: %v", body)
+	}
+	if _, body := e.do("GET", "/api/admin/migrations/startup-report?refresh=true", nil); len(body["ruleDrift"].([]any)) != 1 {
+		t.Errorf("refresh: %v", body)
+	}
+}

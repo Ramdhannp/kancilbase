@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"time"
 
+	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
@@ -198,4 +200,37 @@ func (s *Server) ruleDrift(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// RunStartupCheck dijalankan sekali saat server start (setelah migrasi sistem): memeriksa
+// file migrasi yang belum dijalankan dan drift rule, menulis peringatan ke log, dan
+// menyimpan laporannya untuk admin UI. Tidak pernah menghentikan startup.
+func (s *Server) RunStartupCheck(ctx context.Context) *collections.StartupReport {
+	migs, err := s.userMigrations()
+	opts := collections.StartupOptions{WarnRuleDrift: true}
+	if s.Config != nil {
+		opts.WarnRuleDrift = s.Config.WarnRuleDrift
+	}
+	rep := s.Collections.StartupCheck(ctx, migs, opts)
+	if err != nil {
+		msg := "Gagal membaca folder migrasi " + s.migrationsDir() + ": " + err.Error()
+		rep.Warnings = append(rep.Warnings, msg)
+		s.logger().Warn(msg)
+	}
+	s.startupMu.Lock()
+	s.startup = rep
+	s.startupMu.Unlock()
+	return rep
+}
+
+// GET /api/admin/migrations/startup-report?refresh=true — peringatan dari pemeriksaan
+// startup (file migrasi tertunda, drift rule). refresh=true memeriksa ulang sekarang.
+func (s *Server) startupReport(w http.ResponseWriter, r *http.Request) {
+	s.startupMu.RLock()
+	rep := s.startup
+	s.startupMu.RUnlock()
+	if rep == nil || r.URL.Query().Get("refresh") == "true" {
+		rep = s.RunStartupCheck(r.Context())
+	}
+	writeJSON(w, http.StatusOK, rep)
 }

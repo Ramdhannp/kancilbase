@@ -19,7 +19,7 @@ function fakeUuid(seed: number): string {
 }
 
 function fakeDate(seed: number): string {
-  const base = Date.UTC(2026, 9, 1, 8, 0, 0);
+  const base = Date.UTC(2026, 6, 1, 8, 0, 0);
   return new Date(base + seed * 37 * 60 * 60 * 1000 + (seed % 7) * 913_000).toISOString();
 }
 

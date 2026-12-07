@@ -7,12 +7,14 @@ interface DialogProps {
   open: boolean;
   onClose: () => void;
   labelledBy: string;
+  /** center = modal di tengah; sheet = panel dari kanan (untuk form panjang). */
+  variant?: "center" | "sheet";
   className?: string;
   children: ReactNode;
 }
 
 /** Dialog native (<dialog>) yang mengikuti prop `open`; Escape & klik latar menutup. */
-export function Dialog({ open, onClose, labelledBy, className, children }: DialogProps) {
+export function Dialog({ open, onClose, labelledBy, variant = "center", className, children }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -29,7 +31,9 @@ export function Dialog({ open, onClose, labelledBy, className, children }: Dialo
       onClick={(e) => e.target === ref.current && onClose()}
       aria-labelledby={labelledBy}
       className={cn(
-        "m-auto w-[calc(100%-2rem)] max-w-xl rounded-lg border border-border bg-surface p-0 text-fg shadow-xl backdrop:bg-fg/50",
+        "border border-border bg-surface p-0 text-fg shadow-xl backdrop:bg-fg/50",
+        variant === "center" && "m-auto w-[calc(100%-2rem)] max-w-xl rounded-lg",
+        variant === "sheet" && "my-0 mr-0 ml-auto h-dvh max-h-dvh w-full max-w-md border-y-0 border-r-0 open:flex open:flex-col",
         className,
       )}
     >

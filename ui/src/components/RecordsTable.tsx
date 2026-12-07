@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, KeyRound, Plus, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, KeyRound, Plus, Search, Trash2 } from "lucide-react";
 import type { Collection, CollectionRecord, Field, RecordValue } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FieldTypeIcon } from "@/components/FieldTypeIcon";
 import { RecordCell } from "@/components/RecordCell";
+import { RecordFormSheet, type RecordFormMode } from "@/components/RecordFormSheet";
+import { DeleteRecordsDialog } from "@/components/DeleteRecordsDialog";
 import { cn } from "@/lib/utils";
 
 const PER_PAGE_OPTIONS = [10, 25, 50];
@@ -32,7 +34,14 @@ function matchesQuery(record: CollectionRecord, fields: Field[], q: string): boo
   });
 }
 
-export function RecordsTable({ collection }: { collection: Collection }) {
+interface RecordsTableProps {
+  collection: Collection;
+  collections: Collection[];
+  onChange: (updated: Collection) => void;
+  onNotice: (message: string) => void;
+}
+
+export function RecordsTable({ collection, collections, onChange, onNotice }: RecordsTableProps) {
   // Field hidden (mis. password_hash) tidak pernah dikirim API, jadi tidak ditampilkan.
   const columns = useMemo(() => collection.fields.filter((f) => !f.hidden), [collection.fields]);
 
@@ -40,6 +49,9 @@ export function RecordsTable({ collection }: { collection: Collection }) {
   const [sort, setSort] = useState<SortState>({ field: "created_at", dir: "desc" });
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(PER_PAGE_OPTIONS[0]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [formMode, setFormMode] = useState<RecordFormMode | null>(null);
+  const [deleting, setDeleting] = useState<CollectionRecord[] | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -55,6 +67,58 @@ export function RecordsTable({ collection }: { collection: Collection }) {
   const currentPage = Math.min(page, totalPages);
   const start = (currentPage - 1) * perPage;
   const pageRows = filtered.slice(start, start + perPage);
+
+  const pageIds = pageRows.map((r) => r.id);
+  const allOnPageSelected = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
+  const someOnPageSelected = pageIds.some((id) => selected.has(id));
+
+  function toggleRow(id: string) {
+    setSelected((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function togglePage() {
+    setSelected((s) => {
+      const next = new Set(s);
+      for (const id of pageIds) {
+        if (allOnPageSelected) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  }
+
+  // Field hidden bersifat write-only: jangan simpan nilainya di state tampilan.
+  const visibleRecord = (values: Record<string, CollectionRecord[string]>) =>
+    Object.fromEntries(Object.entries(values).filter(([k]) => !collection.fields.find((f) => f.name === k)?.hidden));
+
+  function handleSubmit(values: Record<string, CollectionRecord[string]>, before: CollectionRecord | null) {
+    const now = new Date().toISOString();
+    if (before) {
+      onChange({
+        ...collection,
+        records: collection.records.map((r) => (r.id === before.id ? { ...r, ...visibleRecord(values), updated_at: now } : r)),
+      });
+      onNotice("Record disimpan.");
+    } else {
+      const record: CollectionRecord = { ...visibleRecord(values), id: crypto.randomUUID(), created_at: now, updated_at: now };
+      onChange({ ...collection, records: [record, ...collection.records] });
+      onNotice("Record dibuat.");
+    }
+    setFormMode(null);
+  }
+
+  function handleDelete(ids: Set<string>) {
+    onChange({ ...collection, records: collection.records.filter((r) => !ids.has(r.id)) });
+    setSelected((s) => new Set([...s].filter((id) => !ids.has(id))));
+    onNotice(ids.size === 1 ? "Record dihapus." : `${ids.size} record dihapus.`);
+    setDeleting(null);
+    setFormMode(null);
+  }
 
   function toggleSort(field: string) {
     setSort((s) => (s.field === field ? { field, dir: s.dir === "asc" ? "desc" : "asc" } : { field, dir: "asc" }));
@@ -90,7 +154,18 @@ export function RecordsTable({ collection }: { collection: Collection }) {
           )}
         </p>
         <div className="ml-auto flex items-center gap-2">
-          <Button variant="primary" disabled title="Segera hadir">
+          {selected.size > 0 && (
+            <>
+              <Button variant="ghost" onClick={() => setSelected(new Set())}>
+                Batal pilih
+              </Button>
+              <Button variant="danger" onClick={() => setDeleting(collection.records.filter((r) => selected.has(r.id)))}>
+                <Trash2 aria-hidden="true" />
+                Hapus ({selected.size})
+              </Button>
+            </>
+          )}
+          <Button variant="primary" onClick={() => setFormMode({ kind: "create" })}>
             <Plus aria-hidden="true" />
             Record baru
           </Button>
@@ -102,6 +177,19 @@ export function RecordsTable({ collection }: { collection: Collection }) {
         <table className="w-full border-separate border-spacing-0 text-[13px]">
           <thead>
             <tr>
+              <th scope="col" className="sticky top-0 left-0 z-20 w-10 border-r border-b border-border bg-surface-muted px-3">
+                <input
+                  type="checkbox"
+                  checked={allOnPageSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = someOnPageSelected && !allOnPageSelected;
+                  }}
+                  onChange={togglePage}
+                  disabled={pageIds.length === 0}
+                  aria-label="Pilih semua record di halaman ini"
+                  className="size-3.5 accent-primary align-middle"
+                />
+              </th>
               {columns.map((f) => {
                 const sorted = sort.field === f.name;
                 return (
@@ -139,7 +227,35 @@ export function RecordsTable({ collection }: { collection: Collection }) {
           </thead>
           <tbody>
             {pageRows.map((record) => (
-              <tr key={record.id} className="hover:bg-primary-soft/40">
+              <tr
+                key={record.id}
+                tabIndex={0}
+                onClick={() => setFormMode({ kind: "edit", record })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && e.target === e.currentTarget) {
+                    // Tanpa ini, Enter ikut "menekan" tombol yang langsung fokus di dalam sheet.
+                    e.preventDefault();
+                    setFormMode({ kind: "edit", record });
+                  }
+                }}
+                aria-label={`Ubah record ${record.id}`}
+                className={cn(
+                  "group cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary",
+                  selected.has(record.id) ? "bg-primary-soft/60" : "hover:bg-primary-soft/30",
+                )}
+              >
+                <td
+                  className={cn("sticky left-0 z-[1] border-r border-b border-border px-3", selected.has(record.id) ? "bg-primary-soft" : "bg-surface")}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected.has(record.id)}
+                    onChange={() => toggleRow(record.id)}
+                    aria-label={`Pilih record ${record.id}`}
+                    className="size-3.5 accent-primary align-middle"
+                  />
+                </td>
                 {columns.map((f) => (
                   <td key={f.name} className="border-r border-b border-border px-3 py-2 whitespace-nowrap last:border-r-0">
                     <RecordCell field={f} value={record[f.name]} />
@@ -201,6 +317,16 @@ export function RecordsTable({ collection }: { collection: Collection }) {
           </Button>
         </div>
       </div>
+
+      <RecordFormSheet
+        mode={formMode}
+        collection={collection}
+        collections={collections}
+        onClose={() => setFormMode(null)}
+        onSubmit={handleSubmit}
+        onDelete={(record) => setDeleting([record])}
+      />
+      <DeleteRecordsDialog records={deleting} collection={collection} collections={collections} onClose={() => setDeleting(null)} onConfirm={handleDelete} />
     </div>
   );
 }

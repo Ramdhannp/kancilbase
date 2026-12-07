@@ -5,6 +5,8 @@ import { AccessBadge, CodeBlock, MethodBadge, statusTone } from "@/components/Ap
 import { CopyButton } from "@/components/CopyButton";
 import { FilterSortControls } from "@/components/FilterSortControls";
 import { PageFieldsControls, ResponsePager } from "@/components/PageFieldsControls";
+import { ExpandPicker } from "@/components/ExpandPicker";
+import { ExpandPreview } from "@/components/ExpandPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BASE_URL, buildEndpoints, ruleAccess, type Endpoint } from "@/lib/api";
@@ -113,6 +115,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
   const [response, setResponse] = useState<MockResponse | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [resetKey, setResetKey] = useState(0);
+  const [view, setView] = useState<"json" | "relasi">("json");
 
   // Ganti collection/endpoint → isi ulang contoh request.
   useEffect(() => {
@@ -131,9 +134,9 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
 
   const buildUrl = (q: Record<string, string>) => {
     let path = endpoint.path.replace("{id}", encodeURIComponent(recordId || "{id}"));
-    if (endpoint.id === "list") {
+    if (endpoint.id === "list" || endpoint.id === "view") {
       const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(q)) if (v.trim()) qs.set(k, v.trim());
+      for (const [k, v] of Object.entries(q)) if (v.trim() && (endpoint.id === "list" || k === "expand")) qs.set(k, v.trim());
       const s = qs.toString();
       if (s) path += `?${s}`;
     }
@@ -165,6 +168,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
 
   const responseText = response?.body == null ? "" : JSON.stringify(response.body, null, 2);
   const bytes = new TextEncoder().encode(responseText).length;
+  const canPreview = response !== null && response.status === 200 && (endpoint.id === "list" || endpoint.id === "view");
   const listMeta =
     endpoint.id === "list" && response?.status === 200 && response.body && typeof response.body === "object" && "totalPages" in response.body
       ? (response.body as { page: number; totalPages: number; totalItems: number })
@@ -330,9 +334,13 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                     onSortChange={(sort) => setQuery((q) => ({ ...q, sort }))}
                   />
                   <div className="border-t border-border pt-4">
-                    <PageFieldsControls collection={collection} query={query} onChange={(patch) => setQuery((q) => ({ ...q, ...patch }))} />
+                    <PageFieldsControls collection={collection} collections={collections} query={query} onChange={(patch) => setQuery((q) => ({ ...q, ...patch }))} />
                   </div>
                 </div>
+              )}
+
+              {endpoint.id === "view" && (
+                <ExpandPicker collection={collection} collections={collections} value={query.expand} onChange={(expand) => setQuery((q) => ({ ...q, expand }))} />
               )}
 
               {hasBody && (
@@ -403,7 +411,24 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                       }}
                     />
                   )}
-                  {responseText ? (
+                  {responseText && canPreview && (
+                    <div className="inline-flex rounded-md border border-border p-0.5 text-xs" role="group" aria-label="Tampilan response">
+                      {(["json", "relasi"] as const).map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          aria-pressed={view === v}
+                          onClick={() => setView(v)}
+                          className={cn("rounded-sm px-2.5 py-1", view === v ? "bg-sidebar text-white" : "text-fg-muted hover:text-fg")}
+                        >
+                          {v === "json" ? "JSON" : "Relasi"}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {responseText && canPreview && view === "relasi" ? (
+                    <ExpandPreview body={response.body} collection={collection} collections={collections} />
+                  ) : responseText ? (
                     <CodeBlock title="Response" code={responseText} copy />
                   ) : (
                     <p className="rounded-lg border border-border bg-surface px-4 py-3 text-xs text-fg-muted">Tanpa body.</p>

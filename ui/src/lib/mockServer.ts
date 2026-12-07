@@ -237,6 +237,52 @@ function applyBody(c: Collection, body: unknown, collections: Collection[], base
   return next;
 }
 
+// --- expand relasi (boleh bertingkat: post.owner) -------------------------------------
+
+/** Pohon expand: nama field relation → expand di collection tujuannya. */
+type ExpandTree = Map<string, ExpandTree>;
+
+export const MAX_EXPAND_DEPTH = 6;
+
+function parseExpand(c: Collection, collections: Collection[], raw: string | null): ExpandTree {
+  const tree: ExpandTree = new Map();
+  for (const path of split(raw)) {
+    const parts = path.split(".");
+    if (parts.length > MAX_EXPAND_DEPTH) throw new HttpError(400, `Expand maksimal ${MAX_EXPAND_DEPTH} tingkat.`, { expand: path });
+    let node = tree;
+    let col: Collection | undefined = c;
+    for (const name of parts) {
+      const f: Field | undefined = col?.fields.find((x) => x.name === name && x.type === "relation" && !x.hidden);
+      if (!f) throw new HttpError(400, `“${name}” bukan field relation di ${col?.name}.`, { expand: path });
+      if (!node.has(name)) node.set(name, new Map());
+      node = node.get(name)!;
+      col = collections.find((x) => x.name === f.relationTo);
+    }
+  }
+  return tree;
+}
+
+/** Menempelkan `expand` ke record; relasi ke collection yang rule view-nya tidak lolos dilewati diam-diam. */
+function withExpand(
+  out: Record<string, unknown>,
+  c: Collection,
+  r: CollectionRecord,
+  tree: ExpandTree,
+  collections: Collection[],
+  auth: AuthMode,
+): Record<string, unknown> {
+  const ex: Record<string, unknown> = {};
+  for (const [name, sub] of tree) {
+    const f = c.fields.find((x) => x.name === name);
+    const target = collections.find((x) => x.name === f?.relationTo);
+    const rel = target?.records.find((x) => x.id === r[name]);
+    if (!target || !rel || check(target, "view", auth) !== "ok") continue;
+    ex[name] = withExpand(project(target, rel), target, rel, sub, collections, auth);
+  }
+  if (Object.keys(ex).length) out.expand = ex;
+  return out;
+}
+
 // --- router ---------------------------------------------------------------------------
 
 function handle(collections: Collection[], req: MockRequest): { status: number; body: unknown; collections: Collection[] } {
@@ -300,21 +346,11 @@ function handle(collections: Collection[], req: MockRequest): { status: number; 
       });
       const fields = split(q.get("fields"));
       for (const f of fields) if (!names.has(f)) throw new HttpError(400, `Field “${f}” tidak ada.`, { fields: f });
-      const expand = split(q.get("expand"));
+      const expand = parseExpand(c, collections, q.get("expand"));
       const total = rows.length;
-      const items = rows.slice((page - 1) * perPage, page * perPage).map((r) => {
-        const out = project(c, r, fields.length ? fields : undefined);
-        const ex: Record<string, unknown> = {};
-        for (const name of expand) {
-          const f = c.fields.find((x) => x.name === name && x.type === "relation");
-          if (!f) throw new HttpError(400, `“${name}” bukan field relation.`, { expand: name });
-          const target = collections.find((x) => x.name === f.relationTo);
-          const rel = target?.records.find((x) => x.id === r[name]);
-          if (target && rel && check(target, "view", req.auth) === "ok") ex[name] = project(target, rel);
-        }
-        if (Object.keys(ex).length) out.expand = ex;
-        return out;
-      });
+      const items = rows
+        .slice((page - 1) * perPage, page * perPage)
+        .map((r) => withExpand(project(c, r, fields.length ? fields : undefined), c, r, expand, collections, req.auth));
       return { status: 200, body: { page, perPage, totalItems: total, totalPages: Math.max(1, Math.ceil(total / perPage)), items }, collections };
     }
     if (req.method === "POST") {
@@ -325,7 +361,11 @@ function handle(collections: Collection[], req: MockRequest): { status: number; 
     throw new HttpError(405, "Method tidak didukung.");
   }
 
-  if (req.method === "GET") return { status: 200, body: project(c, findViewable()), collections };
+  if (req.method === "GET") {
+    const rec = findViewable();
+    const expand = parseExpand(c, collections, url.searchParams.get("expand"));
+    return { status: 200, body: withExpand(project(c, rec), c, rec, expand, collections, req.auth), collections };
+  }
   if (req.method === "PATCH") {
     const rec = findViewable();
     if (!gate("update")) throw new HttpError(403, "Rule update menolak akses.");

@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Columns3, GitFork, Hash } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns3, Hash } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ExpandPicker } from "@/components/ExpandPicker";
 import { cn } from "@/lib/utils";
 
 export const PER_PAGE_OPTIONS = [10, 30, 50, 100, 500];
@@ -30,17 +31,16 @@ function Chip({ checked, onChange, children, title }: { checked: boolean; onChan
 
 interface PageFieldsControlsProps {
   collection: Collection;
+  collections: Collection[];
   query: Record<string, string>;
   onChange: (patch: Record<string, string>) => void;
 }
 
 /** Kontrol page/perPage, pilihan kolom (`fields`), dan relasi yang di-expand. */
-export function PageFieldsControls({ collection, query, onChange }: PageFieldsControlsProps) {
+export function PageFieldsControls({ collection, collections, query, onChange }: PageFieldsControlsProps) {
   const visible = collection.fields.filter((f) => !f.hidden);
-  const relations = visible.filter((f) => f.type === "relation");
   const page = Math.max(1, Number(query.page) || 1);
   const selected = split(query.fields);
-  const expanded = split(query.expand);
   const hidden = collection.fields.filter((f) => f.hidden);
 
   function toggleField(name: string, on: boolean) {
@@ -49,10 +49,6 @@ export function PageFieldsControls({ collection, query, onChange }: PageFieldsCo
     if (next.length === 0) return; // minimal satu kolom
     // Semua dipilih sama artinya dengan tanpa parameter fields.
     onChange({ fields: next.length === visible.length ? "" : next.join(",") });
-  }
-
-  function toggleExpand(name: string, on: boolean) {
-    onChange({ expand: (on ? [...expanded, name] : expanded.filter((n) => n !== name)).join(",") });
   }
 
   return (
@@ -129,26 +125,7 @@ export function PageFieldsControls({ collection, query, onChange }: PageFieldsCo
         )}
       </section>
 
-      {/* Expand relasi */}
-      {relations.length > 0 && (
-        <section aria-labelledby="expand-heading" className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <GitFork className="size-3.5 text-fg-muted" aria-hidden="true" />
-            <h3 id="expand-heading" className="font-mono text-xs font-semibold">
-              expand
-            </h3>
-            <span className="text-xs text-fg-muted">Ikut ambil record relasi (bila rule view-nya lolos)</span>
-          </div>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby="expand-heading">
-            {relations.map((f) => (
-              <Chip key={f.name} checked={expanded.includes(f.name)} onChange={(on) => toggleExpand(f.name, on)} title={`→ ${f.relationTo}`}>
-                {f.name}
-                <span className="opacity-60">→ {f.relationTo}</span>
-              </Chip>
-            ))}
-          </div>
-        </section>
-      )}
+      <ExpandPicker collection={collection} collections={collections} value={query.expand} onChange={(expand) => onChange({ expand })} />
     </div>
   );
 }

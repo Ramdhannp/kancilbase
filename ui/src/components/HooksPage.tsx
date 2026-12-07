@@ -13,13 +13,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { RecordHooksView } from "@/components/RecordHooksView";
+import { EndpointsView } from "@/components/EndpointsView";
 import { cn } from "@/lib/utils";
 
-export type HooksView = "files" | "records";
+export type HooksView = "files" | "records" | "routes";
 
 const VIEWS: { id: HooksView; label: string; href: string }[] = [
   { id: "files", label: "File", href: "#/hooks" },
   { id: "records", label: "Hook data", href: "#/hooks/records" },
+  { id: "routes", label: "Endpoint", href: "#/hooks/routes" },
 ];
 
 const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
@@ -146,6 +148,13 @@ export function HooksPage({ view, files, collections, executions, runtime, onRel
   const [selectedPath, setSelectedPath] = useState(files[0]?.path ?? "");
   const [highlight, setHighlight] = useState<number | null>(null);
 
+  /** Buka file di tab File dan tandai barisnya. */
+  function openSource(file: string, line: number) {
+    setSelectedPath(file);
+    setHighlight(line);
+    window.location.hash = "#/hooks";
+  }
+
   const regs = files.flatMap((f) => f.registrations);
   const count = (k: HookKind) => regs.filter((r) => r.kind === k).length;
   const broken = files.filter((f) => f.status === "error");
@@ -198,15 +207,11 @@ export function HooksPage({ view, files, collections, executions, runtime, onRel
 
       {view === "records" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
-          <RecordHooksView
-            files={files}
-            collections={collections}
-            onOpen={(file, line) => {
-              setSelectedPath(file);
-              setHighlight(line);
-              window.location.hash = "#/hooks";
-            }}
-          />
+          <RecordHooksView files={files} collections={collections} onOpen={openSource} />
+        </div>
+      ) : view === "routes" ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <EndpointsView files={files} executions={executions} onOpen={openSource} />
         </div>
       ) : (
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">

@@ -45,7 +45,10 @@ function viewFromHash(): MigrationsView {
 }
 
 function hooksViewFromHash(): HooksView {
-  return window.location.hash.startsWith("#/hooks/records") ? "records" : "files";
+  const h = window.location.hash;
+  if (h.startsWith("#/hooks/records")) return "records";
+  if (h.startsWith("#/hooks/routes")) return "routes";
+  return "files";
 }
 
 function pageFromHash(): Page {

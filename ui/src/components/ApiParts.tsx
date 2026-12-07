@@ -4,14 +4,15 @@ import { CopyButton } from "@/components/CopyButton";
 import type { Access, HttpMethod } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-const methodClass: Record<HttpMethod, string> = {
+const methodClass: Record<HttpMethod | "PUT", string> = {
   GET: "bg-info-soft text-info",
   POST: "bg-primary-soft text-primary",
   PATCH: "bg-accent-soft text-accent",
+  PUT: "bg-accent-soft text-accent",
   DELETE: "bg-danger-soft text-danger",
 };
 
-export function MethodBadge({ method, className }: { method: HttpMethod; className?: string }) {
+export function MethodBadge({ method, className }: { method: HttpMethod | "PUT"; className?: string }) {
   return (
     <span className={cn("inline-flex w-14 shrink-0 justify-center rounded-sm py-0.5 font-mono text-[11px] font-semibold", methodClass[method], className)}>
       {method}

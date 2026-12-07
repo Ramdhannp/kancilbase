@@ -20,9 +20,14 @@ export const RECORD_EVENTS: RecordEvent[] = [
   "onRecordAfterDelete",
 ];
 
+export type HttpMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+
+/** Middleware akses route: public (tanpa middleware), $apis.requireAuth(), $apis.requireSuperuser(). */
+export type RouteAuth = "public" | "auth" | "superuser";
+
 export type HookRegistration =
   | { kind: "record"; event: RecordEvent; collection: string; line: number }
-  | { kind: "route"; method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; path: string; line: number }
+  | { kind: "route"; method: HttpMethod; path: string; line: number; auth?: RouteAuth }
   | { kind: "cron"; name: string; schedule: string; line: number };
 
 export type HookKind = HookRegistration["kind"];
@@ -162,8 +167,9 @@ onRecordAfterUpdate("posts", (e) => {
     loadedAt: "2026-12-07T04:12:09.000Z",
     sizeBytes: 612,
     registrations: [
-      { kind: "route", method: "GET", path: "/api/health-check", line: 3 },
-      { kind: "route", method: "POST", path: "/api/contact", line: 10 },
+      { kind: "route", method: "GET", path: "/api/health-check", line: 3, auth: "public" },
+      { kind: "route", method: "POST", path: "/api/contact", line: 10, auth: "public" },
+      { kind: "route", method: "GET", path: "/api/stats/:collection", line: 19, auth: "superuser" },
     ],
     source: `// Endpoint kustom. TypeScript dikompilasi esbuild yang di-embed.
 
@@ -182,6 +188,11 @@ routerAdd("POST", "/api/contact", (c) => {
   $app.db().exec("INSERT INTO messages (name, message) VALUES ($1, $2)", body.name, body.message)
   return c.json(201, { ok: true })
 })
+
+routerAdd("GET", "/api/stats/:collection", (c) => {
+  const name = c.pathParam("collection")
+  return c.json(200, { total: $app.count(name) })
+}, $apis.requireSuperuser())
 `,
   },
   {
@@ -199,6 +210,27 @@ cronAdd("cleanup", "0 3 * * *", () => {
   )
   console.log("draft dihapus:", res.rowsAffected)
 })
+`,
+  },
+  {
+    path: "routes/legacy.js",
+    language: "js",
+    status: "loaded",
+    loadedAt: "2026-12-07T04:12:09.000Z",
+    sizeBytes: 388,
+    registrations: [
+      { kind: "route", method: "GET", path: "/api/health-check", line: 3, auth: "public" },
+      { kind: "route", method: "POST", path: "/api/collections/posts/records", line: 7, auth: "auth" },
+    ],
+    source: `// Sisa dari versi lama; tunggu dihapus.
+
+routerAdd("GET", "/api/health-check", (c) => {
+  return c.string(200, "ok")
+})
+
+routerAdd("POST", "/api/collections/posts/records", (c) => {
+  return c.json(410, { message: "Pakai endpoint baru." })
+}, $apis.requireAuth())
 `,
   },
   {
@@ -221,6 +253,7 @@ onRecordBeforeCreate("orders", (e) => {
 ];
 
 export const hookExecutions: HookExecution[] = [
+  { id: "ex_10", at: "2026-12-07T05:03:10.000Z", file: "routes/health.ts", target: "GET /api/stats/:collection", kind: "route", status: "ok", durationMs: 21 },
   { id: "ex_9", at: "2026-12-07T05:02:41.000Z", file: "routes/health.ts", target: "GET /api/health-check", kind: "route", status: "ok", durationMs: 3 },
   { id: "ex_8", at: "2026-12-07T05:01:12.000Z", file: "posts.js", target: "onRecordBeforeCreate posts", kind: "record", status: "ok", durationMs: 7 },
   {

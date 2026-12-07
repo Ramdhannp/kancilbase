@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, Eye, FileStack, Menu, Search } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Eye, FileStack, Menu, Search } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { MigrationPreview } from "@/components/MigrationPreview";
 import { MigrationStatusBadge } from "@/components/MigrationStatus";
@@ -38,7 +38,15 @@ function SummaryCard({ label, value, tone, onClick, active }: { label: string; v
 
 export function MigrationsPage({ collections, onOpenMenu, env = "dev" }: { collections: Collection[]; onOpenMenu: () => void; env?: "dev" | "production" }) {
   const [preview, setPreview] = useState<Migration[] | null>(null);
-  const [items] = useState<Migration[]>(initial);
+  const [items, setItems] = useState<Migration[]>(initial);
+  const [done, setDone] = useState<string | null>(null);
+
+  function run(files: string[], opts: { force: boolean }) {
+    const at = new Date().toISOString();
+    setItems((ms) => ms.map((m) => (files.includes(m.file) ? { ...m, status: "applied", appliedAt: at, appliedChecksum: m.checksum } : m)));
+    setPreview(null);
+    setDone(`${files.length} migrasi dijalankan${opts.force ? " (--force)" : ""}.`);
+  }
   const [filter, setFilter] = useState<MigrationStatus | "all">("all");
   const [query, setQuery] = useState("");
 
@@ -76,6 +84,16 @@ export function MigrationsPage({ collections, onOpenMenu, env = "dev" }: { colle
           <SummaryCard label="Checksum beda" value={count("drift")} tone="text-danger" active={filter === "drift"} onClick={() => setFilter(filter === "drift" ? "all" : "drift")} />
           <SummaryCard label="File hilang" value={count("missing")} tone="text-accent" active={filter === "missing"} onClick={() => setFilter(filter === "missing" ? "all" : "missing")} />
         </div>
+
+        {done && (
+          <p className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary-soft px-3 py-2.5 text-xs text-primary" role="status">
+            <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+            {done}
+            <button type="button" onClick={() => setDone(null)} className="ml-auto underline underline-offset-2">
+              Tutup
+            </button>
+          </p>
+        )}
 
         {problems > 0 && (
           <p className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger" role="status">
@@ -200,7 +218,7 @@ export function MigrationsPage({ collections, onOpenMenu, env = "dev" }: { colle
           </div>
         </section>
       </div>
-      <MigrationPreview migrations={preview} collections={collections} onClose={() => setPreview(null)} />
+      <MigrationPreview migrations={preview} collections={collections} onClose={() => setPreview(null)} onRun={run} />
     </main>
   );
 }

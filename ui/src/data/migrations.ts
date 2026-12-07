@@ -111,4 +111,15 @@ export const migrations: Migration[] = [
     destructive: true,
     sql: `ALTER TABLE "comments" DROP COLUMN "legacy_id";`,
   },
+  {
+    file: "1771545600_comments_rules.sql",
+    status: "pending",
+    checksum: "2e0c8a6f4d2b0e8c6a4f2d0b8e6c4a2f0d8b6e4c2a0f8d6b4e2c0a8f6d4b2e0c",
+    appliedChecksum: null,
+    appliedAt: null,
+    summary: "Rule comments: baca harus login",
+    collections: ["comments"],
+    destructive: false,
+    sql: `-- kancil:metadata\n-- {"collection":"comments","rules":{"list":{"before":null,"after":"@request.auth.id != \\"\\""}}}`,
+  },
 ];

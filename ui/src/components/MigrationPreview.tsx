@@ -1,8 +1,10 @@
-import { AlertTriangle, CheckCircle2, Columns3, Database, Info, KeyRound, ShieldCheck, Table2, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { AlertTriangle, CheckCircle2, Play, Columns3, Database, Info, KeyRound, ShieldCheck, Table2, Trash2 } from "lucide-react";
 import type { Collection } from "@/data/types";
 import type { Migration } from "@/data/migrations";
 import { MigrationStatusBadge, STATUS_META } from "@/components/MigrationStatus";
 import { Button } from "@/components/ui/button";
+import { RiskyChangeDialog, type RiskyChange } from "@/components/RiskyChangeDialog";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { analyzeMigration, type Impact, type ImpactKind } from "@/lib/migrationImpact";
 import { cn } from "@/lib/utils";
@@ -48,15 +50,38 @@ interface MigrationPreviewProps {
   migrations: Migration[] | null;
   collections: Collection[];
   onClose: () => void;
+  /** Menjalankan migrasi yang belum jalan di pratinjau ini; tanpa ini tombol tidak tampil. */
+  onRun?: (files: string[], opts: { force: boolean }) => void;
 }
 
-export function MigrationPreview({ migrations, collections, onClose }: MigrationPreviewProps) {
+export function MigrationPreview({ migrations, collections, onClose, onRun }: MigrationPreviewProps) {
+  const [risky, setRisky] = useState<RiskyChange | null>(null);
   const open = !!migrations && migrations.length > 0;
   const single = migrations?.length === 1 ? migrations[0] : null;
   const groups = (migrations ?? []).map((m) => ({ m, impacts: analyzeMigration(m.sql, collections) }));
   const all = groups.flatMap((g) => g.impacts);
   const danger = all.filter((i) => i.severity === "danger");
   const warn = all.filter((i) => i.severity === "warn");
+  const runnable = (migrations ?? []).filter((m) => m.status === "pending");
+  const runImpacts = groups.filter((g) => g.m.status === "pending").flatMap((g) => g.impacts);
+  const conflicts = runImpacts.filter((i) => i.kind === "rule" && i.severity === "warn");
+
+  function run() {
+    const risks = runImpacts.filter((i) => i.severity === "danger");
+    if (risks.length === 0 && conflicts.length === 0) {
+      onRun?.(runnable.map((m) => m.file), { force: false });
+      return;
+    }
+    setRisky({
+      title: "Jalankan migrasi berisiko?",
+      description: `${runnable.length} file akan dijalankan berurutan dengan advisory lock, satu transaksi per file.`,
+      confirmWord: runnable.length === 1 ? runnable[0].file.replace(/\.sql$/, "") : "migrate up",
+      risks,
+      ruleConflicts: conflicts,
+      actionLabel: "Jalankan migrasi",
+    });
+  }
+
   const sql = (migrations ?? []).map((m) => `-- ${m.file}\n${m.sql || "-- (file tidak ada di folder)"}`).join("\n\n");
 
   return (
@@ -145,7 +170,21 @@ export function MigrationPreview({ migrations, collections, onClose }: Migration
           </DialogBody>
           <DialogFooter>
             <Button onClick={onClose}>Tutup</Button>
+            {onRun && runnable.length > 0 && (
+              <Button variant={danger.length || conflicts.length ? "danger" : "primary"} onClick={run}>
+                <Play aria-hidden="true" />
+                Jalankan {runnable.length} migrasi
+              </Button>
+            )}
           </DialogFooter>
+          <RiskyChangeDialog
+            change={risky}
+            onCancel={() => setRisky(null)}
+            onConfirm={(opts) => {
+              setRisky(null);
+              onRun?.(runnable.map((m) => m.file), opts);
+            }}
+          />
         </>
       )}
     </Dialog>

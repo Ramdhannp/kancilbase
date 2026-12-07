@@ -28,16 +28,40 @@ export interface AuthError {
 
 export type AuthResult = { ok: true; session: AdminSession } | { ok: false; error: AuthError };
 
-/** Superuser tiruan; password di server disimpan sebagai hash argon2id. */
-const SUPERUSERS = [{ id: "su_01", email: "admin@contoh.id", password: "kancil123" }];
+interface MockSuperuser {
+  id: string;
+  email: string;
+  password: string;
+}
 
-export const DEMO_CREDENTIALS = { email: SUPERUSERS[0].email, password: SUPERUSERS[0].password };
+const DEFAULT_SUPERUSER: MockSuperuser = { id: "su_01", email: "admin@contoh.id", password: "kancil123" };
+const SUPERUSERS_KEY = "kb_mock_superusers";
+
+/** Superuser tiruan (disimpan di localStorage agar instalasi baru bisa disimulasikan); di server password berupa hash argon2id. */
+function readSuperusers(): MockSuperuser[] {
+  try {
+    const raw = localStorage.getItem(SUPERUSERS_KEY);
+    return raw ? (JSON.parse(raw) as MockSuperuser[]) : [DEFAULT_SUPERUSER];
+  } catch {
+    return [DEFAULT_SUPERUSER];
+  }
+}
+
+function writeSuperusers(list: MockSuperuser[]) {
+  try {
+    localStorage.setItem(SUPERUSERS_KEY, JSON.stringify(list));
+  } catch {
+    // diabaikan: data tiruan
+  }
+}
+
+export const DEMO_CREDENTIALS = { email: DEFAULT_SUPERUSER.email, password: DEFAULT_SUPERUSER.password };
 
 /** Rate limit login: per instance (memori), 5 percobaan gagal per 60 detik per IP + email. */
 export const LOGIN_MAX_FAILS = 5;
 export const LOGIN_WINDOW_S = 60;
 
-const ACCESS_TTL_MS = 15 * 60 * 1000;
+export const ACCESS_TTL_MS = 15 * 60 * 1000;
 const SESSION_KEY = "kb_admin_session";
 const failures: number[] = [];
 
@@ -70,7 +94,7 @@ export async function authWithPassword(email: string, password: string, now = Da
     return { ok: false, error: { status: 429, message: "Terlalu banyak percobaan masuk.", retryAfter } };
   }
 
-  const user = SUPERUSERS.find((u) => u.email === email.trim().toLowerCase());
+  const user = readSuperusers().find((u) => u.email === email.trim().toLowerCase());
   if (!user || user.password !== password) {
     failures.push(now);
     return { ok: false, error: { status: 400, message: "Email atau password salah." } };
@@ -109,4 +133,69 @@ export function saveSession(s: AdminSession | null) {
   } catch {
     // Penyimpanan diblokir (mode privat): sesi hanya bertahan sampai tab ditutup.
   }
+}
+
+// ---- Setup superuser pertama ----
+
+export const MIN_PASSWORD = 10;
+
+/** GET /api/admin/setup: true bila belum ada superuser sama sekali (halaman setup aktif). */
+export function needsSetup(): boolean {
+  return readSuperusers().length === 0;
+}
+
+/** Hanya untuk demo: kosongkan superuser tiruan agar halaman setup muncul. */
+export function simulateFreshInstall() {
+  writeSuperusers([]);
+  saveSession(null);
+}
+
+export interface PasswordCheck {
+  score: 0 | 1 | 2 | 3 | 4;
+  label: string;
+  issues: string[];
+}
+
+/** Penilaian kekuatan sederhana (server tetap memvalidasi panjang minimum). */
+export function checkPassword(pw: string, email = ""): PasswordCheck {
+  const issues: string[] = [];
+  if (pw.length < MIN_PASSWORD) issues.push(`Minimal ${MIN_PASSWORD} karakter.`);
+  const local = email.split("@")[0]?.toLowerCase();
+  if (local && local.length >= 3 && pw.toLowerCase().includes(local)) issues.push("Jangan memakai bagian dari email.");
+  if (/^(.)\1+$/.test(pw)) issues.push("Jangan satu karakter berulang.");
+  const variety = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((re) => re.test(pw)).length;
+  let score = (Math.min(2, Math.floor(pw.length / 8)) + Math.max(0, variety - 1)) as number;
+  if (issues.length) score = Math.min(score, 1);
+  score = Math.max(0, Math.min(4, score));
+  const label = ["Sangat lemah", "Lemah", "Cukup", "Kuat", "Sangat kuat"][score];
+  return { score: score as PasswordCheck["score"], label, issues };
+}
+
+export type SetupResult = { ok: true; session: AdminSession } | { ok: false; error: { status: 400 | 403; message: string; fields?: Partial<Record<"email" | "password" | "confirm", string>> } };
+
+/**
+ * POST /api/admin/setup: membuat superuser pertama lalu langsung login.
+ * Ditolak 403 bila superuser sudah ada (mis. dibuat lewat CLI di saat yang sama) — halaman setup mati.
+ */
+export async function createFirstSuperuser(email: string, password: string, confirm: string, now = Date.now()): Promise<SetupResult> {
+  await new Promise((r) => setTimeout(r, 600));
+  if (!needsSetup()) return { ok: false, error: { status: 403, message: "Setup sudah selesai: superuser pertama sudah ada. Silakan masuk." } };
+  const fields: Partial<Record<"email" | "password" | "confirm", string>> = {};
+  const v = validateLogin(email, password);
+  if (v?.email) fields.email = v.email;
+  const check = checkPassword(password, email);
+  if (check.issues.length) fields.password = check.issues[0];
+  if (!fields.password && password !== confirm) fields.confirm = "Konfirmasi password tidak sama.";
+  if (Object.keys(fields).length) return { ok: false, error: { status: 400, message: "Periksa kembali isian form.", fields } };
+  const user: MockSuperuser = { id: `su_${Math.random().toString(36).slice(2, 8)}`, email: email.trim().toLowerCase(), password };
+  writeSuperusers([user]);
+  const session: AdminSession = {
+    token: randomToken("eyJhbGciOiJIUzI1NiJ9"),
+    refreshToken: randomToken("rt"),
+    collection: "_superusers",
+    record: { id: user.id, email: user.email },
+    issuedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + ACCESS_TTL_MS).toISOString(),
+  };
+  return { ok: true, session };
 }

@@ -9,7 +9,8 @@ import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
 import { LoginPage } from "@/components/LoginPage";
-import { loadSession, saveSession, type AdminSession } from "@/lib/auth";
+import { SetupPage } from "@/components/SetupPage";
+import { loadSession, needsSetup, saveSession, simulateFreshInstall, type AdminSession } from "@/lib/auth";
 import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
@@ -74,6 +75,8 @@ export default function App() {
   const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [session, setSession] = useState<AdminSession | null>(loadSession);
+  const [setupNeeded, setSetupNeeded] = useState(needsSetup);
+  const [loginReason, setLoginReason] = useState<string | undefined>(undefined);
   const [page, setPage] = useState<Page>(pageFromHash);
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
@@ -142,12 +145,32 @@ export default function App() {
 
   // Semua halaman admin butuh sesi superuser; hash tujuan dipertahankan sampai login berhasil.
   if (!session) {
+    const signIn = (s: AdminSession) => {
+      saveSession(s);
+      setSession(s);
+      setSetupNeeded(false);
+      setLoginReason(undefined);
+    };
+    if (setupNeeded) {
+      return (
+        <SetupPage
+          env={schemaSettings.env}
+          onDone={signIn}
+          onAlreadySetUp={(message) => {
+            setSetupNeeded(false);
+            setLoginReason(message);
+          }}
+        />
+      );
+    }
     return (
       <LoginPage
         env={schemaSettings.env}
-        onLogin={(s) => {
-          saveSession(s);
-          setSession(s);
+        reason={loginReason}
+        onLogin={signIn}
+        onSimulateFresh={() => {
+          simulateFreshInstall();
+          setSetupNeeded(true);
         }}
       />
     );

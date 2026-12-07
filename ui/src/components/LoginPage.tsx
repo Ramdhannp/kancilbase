@@ -10,9 +10,11 @@ interface LoginPageProps {
   onLogin: (session: AdminSession) => void;
   /** Pesan dari luar, mis. sesi kedaluwarsa. */
   reason?: string;
+  /** Hanya mode dev, data tiruan: tampilkan halaman setup seperti instalasi baru. */
+  onSimulateFresh?: () => void;
 }
 
-export function LoginPage({ env, onLogin, reason }: LoginPageProps) {
+export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPageProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
@@ -182,6 +184,14 @@ export function LoginPage({ env, onLogin, reason }: LoginPageProps) {
           {env === "dev" && (
             <p className="rounded-md border border-dashed border-border px-3 py-2">
               Data tiruan: <span className="font-mono text-fg">{DEMO_CREDENTIALS.email}</span> / <span className="font-mono text-fg">{DEMO_CREDENTIALS.password}</span>
+              {onSimulateFresh && (
+                <>
+                  {" · "}
+                  <button type="button" onClick={onSimulateFresh} className="underline underline-offset-2 hover:text-fg">
+                    simulasikan instalasi baru
+                  </button>
+                </>
+              )}
             </p>
           )}
           <p className={cn("font-mono text-[10px]", env === "production" ? "text-danger" : "text-accent")}>{env === "production" ? "PRODUCTION" : "DEV"}</p>

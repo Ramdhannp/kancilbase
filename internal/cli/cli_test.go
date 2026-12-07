@@ -188,7 +188,7 @@ func TestServeLifecycle(t *testing.T) {
 	cancel()
 	select {
 	case r := <-done:
-		if r.code != 0 || !strings.Contains(r.stderr, "KancilBase berjalan") {
+		if r.code != 0 || !strings.Contains(r.stderr, "KancilBase berjalan") || !strings.Contains(r.stdout, "Admin UI   http://"+addr+"/_/") || !strings.Contains(r.stdout, "Belum ada superuser") {
 			t.Fatalf("serve selesai: %+v", r)
 		}
 	case <-time.After(15 * time.Second):

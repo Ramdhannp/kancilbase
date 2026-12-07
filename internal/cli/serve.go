@@ -115,6 +115,12 @@ func openDB(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 
 // runServer merangkai semua komponen dan melayani HTTP sampai ctx dibatalkan.
 func (a *App) runServer(ctx context.Context, f serverFlags, dsn string) error {
+	return a.runServerWith(ctx, f, dsn, "")
+}
+
+// runServerWith seperti runServer; localPG keterangan Postgres lokal kancil dev untuk pesan
+// startup ("" = DATABASE_URL).
+func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG string) error {
 	log := a.logger()
 	cfg, err := a.loadConfig(f.cfg)
 	if err != nil {
@@ -137,7 +143,9 @@ func (a *App) runServer(ctx context.Context, f serverFlags, dsn string) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var store *hooks.Store
+	hooksActive := false
 	if st, err := os.Stat(hooksDir); err == nil && st.IsDir() {
+		hooksActive = true
 		if store, err = hooks.NewStore(hooks.Options{Dir: hooksDir}); err != nil {
 			return fmt.Errorf("gagal memuat hooks: %w", err)
 		}
@@ -166,7 +174,19 @@ func (a *App) runServer(ctx context.Context, f serverFlags, dsn string) error {
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
-	log.Info("KancilBase berjalan", "versi", Version, "alamat", "http://"+displayAddr(ln.Addr()), "env", cfg.Env, "migrasi", cfg.MigrationsDir)
+	base := baseURL(f.publicURL, ln.Addr())
+	log.Info("KancilBase berjalan", "versi", Version, "alamat", base, "admin", base+"/_/", "env", cfg.Env, "migrasi", cfg.MigrationsDir)
+	info := startupInfo{Version: Version, Env: cfg.Env, BaseURL: base, Postgres: localPG,
+		MigrationsDir: relPath(a.WorkDir, cfg.MigrationsDir), Watching: cfg.Env == config.EnvDev}
+	if hooksActive {
+		info.HooksDir = hooksDir
+	}
+	migs, migsErr := cfg.Migrations()
+	startupState(ctx, pool, migs, migsErr, &info)
+	if info.HooksDir != "" {
+		info.HooksDir = relPath(a.WorkDir, hooksDir)
+	}
+	printStartup(a.Stdout, info)
 
 	select {
 	case err := <-errc:
@@ -274,7 +294,7 @@ func (a *App) dev(ctx context.Context, args []string) error {
 		}
 	}
 	fmt.Fprintf(a.Stderr, "Postgres lokal siap (data: %s)\n", dir)
-	return a.runServer(ctx, f, db.ConnString())
+	return a.runServerWith(ctx, f, db.ConnString(), "lokal, data di "+relPath(a.WorkDir, dir))
 }
 
 // devPostgresError menambahkan jalan keluar yang jelas pada kegagalan Postgres lokal.

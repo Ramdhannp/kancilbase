@@ -99,7 +99,10 @@ func Applied(ctx context.Context, q interface {
 }
 
 // Up menjalankan migrasi yang belum tercatat, masing-masing dalam transaksi sendiri,
-// di bawah advisory lock. Aman dijalankan berulang (idempotent) dan dari beberapa instance.
+// di bawah advisory lock. Aman dijalankan berulang (idempotent) dan dari beberapa instance:
+// file yang sudah tercatat dilewati (checksum harus sama), instance lain menunggu lock lalu
+// melihat file itu sudah tercatat. File buatan generator ikut menerapkan metadata
+// _collections-nya.
 // Mengembalikan nama migrasi yang baru dijalankan.
 func Up(ctx context.Context, pool *pgxpool.Pool, migs []Migration) ([]string, error) {
 	conn, err := pool.Acquire(ctx)
@@ -133,9 +136,23 @@ func Up(ctx context.Context, pool *pgxpool.Pool, migs []Migration) ([]string, er
 			}
 			continue
 		}
+		meta, err := ParseMetadata(m.SQL)
+		if err != nil {
+			return ran, fmt.Errorf("migrasi %s: %w", m.Name, err)
+		}
+		// Satu file = satu transaksi: DDL, metadata _collections, dan catatan _migrations
+		// berhasil bersama atau batal bersama, jadi file tidak pernah setengah jalan.
 		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, m.SQL); err != nil {
 				return err
+			}
+			if err := ApplyMetadata(ctx, tx, meta); err != nil {
+				return err
+			}
+			if len(meta) > 0 {
+				if _, err := tx.Exec(ctx, `SELECT pg_notify($1, '')`, schemaChannel); err != nil {
+					return err
+				}
 			}
 			_, err := tx.Exec(ctx, `INSERT INTO _migrations (file, checksum) VALUES ($1, $2)`, m.Name, sum)
 			return err

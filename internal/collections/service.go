@@ -170,13 +170,20 @@ func (s *Service) schemaTx(ctx context.Context, dryRun bool, res *Result, fn fun
 	if dryRun {
 		return nil
 	}
-	var file migrate.File
+	var pending migrate.Pending
+	var hasFile bool
 	if record {
 		after, err := list(ctx, tx)
 		if err != nil {
 			return err
 		}
-		file = migrate.NewFile(tx.ddl, migrate.DiffCollections(before, after))
+		pending, hasFile = s.Migrations.Prepare(migrate.NewFile(tx.ddl, migrate.DiffCollections(before, after)))
+		if hasFile {
+			// Database ini sudah berisi perubahannya: catat file sebagai sudah dijalankan.
+			if err := migrate.RecordApplied(ctx, tx, pending.Migration()); err != nil {
+				return err
+			}
+		}
 	}
 	// NOTIFY di dalam transaksi: hanya terkirim bila COMMIT berhasil.
 	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, '')`, SchemaChannel); err != nil {
@@ -186,17 +193,17 @@ func (s *Service) schemaTx(ctx context.Context, dryRun bool, res *Result, fn fun
 		return err
 	}
 	s.Invalidate()
-	if record {
-		s.writeMigration(file, res)
+	if hasFile {
+		s.commitMigration(pending, res)
 	}
 	return nil
 }
 
-// writeMigration menulis file migrasi. Perubahan di database sudah COMMIT, jadi kegagalan
+// commitMigration menulis file migrasi. Perubahan di database sudah COMMIT, jadi kegagalan
 // menulis file tidak membatalkan operasi; pengguna diberi peringatan agar bisa membuat
 // snapshot ulang.
-func (s *Service) writeMigration(f migrate.File, res *Result) {
-	path, err := s.Migrations.Write(f)
+func (s *Service) commitMigration(p migrate.Pending, res *Result) {
+	path, err := s.Migrations.Commit(p)
 	if err != nil {
 		msg := "Gagal menulis file migrasi: " + err.Error() + ". Jalankan `kancil migrate snapshot` untuk menyusulkannya."
 		if res != nil {

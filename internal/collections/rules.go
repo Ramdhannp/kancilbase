@@ -188,6 +188,16 @@ func (s *Service) UpdateRulesWithMigration(ctx context.Context, idOrName string,
 			return nil, nil, "", err
 		}
 	}
+	var pending migrate.Pending
+	var hasFile bool
+	if s.Migrations != nil {
+		pending, hasFile = s.Migrations.Prepare(migrate.NewFile(nil, migrate.DiffCollections([]*schema.Collection{&beforeState}, []*schema.Collection{c})))
+		if hasFile {
+			if err := migrate.RecordApplied(ctx, tx, pending.Migration()); err != nil {
+				return nil, nil, "", err
+			}
+		}
+	}
 	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, '')`, SchemaChannel); err != nil {
 		return nil, nil, "", err
 	}
@@ -196,9 +206,9 @@ func (s *Service) UpdateRulesWithMigration(ctx context.Context, idOrName string,
 	}
 	s.Invalidate()
 	var path string
-	if s.Migrations != nil {
+	if hasFile {
 		res := &Result{}
-		s.writeMigration(migrate.NewFile(nil, migrate.DiffCollections([]*schema.Collection{&beforeState}, []*schema.Collection{c})), res)
+		s.commitMigration(pending, res)
 		path = res.Migration
 	}
 	return c, changes, path, nil

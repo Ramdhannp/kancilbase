@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/schema"
@@ -28,11 +29,12 @@ const (
 
 // CollectionState adalah bagian _collections yang ikut dimigrasikan.
 type CollectionState struct {
-	Name    string         `json:"name,omitempty"`
-	Type    string         `json:"type,omitempty"`
-	Fields  []schema.Field `json:"fields,omitempty"`
-	Rules   *schema.Rules  `json:"rules,omitempty"`
-	Indexes []string       `json:"indexes,omitempty"`
+	Name   string         `json:"name,omitempty"`
+	Type   string         `json:"type,omitempty"`
+	Fields []schema.Field `json:"fields,omitempty"`
+	Rules  *schema.Rules  `json:"rules,omitempty"`
+	// Indexes pointer supaya perubahan menjadi daftar kosong tetap tertulis.
+	Indexes *[]string `json:"indexes,omitempty"`
 }
 
 // MetaChange adalah satu baris metadata: perubahan satu collection. Before/After hanya berisi
@@ -56,7 +58,11 @@ type File struct {
 
 func stateOf(c *schema.Collection) *CollectionState {
 	r := c.Rules
-	return &CollectionState{Name: c.Name, Type: c.Type, Fields: c.Fields, Rules: &r, Indexes: c.Indexes}
+	idx := c.Indexes
+	if idx == nil {
+		idx = []string{}
+	}
+	return &CollectionState{Name: c.Name, Type: c.Type, Fields: c.Fields, Rules: &r, Indexes: &idx}
 }
 
 func jsonEqual(a, b any) bool {
@@ -98,8 +104,9 @@ func DiffCollections(before, after []*schema.Collection) []MetaChange {
 			br, ar := bc.Rules, ac.Rules
 			bs.Rules, as.Rules, changed = &br, &ar, true
 		}
-		if !jsonEqual(bc.Indexes, ac.Indexes) {
-			bs.Indexes, as.Indexes, changed = bc.Indexes, ac.Indexes, true
+		if !jsonEqual(nonNil(bc.Indexes), nonNil(ac.Indexes)) {
+			bi, ai := nonNil(bc.Indexes), nonNil(ac.Indexes)
+			bs.Indexes, as.Indexes, changed = &bi, &ai, true
 		}
 		if changed {
 			out = append(out, MetaChange{Collection: ac.Name, ID: id, Op: OpUpdate, Before: bs, After: as})
@@ -117,6 +124,13 @@ func DiffCollections(before, after []*schema.Collection) []MetaChange {
 		return out[i].Op < out[j].Op
 	})
 	return out
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 var destructiveDDL = regexp.MustCompile(`(?i)^\s*(DROP\s+TABLE|ALTER\s+TABLE\s+\S+\s+(DROP\s+COLUMN|ALTER\s+COLUMN\s+\S+\s+(SET\s+DATA\s+)?TYPE))`)
@@ -270,41 +284,84 @@ func Slug(meta []MetaChange) string {
 type Generator struct {
 	Dir string
 	Now func() time.Time
+
+	mu       sync.Mutex
+	reserved map[string]bool
 }
 
-// Write menyimpan file migrasi baru dengan nama "<unix>_<slug>.sql" dan mengembalikan
-// path-nya. Nama dijamin unik dan berurutan; file ditulis atomik (tmp lalu rename).
-func (g *Generator) Write(f File) (string, error) {
+// Pending adalah file yang sudah diberi nama tetapi belum ditulis ke disk.
+type Pending struct {
+	Name    string // nama file, mis. 1767225600_create_posts.sql (juga nama di _migrations)
+	Content string
+}
+
+// Migration mengembalikan bentuk Migration dari file ini (untuk dicatat di _migrations).
+func (p Pending) Migration() Migration { return Migration{Name: p.Name, SQL: p.Content} }
+
+func (g *Generator) dir() string {
+	if g.Dir == "" {
+		return "migrations"
+	}
+	return g.Dir
+}
+
+// Prepare memberi nama "<unix>_<slug>.sql" yang unik dan berurutan (tidak pernah lebih kecil
+// dari file terakhir di folder) lalu merender isinya, tanpa menulis apa pun. ok=false bila
+// file kosong. Pemanggil mencatat Pending di _migrations dalam transaksi perubahan, lalu
+// memanggil Commit setelah COMMIT: database yang membuat file tidak akan menjalankannya lagi.
+func (g *Generator) Prepare(f File) (Pending, bool) {
 	if len(f.DDL) == 0 && len(f.Meta) == 0 {
-		return "", nil
+		return Pending{}, false
 	}
-	dir := g.Dir
-	if dir == "" {
-		dir = "migrations"
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.reserved == nil {
+		g.reserved = map[string]bool{}
 	}
 	now := time.Now
 	if g.Now != nil {
 		now = g.Now
 	}
 	ts := now().Unix()
-	// Jangan pernah lebih kecil dari file terakhir, supaya urutan nama = urutan kejadian.
-	if last := lastTimestamp(dir); last >= ts {
+	if last := lastTimestamp(g.dir()); last >= ts {
 		ts = last + 1
 	}
+	for name := range g.reserved {
+		if m := tsPrefix.FindStringSubmatch(name); m != nil {
+			var n int64
+			fmt.Sscan(m[1], &n)
+			if n >= ts {
+				ts = n + 1
+			}
+		}
+	}
 	slug := Slug(f.Meta)
-	var path string
+	var name string
 	for {
-		path = filepath.Join(dir, fmt.Sprintf("%d_%s.sql", ts, slug))
-		if _, err := os.Stat(path); os.IsNotExist(err) {
+		name = fmt.Sprintf("%d_%s.sql", ts, slug)
+		// Lanjut hanya bila file sudah ada; error lain (mis. folder tidak valid) dilaporkan Commit.
+		if _, err := os.Stat(filepath.Join(g.dir(), name)); err != nil && !g.reserved[name] {
 			break
 		}
 		ts++
 	}
+	g.reserved[name] = true
+	return Pending{Name: name, Content: f.Render()}, true
+}
+
+// Commit menulis file secara atomik (tmp lalu rename) dan mengembalikan path-nya.
+func (g *Generator) Commit(p Pending) (string, error) {
+	defer func() {
+		g.mu.Lock()
+		delete(g.reserved, p.Name)
+		g.mu.Unlock()
+	}()
+	if err := os.MkdirAll(g.dir(), 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(g.dir(), p.Name)
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(f.Render()), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(p.Content), 0o644); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmp, path); err != nil {
@@ -312,6 +369,15 @@ func (g *Generator) Write(f File) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// Write = Prepare + Commit, untuk file yang tidak perlu dicatat di _migrations.
+func (g *Generator) Write(f File) (string, error) {
+	p, ok := g.Prepare(f)
+	if !ok {
+		return "", nil
+	}
+	return g.Commit(p)
 }
 
 var tsPrefix = regexp.MustCompile(`^(\d+)_.*\.sql$`)

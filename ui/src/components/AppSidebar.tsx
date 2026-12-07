@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Code2, Radio, Database, FileStack, FileText, FlaskConical, Settings, Users, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -25,12 +26,13 @@ const navItems: NavItem[] = [
 interface AppSidebarProps {
   page: Page;
   env?: "dev" | "production";
-  email: string;
+  /** Status sesi & menu akun di kaki sidebar. */
+  account: ReactNode;
   open: boolean;
   onClose: () => void;
 }
 
-export function AppSidebar({ page, env = "dev", email, open, onClose }: AppSidebarProps) {
+export function AppSidebar({ page, account, open, onClose }: AppSidebarProps) {
   return (
     <>
       {/* Latar gelap saat menu terbuka di layar sempit */}
@@ -88,23 +90,7 @@ export function AppSidebar({ page, env = "dev", email, open, onClose }: AppSideb
           })}
         </nav>
 
-        <div className="border-t border-sidebar-muted p-3">
-          <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5">
-            <div className="grid size-7 place-items-center rounded-full bg-sidebar-muted text-xs font-semibold text-white uppercase">{email.charAt(0)}</div>
-            <div className="min-w-0 flex-1 leading-tight">
-              <p className="truncate text-xs text-white">{email}</p>
-              <p className="text-[11px] text-sidebar-text-muted">Superuser</p>
-            </div>
-            <span
-              className={cn(
-                "rounded-sm px-1.5 py-0.5 font-mono text-[10px] font-semibold",
-                env === "production" ? "bg-danger-soft text-danger" : "bg-accent-soft text-accent",
-              )}
-            >
-              {env === "production" ? "PROD" : "DEV"}
-            </span>
-          </div>
-        </div>
+        <div className="border-t border-sidebar-muted p-3">{account}</div>
       </aside>
     </>
   );

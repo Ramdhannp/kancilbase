@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus } from "lucide-react";
 import { initialCollections, initialRuleLogs } from "@/data/mock";
 import { migrations as initialMigrations, type Migration } from "@/data/migrations";
@@ -10,7 +10,8 @@ import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
 import { LoginPage } from "@/components/LoginPage";
 import { SetupPage } from "@/components/SetupPage";
-import { loadSession, needsSetup, saveSession, simulateFreshInstall, type AdminSession } from "@/lib/auth";
+import { loadSession, logout, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
+import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
 import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
@@ -77,6 +78,34 @@ export default function App() {
   const [session, setSession] = useState<AdminSession | null>(loadSession);
   const [setupNeeded, setSetupNeeded] = useState(needsSetup);
   const [loginReason, setLoginReason] = useState<string | undefined>(undefined);
+  const [refreshState, setRefreshState] = useState<RefreshState>("idle");
+
+  function endSession(reason: keyof typeof SESSION_END_MESSAGE) {
+    saveSession(null);
+    setSession(null);
+    setRefreshState("idle");
+    setLoginReason(SESSION_END_MESSAGE[reason]);
+  }
+
+  async function renewSession(current: AdminSession) {
+    setRefreshState("refreshing");
+    const res = await refreshSession(current);
+    if (res.ok) {
+      saveSession(res.session);
+      setSession(res.session);
+      setRefreshState("idle");
+    } else endSession(res.reason);
+  }
+  const renewRef = useRef(renewSession);
+  renewRef.current = renewSession;
+
+  // Perpanjang token akses otomatis sebelum habis; gagal 401 → kembali ke login dengan pesan.
+  useEffect(() => {
+    if (!session) return;
+    const wait = Math.max(0, new Date(session.expiresAt).getTime() - Date.now() - REFRESH_AHEAD_MS);
+    const t = window.setTimeout(() => renewRef.current(session), wait);
+    return () => window.clearTimeout(t);
+  }, [session]);
   const [page, setPage] = useState<Page>(pageFromHash);
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
@@ -178,7 +207,32 @@ export default function App() {
 
   return (
     <div className="flex h-full overflow-hidden">
-      <AppSidebar page={page} env={schemaSettings.env} email={session.record.email} open={menuOpen} onClose={() => setMenuOpen(false)} />
+      <AppSidebar
+        page={page}
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        account={
+          <SessionMenu
+            session={session}
+            env={schemaSettings.env}
+            refreshState={refreshState}
+            onRefresh={() => renewSession(session)}
+            onLogout={async () => {
+              await logout();
+              endSession("logout");
+            }}
+            onSimulateExpiring={() => {
+              const s = { ...session, expiresAt: new Date(Date.now() + 70_000).toISOString() };
+              saveSession(s);
+              setSession(s);
+            }}
+            onSimulateRevoke={() => {
+              simulateRevoke();
+              renewSession(session);
+            }}
+          />
+        }
+      />
 
       {page === "hooks" ? (
         <HooksPage

@@ -14,7 +14,12 @@ export interface AdminSession {
   collection: "_superusers";
   record: AdminRecord;
   issuedAt: string;
+  /** Access token kedaluwarsa (pendek); diperbarui otomatis lewat refresh token. */
   expiresAt: string;
+  /** Refresh token kedaluwarsa; setelah ini harus login ulang. */
+  refreshExpiresAt?: string;
+  /** Terakhir diperbarui lewat auth-refresh. */
+  refreshedAt?: string;
 }
 
 export interface AuthError {
@@ -107,6 +112,7 @@ export async function authWithPassword(email: string, password: string, now = Da
     record: { id: user.id, email: user.email },
     issuedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + ACCESS_TTL_MS).toISOString(),
+    refreshExpiresAt: new Date(now + REFRESH_TTL_MS).toISOString(),
   };
   return { ok: true, session };
 }
@@ -196,6 +202,61 @@ export async function createFirstSuperuser(email: string, password: string, conf
     record: { id: user.id, email: user.email },
     issuedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + ACCESS_TTL_MS).toISOString(),
+    refreshExpiresAt: new Date(now + REFRESH_TTL_MS).toISOString(),
   };
   return { ok: true, session };
+}
+
+// ---- Status sesi & perpanjangan ----
+
+export const REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Perpanjang access token sekian ms sebelum kedaluwarsa. */
+export const REFRESH_AHEAD_MS = 60 * 1000;
+const REVOKED_KEY = "kb_mock_revoked";
+
+export type RefreshResult = { ok: true; session: AdminSession } | { ok: false; status: 401; reason: "revoked" | "expired" };
+
+/** Hanya demo: tandai sesi dicabut (mis. superuser lain menekan "keluarkan semua sesi"). */
+export function simulateRevoke(on = true) {
+  try {
+    if (on) localStorage.setItem(REVOKED_KEY, "1");
+    else localStorage.removeItem(REVOKED_KEY);
+  } catch {
+    // diabaikan
+  }
+}
+
+function isRevoked() {
+  try {
+    return localStorage.getItem(REVOKED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** POST /api/collections/_superusers/auth-refresh: token baru bila refresh token masih sah di _sessions. */
+export async function refreshSession(s: AdminSession, now = Date.now()): Promise<RefreshResult> {
+  await new Promise((r) => setTimeout(r, 300));
+  if (isRevoked()) {
+    simulateRevoke(false);
+    return { ok: false, status: 401, reason: "revoked" };
+  }
+  const refreshExp = new Date(s.refreshExpiresAt ?? new Date(new Date(s.issuedAt).getTime() + REFRESH_TTL_MS)).getTime();
+  if (now >= refreshExp) return { ok: false, status: 401, reason: "expired" };
+  return {
+    ok: true,
+    session: { ...s, token: randomToken("eyJhbGciOiJIUzI1NiJ9"), expiresAt: new Date(now + ACCESS_TTL_MS).toISOString(), refreshedAt: new Date(now).toISOString() },
+  };
+}
+
+export const SESSION_END_MESSAGE: Record<"revoked" | "expired" | "logout", string> = {
+  revoked: "Sesi kamu dicabut dari perangkat lain. Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
+  expired: "Sesi kamu sudah berakhir (lebih dari 7 hari). Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
+  logout: "Kamu sudah keluar.",
+};
+
+/** POST /api/collections/_superusers/auth-logout: hapus refresh token dari _sessions. */
+export async function logout(): Promise<void> {
+  await new Promise((r) => setTimeout(r, 200));
+  saveSession(null);
 }

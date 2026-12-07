@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Ramdhannp/kancilbase/internal/config"
 )
 
 func TestRunMigrationsEndpointConfirmation(t *testing.T) {
@@ -63,5 +65,43 @@ func TestDeleteCollectionWithDataNeedsConfirmation(t *testing.T) {
 	}
 	if code, _ := e.send("DELETE", "/api/admin/collections/posts", nil, map[string]string{superuserHeader: "1", "X-Kancil-Confirm": "posts"}); code != 200 || e.tableExists("posts") {
 		t.Fatalf("confirmed via header: %d", code)
+	}
+}
+
+func TestSchemaSettingsCustomMigrationsDir(t *testing.T) {
+	e := newEnv(t)
+	code, body := e.do("GET", "/api/admin/settings/schema", nil)
+	if code != 200 || body["env"] != "dev" || body["migrationsDirSource"] != "default" || body["writeMigrationFiles"] != false {
+		t.Fatalf("default: %d %v", code, body)
+	}
+
+	dir := filepath.Join(t.TempDir(), "db", "migrations")
+	cfg, err := config.Load(config.Flags{MigrationsDir: dir}, nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.Config = &cfg
+	e.svc.Migrations = cfg.Generator()
+	code, body = e.do("GET", "/api/admin/settings/schema", nil)
+	if code != 200 || body["migrationsDir"] != dir || body["migrationsDirSource"] != "flag" || body["migrationsDirExists"] != false || body["writeMigrationFiles"] != true {
+		t.Fatalf("custom: %d %v", code, body)
+	}
+
+	// Perubahan skema menulis file ke folder kustom, dan pratinjau membacanya dari sana.
+	if code, _ := e.do("POST", "/api/admin/collections", map[string]any{"name": "posts"}); code != 201 {
+		t.Fatalf("create: %d", code)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("migration file in custom dir: %v", entries)
+	}
+	if _, body := e.do("GET", "/api/admin/settings/schema", nil); body["migrationFiles"].(float64) != 1 || body["migrationsDirExists"] != true {
+		t.Errorf("after write: %v", body)
+	}
+	if code, body := e.do("GET", "/api/admin/migrations/preview", nil); code != 200 || len(body["files"].([]any)) != 0 {
+		t.Errorf("file written by dev change is already applied: %d %v", code, body)
+	}
+	if code, _ := e.anon("GET", "/api/admin/settings/schema", nil); code != 401 {
+		t.Errorf("guard: %d", code)
 	}
 }

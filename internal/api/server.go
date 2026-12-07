@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/collections"
+	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/rules"
@@ -38,8 +39,11 @@ type Server struct {
 	// Rules mengompilasi access rule (nil = engine bawaan).
 	Rules     *rules.Engine
 	rulesOnce sync.Once
-	// MigrationsDir adalah folder file migrasi (default "migrations").
+	// MigrationsDir adalah folder file migrasi (default "migrations"). Diabaikan bila
+	// Config diisi.
 	MigrationsDir string
+	// Config adalah konfigurasi hasil config.Load (mode lingkungan, folder migrasi).
+	Config *config.Config
 	// PublicURL dipakai sebagai base URL di contoh API (kosong = dari host request).
 	PublicURL string
 }
@@ -90,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /api/admin/collections/{id}/rules/simulate", s.simulateAccess)
 	admin.HandleFunc("GET /api/admin/migrations/preview", s.previewMigrations)
 	admin.HandleFunc("POST /api/admin/migrations/run", s.runMigrations)
+	admin.HandleFunc("GET /api/admin/settings/schema", s.getSchemaSettings)
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)

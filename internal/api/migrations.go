@@ -1,28 +1,65 @@
 package api
 
 import (
-	"errors"
-	"io/fs"
 	"net/http"
 	"os"
 
+	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 )
 
 func (s *Server) migrationsDir() string {
-	if s.MigrationsDir == "" {
-		return "migrations"
+	switch {
+	case s.Config != nil && s.Config.MigrationsDir != "":
+		return s.Config.MigrationsDir
+	case s.MigrationsDir != "":
+		return s.MigrationsDir
 	}
-	return s.MigrationsDir
+	return config.DefaultMigrationsDir
 }
 
-// userMigrations membaca file migrasi dari folder migrations/ (kosong bila folder belum ada).
+// userMigrations membaca file migrasi dari folder migrasi (kosong bila folder belum ada).
 func (s *Server) userMigrations() ([]migrate.Migration, error) {
-	migs, err := migrate.FromFS(os.DirFS(s.migrationsDir()), ".", "")
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+	return config.ReadMigrations(s.migrationsDir())
+}
+
+// schemaSettings adalah pengaturan skema yang berlaku (hanya-baca; diatur lewat flag, env,
+// atau kancil.json saat server dijalankan).
+type schemaSettings struct {
+	Env                 string `json:"env"`
+	AllowSchemaChanges  bool   `json:"allowSchemaChanges"`
+	WriteMigrationFiles bool   `json:"writeMigrationFiles"`
+	MigrationsDir       string `json:"migrationsDir"`
+	MigrationsDirSource string `json:"migrationsDirSource"`
+	MigrationsDirExists bool   `json:"migrationsDirExists"`
+	MigrationFiles      int    `json:"migrationFiles"`
+	ConfigFile          string `json:"configFile,omitempty"`
+}
+
+// GET /api/admin/settings/schema — mode lingkungan dan folder migrasi yang dipakai server.
+func (s *Server) getSchemaSettings(w http.ResponseWriter, r *http.Request) {
+	out := schemaSettings{
+		Env:                 config.EnvDev,
+		AllowSchemaChanges:  s.Collections.AllowSchemaChanges,
+		WriteMigrationFiles: s.Collections.Migrations != nil,
+		MigrationsDir:       s.migrationsDir(),
+		MigrationsDirSource: "default",
 	}
-	return migs, err
+	if c := s.Config; c != nil {
+		out.Env, out.MigrationsDirSource, out.ConfigFile = c.Env, c.MigrationsDirSource, c.ConfigFile
+	} else if s.MigrationsDir != "" {
+		out.MigrationsDirSource = "server"
+	}
+	if st, err := os.Stat(out.MigrationsDir); err == nil && st.IsDir() {
+		out.MigrationsDirExists = true
+	}
+	migs, err := s.userMigrations()
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	out.MigrationFiles = len(migs)
+	writeJSON(w, http.StatusOK, out)
 }
 
 // GET /api/admin/migrations/preview — dampak migrasi yang belum dijalankan (dry-run, tanpa

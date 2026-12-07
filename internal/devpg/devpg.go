@@ -46,6 +46,8 @@ var (
 	ErrRoot = errors.New("Postgres tidak bisa dijalankan sebagai root")
 	// ErrDataDir: folder data berisi sesuatu yang tidak boleh disentuh.
 	ErrDataDir = errors.New("folder data Postgres tidak bisa dipakai")
+	// ErrInUse: Postgres lain sedang memakai folder data yang sama.
+	ErrInUse = errors.New("folder data sedang dipakai")
 )
 
 // Supported true bila goos/goarch punya binary Postgres.
@@ -100,9 +102,15 @@ func Start(opts Options) (*Instance, error) {
 		return nil, err
 	}
 	pgData := filepath.Join(dataDir, "postgres")
+	if err := PrepareDataDir(dataDir); err != nil {
+		return nil, err
+	}
 	fresh, err := CheckDataDir(pgData)
 	if err != nil {
 		return nil, err
+	}
+	if pid, ok := runningPID(pgData); ok {
+		return nil, fmt.Errorf("%w: Postgres untuk %s masih berjalan (PID %d) — mungkin kancil dev lain di proyek ini; hentikan dulu", ErrInUse, dataDir, pid)
 	}
 	cache := opts.CacheDir
 	if cache == "" {
@@ -112,9 +120,6 @@ func Start(opts Options) (*Instance, error) {
 	}
 	binaries := filepath.Join(cache, fmt.Sprintf("%s-%s-%s", Version, runtime.GOOS, runtime.GOARCH))
 	if err := os.MkdirAll(cache, 0o755); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
 	}
 	port, err := pickPort(opts.Port)
@@ -168,6 +173,41 @@ func (i *Instance) Stop() error {
 	err := i.db.Stop()
 	i.log.Close()
 	return err
+}
+
+// innerGitignore membuat git mengabaikan isi folder data walau proyek tidak punya .gitignore.
+const innerGitignore = "# Dibuat kancil dev: data Postgres lokal, jangan di-commit.\n*\n"
+
+// PrepareDataDir membuat folder data proyek (bila belum ada) beserta .gitignore di dalamnya.
+// Path yang berupa file ditolak.
+func PrepareDataDir(dir string) error {
+	if st, err := os.Stat(dir); err == nil && !st.IsDir() {
+		return fmt.Errorf("%w: %s adalah file, bukan folder", ErrDataDir, dir)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("gagal membuat folder data %s: %w", dir, err)
+	}
+	gi := filepath.Join(dir, ".gitignore")
+	if _, err := os.Stat(gi); errors.Is(err, os.ErrNotExist) {
+		if err := os.WriteFile(gi, []byte(innerGitignore), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// runningPID membaca postmaster.pid; ok=true bila proses itu masih hidup.
+func runningPID(pgData string) (int, bool) {
+	b, err := os.ReadFile(filepath.Join(pgData, "postmaster.pid"))
+	if err != nil {
+		return 0, false
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	pid, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, processAlive(pid)
 }
 
 // CheckDataDir memastikan folder data aman dipakai. fresh=true bila folder belum ada atau

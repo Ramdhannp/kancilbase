@@ -285,7 +285,7 @@ func devPostgresError(err error) error {
 		return fmt.Errorf("%v; %s", err, alt)
 	case errors.Is(err, devpg.ErrRoot):
 		return fmt.Errorf("%v: jalankan kancil dev sebagai user biasa, atau %s", err, alt)
-	case errors.Is(err, devpg.ErrDataDir):
+	case errors.Is(err, devpg.ErrDataDir), errors.Is(err, devpg.ErrInUse):
 		return err
 	}
 	return fmt.Errorf("%w\nTanpa internet atau unduhan gagal? %s", err, alt)

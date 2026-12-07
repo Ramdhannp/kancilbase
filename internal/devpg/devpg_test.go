@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -95,6 +97,9 @@ func TestStartReal(t *testing.T) {
 			t.Fatalf("run %d connect: %v", run, err)
 		}
 		if run == 1 {
+			if _, err := Start(Options{DataDir: dataDir, CacheDir: cache}); !errors.Is(err, ErrInUse) {
+				t.Errorf("start kedua di folder yang sama: %v", err)
+			}
 			_, err = conn.Exec(ctx, `CREATE TABLE tetap (v text); INSERT INTO tetap VALUES ('ada')`)
 		} else {
 			var v string
@@ -107,5 +112,45 @@ func TestStartReal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("run %d: data tidak bertahan: %v", run, err)
 		}
+	}
+}
+
+func TestPrepareDataDir(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "kb_data")
+	if err := PrepareDataDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
+	if err != nil || !strings.Contains(string(b), "*") {
+		t.Fatalf("gitignore dalam: %q %v", b, err)
+	}
+	// .gitignore milik pengguna tidak ditimpa.
+	os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("custom\n"), 0o644)
+	if err := PrepareDataDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, ".gitignore")); string(b) != "custom\n" {
+		t.Fatalf("ditimpa: %q", b)
+	}
+	file := filepath.Join(root, "berkas")
+	os.WriteFile(file, nil, 0o644)
+	if err := PrepareDataDir(file); !errors.Is(err, ErrDataDir) {
+		t.Fatalf("file: %v", err)
+	}
+}
+
+func TestRunningPID(t *testing.T) {
+	dir := t.TempDir()
+	if _, ok := runningPID(dir); ok {
+		t.Fatal("tanpa postmaster.pid")
+	}
+	os.WriteFile(filepath.Join(dir, "postmaster.pid"), []byte(strconv.Itoa(os.Getpid())+"\n/data\n"), 0o600)
+	if pid, ok := runningPID(dir); runtime.GOOS != "windows" && (!ok || pid != os.Getpid()) {
+		t.Fatalf("proses hidup: %d %v", pid, ok)
+	}
+	os.WriteFile(filepath.Join(dir, "postmaster.pid"), []byte("999999999\n"), 0o600)
+	if _, ok := runningPID(dir); ok {
+		t.Fatal("PID basi dianggap hidup")
 	}
 }

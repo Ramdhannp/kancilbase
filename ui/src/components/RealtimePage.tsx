@@ -13,8 +13,9 @@ import {
 } from "@/data/realtime";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { authLabel, durationSince, eventsPerMinute, groupByAuth, matchesTopic, receivesEvent, subscriberAuth, type Subscriber } from "@/lib/realtime";
+import { authLabel, durationSince, eventsPerMinute, groupByAuth, applyFeedEvent, emptyFeed, matchesTopic, receivesEvent, type FeedState, subscriberAuth, type Subscriber } from "@/lib/realtime";
 import { SubscriptionPanel } from "@/components/SubscriptionPanel";
+import { LiveFeed } from "@/components/LiveFeed";
 import type { Collection } from "@/data/types";
 import { cn } from "@/lib/utils";
 
@@ -145,6 +146,7 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
   const [collection, setCollection] = useState("all");
 
   const [test, setTest] = useState<{ id: string; subscriber: Subscriber } | null>(null);
+  const [feed, setFeed] = useState<FeedState>(emptyFeed);
   const testRef = useRef(test);
   testRef.current = test;
   const connectionsRef = useRef(connections);
@@ -171,6 +173,7 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
         if (mineGets) ev.delivered += 1;
         else ev.filtered += 1;
       }
+      if (mineGets) setFeed((f) => applyFeedEvent(f, ev));
       setConnections((cs) =>
         cs.map((cn) =>
           cn.topics.some((tp) => matchesTopic(tp, ev)) && (cn.id !== mine?.id || mineGets)
@@ -251,11 +254,44 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
             };
             setConnections((cs) => [conn, ...cs.filter((c) => c.id !== test?.id)]);
             setTest({ id, subscriber });
+            setFeed(emptyFeed);
           }}
           onDisconnect={() => {
             setConnections((cs) => cs.filter((c) => c.id !== test?.id));
             setTest(null);
+            setFeed(emptyFeed);
           }}
+        />
+
+        <LiveFeed
+          connectedId={test?.id ?? null}
+          feed={feed}
+          onReplay={() =>
+            // Server mengirim ulang event setelah Last-Event-ID yang belum di-ack: semuanya sudah diterima.
+            setFeed((f) => f.received.slice(0, 3).reverse().reduce((acc, ev) => applyFeedEvent(acc, ev, "replay"), f))
+          }
+          onLate={() =>
+            setFeed((f) => {
+              const item = f.items[0];
+              if (!item) return f;
+              let id = item.version - 1;
+              while (f.seen.includes(id)) id--;
+              const late: RealtimeEvent = {
+                outboxId: id,
+                at: new Date(clock.current.now).toISOString(),
+                collection: item.collection,
+                recordId: item.recordId,
+                action: "update",
+                groups: 1,
+                delivered: 1,
+                filtered: 0,
+                ruleMode: "public",
+                data: { ...item.data, catatan: "snapshot lama" },
+              };
+              return applyFeedEvent(f, late, "late");
+            })
+          }
+          onReset={() => setFeed(emptyFeed)}
         />
 
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">

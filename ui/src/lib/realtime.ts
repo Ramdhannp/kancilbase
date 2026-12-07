@@ -1,6 +1,6 @@
 import type { Collection, CollectionRecord } from "@/data/types";
 import { evalRule, parseRule } from "@/lib/ruleEval";
-import type { AuthContext, RealtimeConnection, RealtimeEvent } from "@/data/realtime";
+import type { AuthContext, RealtimeAction, RealtimeConnection, RealtimeEvent } from "@/data/realtime";
 
 /** Kunci kelompok fan-out: koneksi dengan kunci sama berbagi satu evaluasi rule view. */
 export function authKey(a: AuthContext): string {
@@ -140,4 +140,83 @@ export function subscribeSnippet(topics: string[], s: Subscriber, baseUrl: strin
   });
   const login = s.kind === "user" ? `await kb.collection("users").authWithPassword(email, password)\n\n` : s.kind === "superuser" ? `await kb.admins.authWithPassword(email, password)\n\n` : "";
   return { curl, sdk: `${login}${lines.join("\n\n")}` };
+}
+
+// ---- Feed klien tanpa duplikat ----
+
+export type FeedOutcome = "applied" | "duplicate" | "stale";
+
+export interface FeedItem {
+  key: string;
+  collection: string;
+  recordId: string;
+  data: Record<string, unknown>;
+  /** Outbox id event terakhir yang diterapkan ke record ini. */
+  version: number;
+  action: RealtimeAction;
+  at: string;
+}
+
+export interface FeedLogEntry {
+  outboxId: number;
+  at: string;
+  key: string;
+  action: RealtimeAction;
+  outcome: FeedOutcome;
+  /** Dikirim ulang (reconnect dengan Last-Event-ID) atau datang terlambat dari instance lain. */
+  source: "live" | "replay" | "late";
+}
+
+export interface FeedState {
+  items: FeedItem[];
+  /** Outbox id yang sudah diproses; dibatasi agar memori klien tetap kecil. */
+  seen: number[];
+  /** Versi terakhir per record, termasuk record yang sudah dihapus (supaya tidak "hidup lagi"). */
+  versions: Record<string, number>;
+  lastEventId: number;
+  counts: Record<FeedOutcome, number>;
+  log: FeedLogEntry[];
+  received: RealtimeEvent[];
+}
+
+const SEEN_LIMIT = 500;
+const LOG_LIMIT = 40;
+
+export const emptyFeed: FeedState = {
+  items: [],
+  seen: [],
+  versions: {},
+  lastEventId: 0,
+  counts: { applied: 0, duplicate: 0, stale: 0 },
+  log: [],
+  received: [],
+};
+
+/**
+ * Terapkan satu event SSE ke state klien. Event dengan outbox id yang sudah pernah dilihat
+ * dilewati (duplikat dari reconnect atau dua instance); event yang lebih lama dari versi record
+ * saat ini dilewati (datang tidak berurutan), sehingga update lama tidak menimpa data baru.
+ */
+export function applyFeedEvent(state: FeedState, ev: RealtimeEvent, source: FeedLogEntry["source"] = "live"): FeedState {
+  const key = `${ev.collection}/${ev.recordId}`;
+  const current = state.versions[key];
+  const outcome: FeedOutcome = state.seen.includes(ev.outboxId) ? "duplicate" : current !== undefined && current > ev.outboxId ? "stale" : "applied";
+  const entry: FeedLogEntry = { outboxId: ev.outboxId, at: ev.at, key, action: ev.action, outcome, source };
+  const next: FeedState = {
+    ...state,
+    counts: { ...state.counts, [outcome]: state.counts[outcome] + 1 },
+    log: [entry, ...state.log].slice(0, LOG_LIMIT),
+  };
+  if (outcome === "duplicate") return next;
+  next.seen = [...state.seen, ev.outboxId].slice(-SEEN_LIMIT);
+  next.lastEventId = Math.max(state.lastEventId, ev.outboxId);
+  if (outcome === "stale") return next;
+  next.versions = { ...state.versions, [key]: ev.outboxId };
+  next.received = [ev, ...state.received].slice(0, 20);
+  const rest = state.items.filter((i) => i.key !== key);
+  next.items =
+    ev.action === "delete"
+      ? rest
+      : [{ key, collection: ev.collection, recordId: ev.recordId, data: ev.data, version: ev.outboxId, action: ev.action, at: ev.at }, ...rest];
+  return next;
 }

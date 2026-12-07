@@ -8,6 +8,7 @@ import { ApiExplorer } from "@/components/ApiExplorer";
 import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
+import { QuickstartPage } from "@/components/QuickstartPage";
 import { LoginPage } from "@/components/LoginPage";
 import { SetupPage } from "@/components/SetupPage";
 import { loadSession, logout, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
@@ -65,6 +66,7 @@ function pageFromHash(): Page {
   if (h.startsWith("#/migrations")) return "migrations";
   if (h.startsWith("#/hooks")) return "hooks";
   if (h.startsWith("#/realtime")) return "realtime";
+  if (h.startsWith("#/quickstart")) return "quickstart";
   return "collections";
 }
 
@@ -299,6 +301,8 @@ export default function App() {
           onBaselineChange={setSnapshotBaseline}
           onOpenMenu={() => setMenuOpen(true)}
         />
+      ) : page === "quickstart" ? (
+        <QuickstartPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "api-explorer" ? (

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -19,8 +18,6 @@ import (
 // Pesan login gagal sengaja sama untuk email tidak terdaftar dan password salah, supaya
 // keberadaan akun tidak bisa ditebak.
 const msgBadCredentials = "Email atau password salah."
-
-var emailRe = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 
 // jwtSecret secret penandatangan access token: Server.JWTSecret bila diisi, selain itu secret
 // bersama di _settings (dibuat sekali, sama untuk semua instance).
@@ -144,7 +141,7 @@ func (s *Server) authWithPassword(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case email == "":
 		fields["email"] = map[string]string{"message": "Email wajib diisi."}
-	case !emailRe.MatchString(email) || len(email) > 254:
+	case !auth.ValidEmail(email):
 		fields["email"] = map[string]string{"message": "Format email tidak valid."}
 	}
 	if body.Password == "" {
@@ -392,4 +389,78 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// GET /api/admin/setup → { needsSetup }: true selama belum ada superuser (halaman setup aktif).
+// Terbuka tanpa sesi, seperti POST-nya.
+func (s *Server) setupStatus(w http.ResponseWriter, r *http.Request) {
+	exists, err := auth.HasSuperuser(r.Context(), s.Pool)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"needsSetup": !exists})
+}
+
+// POST /api/admin/setup  { email, password, confirm }
+//
+// Membuat superuser pertama lalu langsung login (respons sama dengan auth-with-password).
+// Hanya berlaku sekali: begitu ada superuser (dari halaman ini atau `kancil superuser create`),
+// endpoint ini menjawab 403 untuk selamanya.
+func (s *Server) setupSuperuser(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if exists, err := auth.HasSuperuser(ctx, s.Pool); err != nil {
+		s.handleError(w, r, err)
+		return
+	} else if exists {
+		writeError(w, http.StatusForbidden, auth.ErrSetupDone.Error(), map[string]any{"code": "setup_done"})
+		return
+	}
+	var body struct {
+		Email    string  `json:"email"`
+		Password string  `json:"password"`
+		Confirm  *string `json:"confirm"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(body.Email))
+	fields := map[string]any{}
+	switch {
+	case email == "":
+		fields["email"] = map[string]string{"message": "Email wajib diisi."}
+	case !auth.ValidEmail(email):
+		fields["email"] = map[string]string{"message": "Format email tidak valid."}
+	}
+	if issues := auth.PasswordIssues(body.Password, email); len(issues) > 0 {
+		fields["password"] = map[string]string{"message": issues[0]}
+	} else if body.Confirm != nil && *body.Confirm != body.Password {
+		fields["confirm"] = map[string]string{"message": "Konfirmasi password tidak sama."}
+	}
+	if len(fields) > 0 {
+		writeError(w, http.StatusBadRequest, "Periksa kembali isian form.", fields)
+		return
+	}
+	id, err := auth.CreateSuperuser(ctx, s.Pool, email, body.Password, true)
+	if errors.Is(err, auth.ErrSetupDone) {
+		writeError(w, http.StatusForbidden, err.Error(), map[string]any{"code": "setup_done"})
+		return
+	}
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	s.logger().Info("superuser pertama dibuat lewat halaman setup", "email", email, "ip", clientIP(r))
+	rec, err := s.accountRecord(ctx, nil, id)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	resp, err := s.issueSession(r, auth.SuperusersCollection, id, rec, time.Now())
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }

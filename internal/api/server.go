@@ -148,6 +148,9 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/hooks/cron/{name}/runs", s.cronRuns)
 	admin.HandleFunc("POST /api/admin/hooks/cron/{name}/run", s.runCronNow)
 	mux.Handle("/api/admin/", s.adminGuard(withConfirmation(admin)))
+	// Setup superuser pertama: terbuka tanpa sesi, hanya selama belum ada superuser.
+	mux.HandleFunc("GET /api/admin/setup", s.setupStatus)
+	mux.HandleFunc("POST /api/admin/setup", s.setupSuperuser)
 
 	s.registerCollectionRoutes(mux)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-with-password", s.authWithPassword)

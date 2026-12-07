@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { authWithPassword, DEMO_CREDENTIALS, LOGIN_MAX_FAILS, remainingAttempts, type AdminSession, type AuthError } from "@/lib/auth";
 import { cn } from "@/lib/utils";
+import { OAuthButtons } from "@/components/OAuthButtons";
+import { callbackErrorMessage, type OAuthError } from "@/lib/oauth";
 
 interface LoginPageProps {
   env: "dev" | "production";
@@ -20,6 +22,8 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<AuthError | null>(null);
+  // Error dari callback provider, mis. #/login?error=access_denied.
+  const [oauthError, setOauthError] = useState<OAuthError | null>(() => callbackErrorMessage(new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("error")));
   const [capsLock, setCapsLock] = useState(false);
   const [lockedUntil, setLockedUntil] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -51,6 +55,7 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
     if (busy || locked) return;
     setBusy(true);
     setError(null);
+    setOauthError(null);
     const res = await authWithPassword(email, password);
     setBusy(false);
     if (res.ok) {
@@ -87,7 +92,13 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
         </div>
 
         <form onSubmit={submit} noValidate className="space-y-4 rounded-lg border border-border bg-surface p-5 shadow-sm" aria-describedby={error ? "login-error" : undefined}>
-          {reason && !error && (
+          {oauthError && !error && (
+            <div role="alert" className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
+              <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+              <p>{oauthError.message}</p>
+            </div>
+          )}
+          {reason && !error && !oauthError && (
             <p className="flex gap-2 rounded-md bg-info-soft px-3 py-2 text-xs text-info">
               <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
               {reason}
@@ -175,6 +186,8 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
             {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <LogIn aria-hidden="true" />}
             {busy ? "Memeriksa…" : locked ? `Tunggu ${lockLeft} dtk` : "Masuk"}
           </Button>
+
+          <OAuthButtons disabled={busy} onLogin={onLogin} onError={setOauthError} />
         </form>
 
         <div className="space-y-2 text-center text-xs text-fg-muted">

@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -76,7 +77,9 @@ func (o UpOptions) needsGuard(fp FilePreview) string {
 	}
 	if !o.Force {
 		for _, c := range fp.Conflicts {
-			if c.Severity == SeverityDanger {
+			// Konflik rule hanya peringatan di pratinjau, tetapi menjalankan file akan menimpa
+			// rule yang diubah langsung di database: butuh Force juga.
+			if c.Severity == SeverityDanger || strings.HasPrefix(c.Key, "rules.") {
 				return "conflict"
 			}
 		}
@@ -127,7 +130,31 @@ func UpChecked(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts U
 			if opts.needsGuard(fp) != "" {
 				return &ConfirmationRequired{Files: []FilePreview{fp}}
 			}
-			return nil
+			return logRuleOverwrites(ctx, tx, m.Name, fp.Conflicts)
 		},
 	})
+}
+
+// RuleOverwriteKind menandai entri _logs saat migrasi (dengan Force) menimpa rule yang
+// berbeda di database.
+const RuleOverwriteKind = "rule_overwritten"
+
+// logRuleOverwrites mencatat rule yang ditimpa migrasi, di transaksi file yang sama.
+func logRuleOverwrites(ctx context.Context, tx pgx.Tx, file string, conflicts []Conflict) error {
+	for _, c := range conflicts {
+		if !strings.HasPrefix(c.Key, "rules.") {
+			continue
+		}
+		op := strings.TrimPrefix(c.Key, "rules.")
+		data, _ := json.Marshal(map[string]any{
+			"kind": RuleOverwriteKind, "collection": c.Collection, "op": op, "file": file,
+			"before": c.Actual, "after": c.Incoming, "expected": c.Expected,
+		})
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO _logs (level, message, collection, data) VALUES ('warn', $1, $2, $3)`,
+			fmt.Sprintf("Migrasi %s menimpa rule %s collection %s yang diubah di luar file migrasi", file, op, c.Collection), c.Collection, data); err != nil {
+			return err
+		}
+	}
+	return nil
 }

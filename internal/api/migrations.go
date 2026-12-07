@@ -183,3 +183,19 @@ func (s *Server) snapshotMigration(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+
+// GET /api/admin/migrations/rule-drift — rule di database yang berbeda dari hasil file
+// migrasi (mis. diubah langsung di production), beserta siapa yang terakhir mengubahnya.
+func (s *Server) ruleDrift(w http.ResponseWriter, r *http.Request) {
+	migs, err := s.userMigrations()
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	items, err := s.Collections.RuleDrift(r.Context(), migs)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}

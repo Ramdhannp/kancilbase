@@ -162,3 +162,19 @@ func TestSnapshotEndpoint(t *testing.T) {
 		t.Errorf("guard: %d", code)
 	}
 }
+
+func TestRuleDriftEndpoint(t *testing.T) {
+	e := newEnv(t)
+	e.api.MigrationsDir = t.TempDir()
+	code, body := e.do("GET", "/api/admin/migrations/rule-drift", nil)
+	if code != 200 || len(body["items"].([]any)) != 0 {
+		t.Fatalf("no drift: %d %v", code, body)
+	}
+	// users bawaan masuk baseline: rule yang diubah tanpa file migrasi terdeteksi.
+	e.do("PATCH", "/api/admin/collections/users/rules", map[string]any{"rules": map[string]any{"view": "id = @request.auth.id"}})
+	code, body = e.do("GET", "/api/admin/migrations/rule-drift", nil)
+	items, _ := body["items"].([]any)
+	if code != 200 || len(items) != 1 || items[0].(map[string]any)["op"] != "view" || items[0].(map[string]any)["changedBy"] != "superuser" {
+		t.Fatalf("drift: %d %v", code, body)
+	}
+}

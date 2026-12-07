@@ -37,7 +37,10 @@ type Conflict struct {
 	Key        string `json:"key"` // name, type, fields, rules, indexes
 	Expected   any    `json:"expected"`
 	Actual     any    `json:"actual"`
-	Severity   string `json:"severity"`
+	// Incoming: nilai yang akan ditulis file (untuk konflik rule).
+	Incoming any    `json:"incoming,omitempty"`
+	Severity string `json:"severity"`
+	Message  string `json:"message,omitempty"`
 }
 
 // FilePreview adalah pratinjau satu file migrasi.
@@ -368,12 +371,14 @@ func compareMetadata(ctx context.Context, tx pgx.Tx, meta []MetaChange) ([]Confl
 			check("name", b.Name, b.Name != "")
 			check("type", b.Type, b.Type != "")
 			check("fields", b.Fields, b.Fields != nil)
-			check("rules", b.Rules, b.Rules != nil)
+			if b.Rules != nil {
+				conflicts = append(conflicts, ruleConflicts(m, cur["rules"])...)
+			}
 			if b.Indexes != nil {
 				check("indexes", *b.Indexes, true)
 			}
 			if a := m.After; a != nil && a.Rules != nil && b.Rules != nil {
-				for _, op := range []string{"list", "view", "create", "update", "delete"} {
+				for _, op := range RuleOps {
 					before, after := ruleText(b.Rules, op), ruleText(a.Rules, op)
 					if before != after {
 						impacts = append(impacts, Impact{Kind: "rule", Table: m.Collection, Column: op, Title: "Rule " + op,
@@ -384,6 +389,41 @@ func compareMetadata(ctx context.Context, tx pgx.Tx, meta []MetaChange) ([]Confl
 		}
 	}
 	return conflicts, impacts
+}
+
+// RuleOps adalah operasi rule dengan urutan tetap.
+var RuleOps = []string{"list", "view", "create", "update", "delete"}
+
+// ruleConflicts: rule di database (actual) berbeda dari "sebelum" di file, dan menjalankan
+// file akan menimpanya (nilai file berbeda dari database). Biasanya karena rule diubah
+// langsung di production. Dilaporkan per operasi sebagai peringatan; menjalankan file
+// tetap butuh Force supaya perubahan production tidak hilang diam-diam.
+func ruleConflicts(m MetaChange, current json.RawMessage) []Conflict {
+	var actual map[string]*string
+	_ = json.Unmarshal(current, &actual)
+	after := m.Before.Rules
+	if m.After != nil && m.After.Rules != nil {
+		after = m.After.Rules
+	}
+	var out []Conflict
+	for _, op := range RuleOps {
+		exp, act, inc := ruleText(m.Before.Rules, op), textOf(actual[op]), ruleText(after, op)
+		if act == exp || act == inc {
+			continue
+		}
+		out = append(out, Conflict{
+			Collection: m.Collection, Key: "rules." + op, Expected: exp, Actual: act, Incoming: inc, Severity: SeverityWarn,
+			Message: fmt.Sprintf("Rule %s di database (%s) berbeda dari yang dikira file (%s) dan akan ditimpa menjadi %s.", op, act, exp, inc),
+		})
+	}
+	return out
+}
+
+func textOf(v *string) string {
+	if v == nil {
+		return "kosong"
+	}
+	return *v
 }
 
 func ruleText(r interface{}, op string) string {

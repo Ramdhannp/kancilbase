@@ -82,7 +82,7 @@ func TestMigrationPreview(t *testing.T) {
 		}
 	}
 	for _, c := range rules.Conflicts {
-		if c.Key == "rules" && c.Severity == migrate.SeverityWarn {
+		if strings.HasPrefix(c.Key, "rules.") && c.Severity == migrate.SeverityWarn && c.Incoming != nil {
 			foundConflict = true
 		}
 	}

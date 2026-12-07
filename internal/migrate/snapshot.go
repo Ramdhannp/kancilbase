@@ -205,3 +205,53 @@ func alterSQL(b, a *schema.Collection) []string {
 	}
 	return out
 }
+
+// RuleDrift adalah satu rule yang di database berbeda dari hasil file-file migrasi.
+type RuleDrift struct {
+	Collection string `json:"collection"`
+	Op         string `json:"op"`
+	InFiles    string `json:"inFiles"`
+	InDatabase string `json:"inDatabase"`
+}
+
+// RuleDrifts membandingkan rule tiap collection di database dengan baseline file migrasi.
+// Collection yang belum ada di baseline (belum pernah tertulis di file) dilewati: itu
+// selisih skema, bukan drift rule, dan dilaporkan snapshot.
+func RuleDrifts(baseline map[string]*schema.Collection, current []*schema.Collection) []RuleDrift {
+	byName := map[string]*schema.Collection{}
+	for _, c := range baseline {
+		byName[c.Name] = c
+	}
+	var out []RuleDrift
+	for _, c := range current {
+		b, ok := baseline[c.ID]
+		if !ok {
+			b, ok = byName[c.Name]
+		}
+		if !ok {
+			continue
+		}
+		for _, op := range RuleOps {
+			want, got := ruleText(b.Rules, op), ruleText(c.Rules, op)
+			if want != got {
+				out = append(out, RuleDrift{Collection: c.Name, Op: op, InFiles: want, InDatabase: got})
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Collection != out[j].Collection {
+			return out[i].Collection < out[j].Collection
+		}
+		return indexOf(RuleOps, out[i].Op) < indexOf(RuleOps, out[j].Op)
+	})
+	return out
+}
+
+func indexOf(list []string, v string) int {
+	for i, x := range list {
+		if x == v {
+			return i
+		}
+	}
+	return len(list)
+}

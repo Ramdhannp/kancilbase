@@ -1,13 +1,17 @@
-import { useState } from "react";
-import { Menu } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CheckCircle2, Menu, Pencil, Plus } from "lucide-react";
 import { initialCollections } from "@/data/mock";
+import type { Collection } from "@/data/types";
 import { AppSidebar } from "@/components/AppSidebar";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
+import { CollectionFormDialog, type CollectionFormMode, type CollectionFormResult } from "@/components/CollectionFormDialog";
 import { RecordsTable } from "@/components/RecordsTable";
 import { FieldsView } from "@/components/FieldsView";
 import { RulesView } from "@/components/RulesView";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { defaultFields, LOCKED_RULES } from "@/lib/collection";
 import { cn } from "@/lib/utils";
 
 type Tab = "records" | "fields" | "rules";
@@ -20,20 +24,67 @@ const tabs: { id: Tab; label: string }[] = [
 
 const typeLabel = { base: "base", auth: "auth", view: "view" } as const;
 
+let nextId = 1;
+
 export default function App() {
-  const [collections] = useState(initialCollections);
-  const [selectedId, setSelectedId] = useState(collections[1].id);
+  const [collections, setCollections] = useState<Collection[]>(initialCollections);
+  const [selectedId, setSelectedId] = useState(initialCollections[1].id);
   const [tab, setTab] = useState<Tab>("records");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const selected = collections.find((c) => c.id === selectedId) ?? collections[0];
+
+  // Notifikasi singkat setelah simpan.
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 3500);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  function handleFormSubmit(result: CollectionFormResult) {
+    if (result.kind === "create") {
+      const created: Collection = {
+        id: `col_new_${nextId++}`,
+        name: result.name,
+        type: result.type,
+        isSystem: false,
+        fields: defaultFields(result.type),
+        rules: { ...LOCKED_RULES },
+        records: [],
+      };
+      setCollections((cs) => [...cs, created]);
+      setSelectedId(created.id);
+      setTab("fields");
+      setNotice(`Collection ${created.name} dibuat.`);
+    } else {
+      const old = collections.find((c) => c.id === result.id);
+      if (!old) return;
+      setCollections((cs) =>
+        cs.map((c) => ({
+          ...c,
+          name: c.id === result.id ? result.name : c.name,
+          // Relation ke collection yang di-rename ikut menunjuk nama baru.
+          fields: c.fields.map((f) => (f.relationTo === old.name ? { ...f, relationTo: result.name } : f)),
+        })),
+      );
+      setNotice(`Collection ${old.name} diganti menjadi ${result.name}.`);
+    }
+    setFormMode(null);
+  }
 
   return (
     <div className="flex h-full overflow-hidden">
       <AppSidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
 
       <div className="hidden w-64 shrink-0 lg:block">
-        <CollectionList collections={collections} selectedId={selected.id} onSelect={setSelectedId} />
+        <CollectionList
+          collections={collections}
+          selectedId={selected.id}
+          onSelect={setSelectedId}
+          onCreate={() => setFormMode({ kind: "create" })}
+        />
       </div>
 
       <main className="flex min-w-0 flex-1 flex-col">
@@ -63,19 +114,31 @@ export default function App() {
               </option>
             ))}
           </select>
+          <Button size="icon" variant="primary" onClick={() => setFormMode({ kind: "create" })} aria-label="Collection baru">
+            <Plus aria-hidden="true" />
+          </Button>
         </div>
 
         {/* Header collection */}
         <header className="border-b border-border bg-surface px-4 pt-4">
           <div className="flex flex-wrap items-center gap-2">
             <CollectionTypeIcon collection={selected} className="size-5 text-fg-muted" />
-            <h1 className="font-mono text-xl font-semibold">{selected.name}</h1>
+            <h1 className="min-w-0 font-mono text-xl font-semibold break-all">{selected.name}</h1>
             <Badge tone={selected.type === "auth" ? "info" : "neutral"}>{typeLabel[selected.type]}</Badge>
             {selected.isSystem && <Badge tone="accent">sistem</Badge>}
             <span className="text-xs text-fg-muted">
               <span className="font-mono">{selected.fields.length}</span> field ·{" "}
               <span className="font-mono">{selected.records.length}</span> record
             </span>
+            <Button
+              className="ml-auto"
+              onClick={() => setFormMode({ kind: "rename", collection: selected })}
+              disabled={selected.isSystem}
+              title={selected.isSystem ? "Collection sistem tidak bisa diganti namanya" : undefined}
+            >
+              <Pencil aria-hidden="true" />
+              Ubah nama
+            </Button>
           </div>
           <div role="tablist" aria-label="Bagian collection" className="mt-3 -mb-px flex gap-1">
             {tabs.map((t) => (
@@ -105,6 +168,17 @@ export default function App() {
           {tab === "rules" && <RulesView collection={selected} />}
         </div>
       </main>
+
+      <CollectionFormDialog mode={formMode} collections={collections} onClose={() => setFormMode(null)} onSubmit={handleFormSubmit} />
+
+      <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-50">
+        {notice && (
+          <p className="flex items-center gap-2 rounded-md bg-sidebar px-3 py-2 text-[13px] text-white shadow-lg">
+            <CheckCircle2 className="size-4 text-primary-soft" aria-hidden="true" />
+            {notice}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

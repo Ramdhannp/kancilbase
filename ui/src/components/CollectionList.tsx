@@ -10,9 +10,10 @@ interface CollectionListProps {
   collections: Collection[];
   selectedId: string;
   onSelect: (id: string) => void;
+  onCreate: () => void;
 }
 
-export function CollectionList({ collections, selectedId, onSelect }: CollectionListProps) {
+export function CollectionList({ collections, selectedId, onSelect, onCreate }: CollectionListProps) {
   const [query, setQuery] = useState("");
   const [showSystem, setShowSystem] = useState(false);
 
@@ -38,7 +39,7 @@ export function CollectionList({ collections, selectedId, onSelect }: Collection
             className="pl-8"
           />
         </div>
-        <Button variant="primary" className="w-full" disabled title="Segera hadir">
+        <Button variant="primary" className="w-full" onClick={onCreate}>
           <Plus aria-hidden="true" />
           Collection baru
         </Button>

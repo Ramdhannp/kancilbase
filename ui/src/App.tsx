@@ -8,6 +8,8 @@ import { ApiExplorer } from "@/components/ApiExplorer";
 import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
+import { LoginPage } from "@/components/LoginPage";
+import { loadSession, saveSession, type AdminSession } from "@/lib/auth";
 import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
@@ -71,6 +73,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [session, setSession] = useState<AdminSession | null>(loadSession);
   const [page, setPage] = useState<Page>(pageFromHash);
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
@@ -137,9 +140,22 @@ export default function App() {
     setFormMode(null);
   }
 
+  // Semua halaman admin butuh sesi superuser; hash tujuan dipertahankan sampai login berhasil.
+  if (!session) {
+    return (
+      <LoginPage
+        env={schemaSettings.env}
+        onLogin={(s) => {
+          saveSession(s);
+          setSession(s);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex h-full overflow-hidden">
-      <AppSidebar page={page} env={schemaSettings.env} open={menuOpen} onClose={() => setMenuOpen(false)} />
+      <AppSidebar page={page} env={schemaSettings.env} email={session.record.email} open={menuOpen} onClose={() => setMenuOpen(false)} />
 
       {page === "hooks" ? (
         <HooksPage

@@ -25,11 +25,12 @@ const navItems: NavItem[] = [
 interface AppSidebarProps {
   page: Page;
   env?: "dev" | "production";
+  email: string;
   open: boolean;
   onClose: () => void;
 }
 
-export function AppSidebar({ page, env = "dev", open, onClose }: AppSidebarProps) {
+export function AppSidebar({ page, env = "dev", email, open, onClose }: AppSidebarProps) {
   return (
     <>
       {/* Latar gelap saat menu terbuka di layar sempit */}
@@ -89,9 +90,9 @@ export function AppSidebar({ page, env = "dev", open, onClose }: AppSidebarProps
 
         <div className="border-t border-sidebar-muted p-3">
           <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5">
-            <div className="grid size-7 place-items-center rounded-full bg-sidebar-muted text-xs font-semibold text-white">A</div>
+            <div className="grid size-7 place-items-center rounded-full bg-sidebar-muted text-xs font-semibold text-white uppercase">{email.charAt(0)}</div>
             <div className="min-w-0 flex-1 leading-tight">
-              <p className="truncate text-xs text-white">admin@contoh.id</p>
+              <p className="truncate text-xs text-white">{email}</p>
               <p className="text-[11px] text-sidebar-text-muted">Superuser</p>
             </div>
             <span

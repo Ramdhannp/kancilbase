@@ -349,3 +349,167 @@ onRecordAfterDelete("posts", (e) => {
 		t.Fatal("password_hash bocor di event delete")
 	}
 }
+
+// Sambung ulang dengan Last-Event-ID: event yang terlewat dikirim ulang (urut, tersaring rule,
+// bertanda replay), lalu event live berlanjut tanpa duplikat. Bila event lama sudah dibersihkan,
+// server mengirim "reset".
+func TestRealtimeReplayLastEventID(t *testing.T) {
+	e := newEnv(t)
+	alice, _ := seedRead(e)
+	e.setRule("posts", "view", `status = "published"`)
+	startRealtime(e)
+
+	first := e.sse("posts", nil)
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "satu", "status": "published"})
+	last := first.next()
+	first.resp.Body.Close()
+
+	// Saat terputus: dua event terlihat, satu draft (tidak boleh di-replay ke anonim).
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "dua", "status": "published"})
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "draft", "status": "draft", "owner": alice})
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "tiga", "status": "published"})
+
+	again := e.sse("posts", map[string]string{"Last-Event-ID": strconv.FormatInt(last.ID, 10)})
+	var got []string
+	prev := last.ID
+	for i := 0; i < 2; i++ {
+		ev := again.next()
+		if ev.Data["replay"] != true || ev.ID <= prev {
+			t.Fatalf("replay %d: %+v", i, ev)
+		}
+		prev = ev.ID
+		got = append(got, ev.Data["record"].(map[string]any)["title"].(string))
+	}
+	if strings.Join(got, ",") != "dua,tiga" {
+		t.Fatalf("replay: %v", got)
+	}
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "empat", "status": "published"})
+	if ev := again.next(); ev.Data["replay"] != nil || ev.Data["record"].(map[string]any)["title"] != "empat" {
+		t.Fatalf("live setelah replay: %+v", ev)
+	}
+	again.none()
+
+	// Per record + lewat query lastEventId: hanya event record itu.
+	_, rec := e.do("POST", "/api/collections/posts/records", map[string]any{"title": "lima", "status": "published"})
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "enam", "status": "published"})
+	id := rec["id"].(string)
+	e.do("PATCH", "/api/collections/posts/records/"+id, map[string]any{"views": 7})
+	one := e.sse("posts/"+id+"&lastEventId="+strconv.FormatInt(prev, 10), nil)
+	if ev := one.next(); ev.Data["action"] != "create" || ev.Data["record"].(map[string]any)["title"] != "lima" {
+		t.Fatalf("replay record create: %+v", ev)
+	}
+	if ev := one.next(); ev.Data["action"] != "update" || ev.Data["replay"] != true {
+		t.Fatalf("replay record update: %+v", ev)
+	}
+	one.none()
+
+	// Event lama sudah dibersihkan (TTL): klien diberi tahu untuk memuat ulang.
+	if _, err := e.pool.Exec(context.Background(), `DELETE FROM _realtime_outbox WHERE id <= $1`, last.ID); err != nil {
+		t.Fatal(err)
+	}
+	stale := e.sse("posts", map[string]string{"Last-Event-ID": strconv.FormatInt(last.ID, 10)})
+	var events []string
+	for {
+		ev := stale.next()
+		events = append(events, ev.Event)
+		if ev.Event == "reset" {
+			if ev.Data["reason"] != "replay_incomplete" {
+				t.Fatalf("reset: %+v", ev)
+			}
+			break
+		}
+	}
+	if len(events) < 2 || events[0] != "posts" {
+		t.Fatalf("replay sebagian tetap dikirim sebelum reset: %v", events)
+	}
+	// Last-Event-ID tidak valid → tanpa replay, tanpa reset.
+	junk := e.sse("posts", map[string]string{"Last-Event-ID": "abc"})
+	junk.none()
+}
+
+// Sambung ulang di tengah aliran tulisan: tidak ada event yang hilang atau terkirim dua kali.
+func TestRealtimeReplayRaceNoGapsNoDuplicates(t *testing.T) {
+	e := newEnv(t)
+	setupPosts(e)
+	e.setRule("posts", "view", "@public")
+	startRealtime(e)
+	c := e.sse("posts", nil)
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "awal"})
+	start := c.next().ID
+	c.resp.Body.Close()
+
+	const total = 40
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < total; i++ {
+			e.do("POST", "/api/collections/posts/records", map[string]any{"title": "p" + strconv.Itoa(i)})
+		}
+	}()
+	time.Sleep(30 * time.Millisecond) // sebagian tulisan terjadi sebelum, sebagian sesudah reconnect
+	again := e.sse("posts", map[string]string{"Last-Event-ID": strconv.FormatInt(start, 10)})
+	seen := map[string]bool{}
+	prev := start
+	for len(seen) < total {
+		ev := again.next()
+		if ev.ID <= prev {
+			t.Fatalf("id tidak naik/duplikat: %d setelah %d", ev.ID, prev)
+		}
+		prev = ev.ID
+		seen[ev.Data["record"].(map[string]any)["title"].(string)] = true
+	}
+	<-done
+	again.none()
+	for i := 0; i < total; i++ {
+		if !seen["p"+strconv.Itoa(i)] {
+			t.Fatalf("event p%d hilang", i)
+		}
+	}
+}
+
+// Id outbox berasal dari sequence: transaksi ber-id kecil bisa COMMIT setelah yang ber-id besar.
+// Event itu tetap harus sampai, baik ke klien live maupun klien yang baru selesai replay.
+func TestRealtimeOutOfOrderCommit(t *testing.T) {
+	e := newEnv(t)
+	setupPosts(e)
+	e.setRule("posts", "view", "@public")
+	startRealtime(e)
+	ctx := context.Background()
+	live := e.sse("posts", nil)
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "awal"})
+	base := live.next().ID
+
+	insert := `INSERT INTO _realtime_outbox (collection, record_id, action, data)
+		VALUES ('posts', gen_random_uuid(), 'create', jsonb_build_object('title', $1::text)) RETURNING id`
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var low, high int64
+	if err := tx.QueryRow(ctx, insert, "lambat").Scan(&low); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pool.QueryRow(ctx, insert, "cepat").Scan(&high); err != nil {
+		t.Fatal(err)
+	}
+	if low >= high {
+		t.Fatalf("urutan id: %d %d", low, high)
+	}
+	if ev := live.next(); ev.ID != high {
+		t.Fatalf("live cepat: %+v", ev)
+	}
+	// Klien yang menyambung ulang sekarang: replay berisi "cepat" saja ("lambat" belum COMMIT).
+	replay := e.sse("posts", map[string]string{"Last-Event-ID": strconv.FormatInt(base, 10)})
+	if ev := replay.next(); ev.ID != high || ev.Data["replay"] != true {
+		t.Fatalf("replay cepat: %+v", ev)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]*sseConn{"live": live, "replay": replay} {
+		if ev := c.next(); ev.ID != low || ev.Data["record"].(map[string]any)["title"] != "lambat" {
+			t.Fatalf("%s: event yang COMMIT belakangan hilang: %+v", name, ev)
+		}
+		c.none()
+	}
+}

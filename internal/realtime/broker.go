@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -128,14 +130,17 @@ type Broker struct {
 	Logger           *slog.Logger
 	CollectionExists func(ctx context.Context, name string) bool
 
-	mu        sync.RWMutex
-	clients   map[string]*Client
-	byTopic   map[string]map[string]*Client // topik → id klien → klien
-	lastSeen  atomic.Int64
-	seq       atomic.Int64
-	readyOnce sync.Once
-	ready     chan struct{}
-	stats     struct{ delivered, filtered, events atomic.Int64 }
+	mu         sync.RWMutex
+	clients    map[string]*Client
+	byTopic    map[string]map[string]*Client // topik → id klien → klien
+	lastSeen   atomic.Int64
+	recentMu   sync.Mutex
+	recent     map[int64]struct{}
+	recentRing []int64
+	seq        atomic.Int64
+	readyOnce  sync.Once
+	ready      chan struct{}
+	stats      struct{ delivered, filtered, events atomic.Int64 }
 }
 
 // TopicError topik tidak valid atau melebihi batas (→ HTTP 400).
@@ -297,12 +302,7 @@ func (b *Broker) Dispatch(ctx context.Context, ev *Event) {
 		b.logger().Error("realtime: evaluasi rule gagal", "collection", ev.Collection, "outbox", ev.ID, "err", err)
 		allowed = nil
 	}
-	payload, _ := json.Marshal(struct {
-		Action     string         `json:"action"`
-		Collection string         `json:"collection"`
-		Record     map[string]any `json:"record"`
-	}{ev.Action, ev.Collection, ev.Data})
-	msg := Message{ID: ev.ID, Event: ev.Collection, Data: payload}
+	msg := eventMessage(ev, false)
 	now := time.Now().UnixNano()
 	for _, c := range cands {
 		if !allowed[c.Auth.Key()] {
@@ -322,6 +322,78 @@ func (b *Broker) Dispatch(ctx context.Context, ev *Event) {
 	if ev.Action == "delete" {
 		b.endRecordTopic(ctx, ev.Collection+"/"+ev.RecordID)
 	}
+}
+
+// eventMessage pesan SSE untuk satu event. replay=true menandai event yang dikirim ulang saat
+// klien tersambung kembali (Last-Event-ID).
+func eventMessage(ev *Event, replay bool) Message {
+	payload, _ := json.Marshal(struct {
+		Action     string         `json:"action"`
+		Collection string         `json:"collection"`
+		Record     map[string]any `json:"record"`
+		Replay     bool           `json:"replay,omitempty"`
+	}{ev.Action, ev.Collection, ev.Data, replay})
+	return Message{ID: ev.ID, Event: ev.Collection, Data: payload}
+}
+
+// MaxReplay jumlah event maksimum yang dikirim ulang; lebih dari itu klien diminta reset.
+const MaxReplay = 1000
+
+// Replay event outbox setelah lastID yang cocok dengan topik klien dan lolos rule untuk konteks
+// auth-nya, terurut. complete=false bila sebagian mungkin sudah hilang (baris lastID sudah
+// dibersihkan karena TTL, atau lebih dari MaxReplay event) — klien sebaiknya memuat ulang data.
+// Panggil setelah Subscribe agar event live yang datang selama replay tidak terlewat; buang
+// event live dengan id <= id replay terakhir untuk menghindari duplikat.
+func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Message, complete bool, err error) {
+	var exists bool
+	if err := b.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM _realtime_outbox WHERE id = $1)`, lastID).Scan(&exists); err != nil {
+		return nil, false, err
+	}
+	var cols, recs []string
+	b.mu.RLock()
+	for _, t := range c.Topics {
+		if strings.Contains(t, "/") {
+			recs = append(recs, t)
+		} else {
+			cols = append(cols, t)
+		}
+	}
+	b.mu.RUnlock()
+	rows, err := b.Pool.Query(ctx, `SELECT `+outboxCols+` FROM _realtime_outbox
+		WHERE id > $1 AND (collection = ANY($2) OR collection || '/' || record_id::text = ANY($3))
+		ORDER BY id LIMIT $4`, lastID, cols, recs, MaxReplay+1)
+	if err != nil {
+		return nil, false, err
+	}
+	var evs []*Event
+	for rows.Next() {
+		ev, err := scanEvent(rows)
+		if err != nil {
+			rows.Close()
+			return nil, false, err
+		}
+		evs = append(evs, ev)
+	}
+	rows.Close()
+	complete = exists
+	if len(evs) > MaxReplay {
+		evs, complete = evs[:MaxReplay], false
+	}
+	authorize := b.Authorize
+	if authorize == nil {
+		authorize = SuperuserOnly
+	}
+	group := map[string]Auth{c.Auth.Key(): c.Auth}
+	for _, ev := range evs {
+		allowed, err := authorize(ctx, ev, group)
+		if err != nil {
+			return nil, false, err
+		}
+		if allowed[c.Auth.Key()] {
+			msgs = append(msgs, eventMessage(ev, true))
+		}
+	}
+	return msgs, complete, nil
 }
 
 // endRecordTopic melepas langganan ke record yang sudah dihapus (setelah event delete-nya
@@ -404,6 +476,18 @@ func (b *Broker) init(ctx context.Context) error {
 		return fmt.Errorf("realtime: tidak bisa membaca outbox: %w", err)
 	}
 	b.lastSeen.Store(last)
+	// Event yang sudah COMMIT sebelum broker hidup tidak dikirim (belum ada pelanggan); tandai agar
+	// catch-up pertama tidak mengirimnya. Baris yang belum COMMIT tetap akan tersalurkan.
+	rows, err := b.Pool.Query(ctx, `SELECT id FROM _realtime_outbox WHERE id > $1`, last-CatchUpSlack)
+	if err == nil {
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				b.markDispatched(id)
+			}
+		}
+		rows.Close()
+	}
 	_, _ = b.Pool.Exec(ctx, `DELETE FROM _realtime_connections WHERE instance = $1`, b.instance())
 	return nil
 }
@@ -422,13 +506,13 @@ func (b *Broker) listen(ctx context.Context) error {
 		return err
 	}
 	b.readyOnce.Do(func() { close(b.readyChan()) })
-	// Kejar event yang mungkin terlewat selama koneksi putus.
+	// Kejar event yang mungkin terlewat selama koneksi putus (atau sebelum LISTEN aktif).
 	b.catchUp(ctx)
 	heartbeat := time.NewTicker(b.HeartbeatInterval())
 	defer heartbeat.Stop()
 	for {
 		wait, cancel := context.WithTimeout(ctx, b.HeartbeatInterval())
-		_, err := conn.Conn().WaitForNotification(wait)
+		n, err := conn.Conn().WaitForNotification(wait)
 		cancel()
 		select {
 		case <-heartbeat.C:
@@ -444,37 +528,103 @@ func (b *Broker) listen(ctx context.Context) error {
 			}
 			return err
 		}
-		b.catchUp(ctx)
+		id, perr := strconv.ParseInt(n.Payload, 10, 64)
+		if perr != nil {
+			continue
+		}
+		b.dispatchID(ctx, id)
 	}
 }
 
-// catchUp membaca semua baris outbox setelah id terakhir (urut) dan menyalurkannya. Satu query
-// melayani beberapa NOTIFY yang datang beruntun.
-func (b *Broker) catchUp(ctx context.Context) {
-	rows, err := b.Pool.Query(ctx, `SELECT id, collection, record_id::text, action, data, created_at
-		FROM _realtime_outbox WHERE id > $1 ORDER BY id LIMIT 1000`, b.lastSeen.Load())
-	if err != nil {
-		b.logger().Error("realtime: gagal membaca outbox", "err", err)
+// CatchUpSlack seberapa jauh di bawah id tertinggi yang sudah diproses catch-up melihat ke
+// belakang. Id outbox berasal dari sequence: transaksi yang mengambil id lebih kecil bisa COMMIT
+// belakangan, jadi "id > terakhir" saja bisa melewatkannya.
+const CatchUpSlack = 1000
+
+// recentCap jumlah id yang diingat untuk mencegah event terkirim dua kali.
+const recentCap = 50000
+
+func (b *Broker) markDispatched(id int64) bool {
+	b.recentMu.Lock()
+	defer b.recentMu.Unlock()
+	if b.recent == nil {
+		b.recent = make(map[int64]struct{}, recentCap)
+	}
+	if _, ok := b.recent[id]; ok {
+		return false
+	}
+	b.recent[id] = struct{}{}
+	b.recentRing = append(b.recentRing, id)
+	if len(b.recentRing) > recentCap {
+		delete(b.recent, b.recentRing[0])
+		b.recentRing = b.recentRing[1:]
+	}
+	for {
+		cur := b.lastSeen.Load()
+		if id <= cur || b.lastSeen.CompareAndSwap(cur, id) {
+			break
+		}
+	}
+	return true
+}
+
+const outboxCols = `id, collection, record_id::text, action, data, created_at`
+
+func scanEvent(row interface{ Scan(...any) error }) (*Event, error) {
+	ev := &Event{}
+	var raw []byte
+	if err := row.Scan(&ev.ID, &ev.Collection, &ev.RecordID, &ev.Action, &raw, &ev.At); err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal(raw, &ev.Data)
+	return ev, nil
+}
+
+// dispatchID mengambil satu event (sekali untuk semua pelanggan) lalu menyalurkannya. NOTIFY
+// hanya terkirim setelah COMMIT, jadi barisnya pasti terlihat.
+func (b *Broker) dispatchID(ctx context.Context, id int64) {
+	if !b.markDispatched(id) {
 		return
 	}
-	var evs []*Event
-	for rows.Next() {
-		ev := &Event{}
-		var raw []byte
-		if err := rows.Scan(&ev.ID, &ev.Collection, &ev.RecordID, &ev.Action, &raw, &ev.At); err != nil {
-			b.logger().Error("realtime: baris outbox rusak", "err", err)
-			continue
+	ev, err := scanEvent(b.Pool.QueryRow(ctx, `SELECT `+outboxCols+` FROM _realtime_outbox WHERE id = $1`, id))
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) { // sudah dibersihkan/collection dihapus: abaikan
+			b.logger().Error("realtime: gagal membaca outbox", "id", id, "err", err)
 		}
-		_ = json.Unmarshal(raw, &ev.Data)
-		evs = append(evs, ev)
+		return
 	}
-	rows.Close()
-	for _, ev := range evs {
-		b.Dispatch(ctx, ev)
-		b.lastSeen.Store(ev.ID)
-	}
-	if len(evs) == 1000 {
-		b.catchUp(ctx) // masih ada sisa
+	b.Dispatch(ctx, ev)
+}
+
+// catchUp menyalurkan baris outbox yang belum pernah dikirim, mulai sedikit di bawah id tertinggi
+// yang sudah diproses (lihat CatchUpSlack), terurut id.
+func (b *Broker) catchUp(ctx context.Context) {
+	from := b.lastSeen.Load() - CatchUpSlack
+	for {
+		rows, err := b.Pool.Query(ctx, `SELECT `+outboxCols+` FROM _realtime_outbox WHERE id > $1 ORDER BY id LIMIT 1000`, from)
+		if err != nil {
+			b.logger().Error("realtime: gagal membaca outbox", "err", err)
+			return
+		}
+		var evs []*Event
+		for rows.Next() {
+			ev, err := scanEvent(rows)
+			if err != nil {
+				b.logger().Error("realtime: baris outbox rusak", "err", err)
+				continue
+			}
+			evs = append(evs, ev)
+		}
+		rows.Close()
+		for _, ev := range evs {
+			if b.markDispatched(ev.ID) {
+				b.Dispatch(ctx, ev)
+			}
+			from = ev.ID
+		}
+		if len(evs) < 1000 {
+			return
+		}
 	}
 }
 

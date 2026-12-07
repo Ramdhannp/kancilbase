@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,6 +71,42 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 	if writeSSE(w, realtime.Message{Event: "connect", Data: hello}) != nil || rc.Flush() != nil {
 		return
 	}
+	// Sambung ulang: kirim event yang terlewat sejak Last-Event-ID (header otomatis dari
+	// EventSource, atau ?lastEventId=), lalu lanjut live tanpa duplikat.
+	replayed := map[int64]bool{} // id yang sudah terkirim lewat replay
+	raw := firstNonEmpty(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("lastEventId"))
+	if lastID, err := strconv.ParseInt(raw, 10, 64); err == nil && lastID > 0 {
+		msgs, complete, err := s.Realtime.Replay(r.Context(), client, lastID)
+		if err != nil {
+			s.logger().Error("realtime: replay gagal", "err", err)
+			complete = false
+		}
+		for _, m := range msgs {
+			if writeSSE(w, m) != nil {
+				return
+			}
+			replayed[m.ID] = true
+		}
+		if !complete {
+			// Sebagian event mungkin sudah dibersihkan: klien perlu memuat ulang datanya.
+			reset, _ := json.Marshal(map[string]any{"reason": "replay_incomplete", "lastEventId": lastID})
+			if writeSSE(w, realtime.Message{Event: "reset", Data: reset}) != nil {
+				return
+			}
+		}
+		if rc.Flush() != nil {
+			return
+		}
+	}
+	// Dedupe dengan himpunan id, bukan "id <= terakhir": id outbox tidak selalu berurutan sesuai
+	// COMMIT, jadi event live ber-id lebih kecil yang baru COMMIT tetap harus terkirim.
+	send := func(m realtime.Message) error {
+		if replayed[m.ID] {
+			delete(replayed, m.ID)
+			return nil
+		}
+		return writeSSE(w, m)
+	}
 	ticker := time.NewTicker(s.Realtime.HeartbeatInterval())
 	defer ticker.Stop()
 	for {
@@ -81,7 +118,7 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 			for drained := false; !drained; {
 				select {
 				case m := <-client.Messages():
-					if writeSSE(w, m) != nil {
+					if send(m) != nil {
 						return
 					}
 				default:
@@ -93,14 +130,14 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 			_ = rc.Flush()
 			return
 		case msg := <-client.Messages():
-			if writeSSE(w, msg) != nil {
+			if send(msg) != nil {
 				return
 			}
 			// Kirim yang sudah antre sekaligus sebelum flush.
 			for drained := false; !drained; {
 				select {
 				case m := <-client.Messages():
-					if writeSSE(w, m) != nil {
+					if send(m) != nil {
 						return
 					}
 				default:
@@ -116,6 +153,15 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func firstNonEmpty(xs ...string) string {
+	for _, x := range xs {
+		if x != "" {
+			return x
+		}
+	}
+	return ""
 }
 
 // reconnectDelay jeda sambung ulang yang disarankan ke EventSource.

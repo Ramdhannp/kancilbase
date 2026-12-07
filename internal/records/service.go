@@ -721,13 +721,17 @@ func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, b
 	return items[0], nil
 }
 
-// Delete menghapus record. Sesi & token milik record auth ikut dihapus di transaksi yang sama.
-func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string) error {
-	if !IsUUID(id) {
+// Delete menghapus record bila lolos rule delete: DELETE ... WHERE id = $n AND <rule>.
+// Tidak ada baris yang cocok = ErrNotFound; pemanggil memutuskan 404/403 dari akses view.
+// Sesi & token milik record auth ikut dihapus di transaksi yang sama.
+func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, check Cond) error {
+	if !IsUUID(id) || check.none() {
 		return ErrNotFound
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM `+schema.Ident(c.Name)+` WHERE id = $1`, id)
+		tag, err := tx.Exec(ctx,
+			`DELETE FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+check.param(1)+` AND `+check.sql(),
+			append(append([]any{}, check.Args...), id)...)
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23503" {

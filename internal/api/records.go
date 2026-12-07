@@ -40,18 +40,6 @@ func (s *Server) needsLogin(r *http.Request, rule *string, compiled string) bool
 	return usesAuth
 }
 
-// allowed memutuskan akses satu operasi tanpa memandang isi record:
-//   - superuser selalu boleh;
-//   - rule kosong (nil) = hanya superuser;
-//   - "@public" = semua orang;
-//   - rule lain ditolak dulu (deny by default) sampai evaluasi rule tersedia.
-func (s *Server) allowed(r *http.Request, rule *string) bool {
-	if s.superuser(r) {
-		return true
-	}
-	return rule != nil && strings.TrimSpace(*rule) == "@public"
-}
-
 // ruleContext menyusun nilai variabel rule dari request.
 func (s *Server) ruleContext(r *http.Request, body map[string]any) filter.Context {
 	q := map[string]string{}
@@ -343,16 +331,27 @@ func (s *Server) updateRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 // DELETE /api/collections/{collection}/records/{id} — 204 bila berhasil.
+// Gagal: belum login padahal rule butuh login → 401; record tidak ada atau tanpa akses view
+// → 404 (keberadaan tidak bocor); terlihat tapi rule delete menolak → 403;
+// masih dirujuk record lain → 409.
 func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.collectionFor(w, r)
 	if !ok {
 		return
 	}
-	if !s.allowed(r, c.Rules.Delete) {
+	var args filter.Args
+	check := records.Cond{SQL: s.ruleCond(r, c, c.Rules.Delete, nil, &args)}
+	check.Args = args.Values
+	if check.SQL == "FALSE" {
 		s.denyWrite(w, r, c, c.Rules.Delete, nil)
 		return
 	}
-	if err := s.Records.Delete(r.Context(), c, r.PathValue("id")); err != nil {
+	err := s.Records.Delete(r.Context(), c, r.PathValue("id"), check)
+	if errors.Is(err, records.ErrNotFound) {
+		s.denyWrite(w, r, c, c.Rules.Delete, nil)
+		return
+	}
+	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}

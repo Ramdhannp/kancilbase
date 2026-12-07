@@ -20,6 +20,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/realtime"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/rules"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
@@ -57,6 +58,20 @@ type Server struct {
 	Hooks *hooks.Store
 	// HookTimeout batas waktu handler endpoint kustom (0 = hooks.DefaultTimeout).
 	HookTimeout time.Duration
+	// Realtime broker SSE (nil = /api/realtime tidak aktif). Buat dengan NewRealtimeBroker.
+	Realtime *realtime.Broker
+}
+
+// NewRealtimeBroker broker SSE yang memakai rule view collection (lewat compiler SQL) untuk
+// memutuskan siapa menerima event. Jalankan Run(ctx) di goroutine lalu isi Server.Realtime.
+func (s *Server) NewRealtimeBroker() *realtime.Broker {
+	return &realtime.Broker{
+		Pool: s.Pool, Authorize: s.RealtimeAuthorizer, Logger: s.logger(),
+		CollectionExists: func(ctx context.Context, name string) bool {
+			_, err := s.Collections.Lookup(ctx, name)
+			return err == nil
+		},
+	}
 }
 
 func (s *Server) superuser(r *http.Request) bool {
@@ -91,6 +106,7 @@ func (s *Server) anonymous(r *http.Request) bool {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/realtime", s.realtimeStream)
 
 	admin := http.NewServeMux()
 	admin.HandleFunc("GET /api/admin/collections", s.listCollections)

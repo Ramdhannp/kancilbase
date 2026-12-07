@@ -1,0 +1,162 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Ramdhannp/kancilbase/internal/filter"
+	"github.com/Ramdhannp/kancilbase/internal/realtime"
+	"github.com/Ramdhannp/kancilbase/internal/records"
+	"github.com/Ramdhannp/kancilbase/internal/rules"
+	"github.com/Ramdhannp/kancilbase/internal/schema"
+)
+
+// GET /api/realtime?topics=posts,posts/<id> — stream SSE. Event pertama "connect" berisi id klien;
+// setiap perubahan record dikirim dengan id = id outbox dan nama event = nama collection, hanya
+// ke klien yang lolos rule view collection itu. Komentar ": ping" dikirim tiap heartbeat.
+func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
+	if s.Realtime == nil {
+		writeError(w, http.StatusNotFound, "Realtime tidak aktif di server ini.", nil)
+		return
+	}
+	r, err := s.withAuth(r)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	topics, err := s.Realtime.ParseTopics(r.Context(), r.URL.Query().Get("topics"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), map[string]any{"topics": err.Error()})
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{}) // stream panjang: lepas batas waktu tulis server
+
+	auth := realtime.Auth{Superuser: s.superuser(r)}
+	if rec := s.authRecord(r); rec != nil {
+		auth.Record = rec
+		auth.Collection, _ = rec["collectionName"].(string)
+		if auth.Collection == "" {
+			auth.Collection = "users"
+		}
+	}
+	client := s.Realtime.Subscribe(r.Context(), auth, topics, clientIP(r), r.UserAgent())
+	defer s.Realtime.Unsubscribe(client)
+
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no") // matikan buffering proxy (nginx)
+	w.WriteHeader(http.StatusOK)
+
+	hello, _ := json.Marshal(map[string]any{"clientId": client.ID, "topics": topics, "heartbeatMs": s.Realtime.HeartbeatInterval().Milliseconds()})
+	if writeSSE(w, realtime.Message{Event: "connect", Data: hello}) != nil || rc.Flush() != nil {
+		return
+	}
+	ticker := time.NewTicker(s.Realtime.HeartbeatInterval())
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-client.Done():
+			reason, _ := json.Marshal(map[string]string{"reason": client.DropReason()})
+			_ = writeSSE(w, realtime.Message{Event: "disconnect", Data: reason})
+			_ = rc.Flush()
+			return
+		case msg := <-client.Messages():
+			if writeSSE(w, msg) != nil {
+				return
+			}
+			// Kirim yang sudah antre sekaligus sebelum flush.
+			for drained := false; !drained; {
+				select {
+				case m := <-client.Messages():
+					if writeSSE(w, m) != nil {
+						return
+					}
+				default:
+					drained = true
+				}
+			}
+			if rc.Flush() != nil {
+				return
+			}
+		case <-ticker.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil || rc.Flush() != nil {
+				return
+			}
+		}
+	}
+}
+
+func writeSSE(w http.ResponseWriter, m realtime.Message) error {
+	var b strings.Builder
+	if m.ID > 0 {
+		fmt.Fprintf(&b, "id: %d\n", m.ID)
+	}
+	if m.Event != "" {
+		fmt.Fprintf(&b, "event: %s\n", m.Event)
+	}
+	// JSON satu baris, tapi tetap amankan bila ada baris baru.
+	for _, line := range strings.Split(string(m.Data), "\n") {
+		fmt.Fprintf(&b, "data: %s\n", line)
+	}
+	b.WriteString("\n")
+	_, err := w.Write([]byte(b.String()))
+	return err
+}
+
+func clientIP(r *http.Request) string {
+	host := r.RemoteAddr
+	if i := strings.LastIndex(host, ":"); i > 0 {
+		host = host[:i]
+	}
+	return strings.Trim(host, "[]")
+}
+
+// RealtimeAuthorizer mengevaluasi rule view collection terhadap snapshot event, sekali per
+// kelompok konteks auth. Snapshot diubah menjadi baris tabel lewat jsonb_populate_record sehingga
+// rule dikompilasi oleh compiler SQL yang sama dengan REST (berlaku juga untuk event delete,
+// saat barisnya sudah tidak ada). Field hidden tidak ada di snapshot → bernilai NULL, sehingga
+// rule yang bergantung padanya cenderung menolak (aman).
+func (s *Server) RealtimeAuthorizer(ctx context.Context, ev *realtime.Event, groups map[string]realtime.Auth) (map[string]bool, error) {
+	out := map[string]bool{}
+	c, err := s.Collections.Lookup(ctx, ev.Collection)
+	if err != nil {
+		return out, nil // collection sudah dihapus: tidak ada yang menerima
+	}
+	snapshot, err := json.Marshal(ev.Data)
+	if err != nil {
+		return nil, err
+	}
+	for key, a := range groups {
+		if a.Superuser {
+			out[key] = true
+			continue
+		}
+		args := filter.Args{Values: []any{snapshot}}
+		fctx := filter.Context{Auth: a.Record, Now: time.Now()}
+		res := s.rules().Compile(c, c.Rules.View, records.Alias, s.resolver(ctx), rules.Request{Auth: a.Record, Ctx: fctx}, &args)
+		switch res.Verdict {
+		case rules.Allow:
+			out[key] = true
+			continue
+		case rules.Deny, rules.NeedsLogin:
+			continue
+		}
+		var ok bool
+		err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jsonb_populate_record(NULL::`+schema.Ident(c.Name)+`, $1::jsonb) AS `+
+			records.Alias+` WHERE `+res.SQL+`)`, args.Values...).Scan(&ok)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = ok
+	}
+	return out, nil
+}

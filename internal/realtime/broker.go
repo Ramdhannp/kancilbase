@@ -1,0 +1,502 @@
+// Package realtime menyalurkan perubahan record ke klien SSE. Sumber event adalah tabel
+// _realtime_outbox (ditulis di transaksi perubahan record) dan NOTIFY kancil_events yang
+// dikirim trigger-nya saat COMMIT. Satu koneksi LISTEN per instance; fan-out di memori.
+package realtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Channel kanal NOTIFY yang dikirim trigger _realtime_outbox.
+const Channel = "kancil_events"
+
+// Default batas dan interval.
+const (
+	DefaultMaxTopics = 25
+	DefaultHeartbeat = 25 * time.Second
+	// DefaultBuffer event yang boleh antre per klien; klien yang lebih lambat diputus.
+	DefaultBuffer = 64
+)
+
+// Event satu baris _realtime_outbox.
+type Event struct {
+	ID         int64          `json:"id"`
+	Collection string         `json:"collection"`
+	RecordID   string         `json:"recordId"`
+	Action     string         `json:"action"`
+	Data       map[string]any `json:"record"`
+	At         time.Time      `json:"at"`
+}
+
+// Auth identitas klien saat tersambung.
+type Auth struct {
+	Superuser  bool
+	Collection string         // collection auth, mis. "users" ("" = anonim)
+	Record     map[string]any // record auth (nil = anonim)
+}
+
+// Key kunci kelompok konteks auth: klien dengan kunci sama selalu mendapat keputusan rule yang sama.
+func (a Auth) Key() string {
+	switch {
+	case a.Superuser:
+		return "superuser"
+	case a.Record != nil:
+		id, _ := a.Record["id"].(string)
+		return a.Collection + ":" + id
+	}
+	return "anon"
+}
+
+// Authorizer memutuskan kelompok auth mana yang boleh menerima event (rule view collection).
+// Dipanggil sekali per event dengan satu wakil per kelompok; mengembalikan kunci yang lolos.
+type Authorizer func(ctx context.Context, ev *Event, groups map[string]Auth) (map[string]bool, error)
+
+// SuperuserOnly Authorizer bawaan yang aman: hanya superuser yang menerima event.
+func SuperuserOnly(_ context.Context, _ *Event, groups map[string]Auth) (map[string]bool, error) {
+	out := map[string]bool{}
+	for k, a := range groups {
+		if a.Superuser {
+			out[k] = true
+		}
+	}
+	return out, nil
+}
+
+// Message satu pesan SSE ke klien.
+type Message struct {
+	ID    int64 // 0 = tanpa id (mis. pesan connect)
+	Event string
+	Data  []byte
+}
+
+// Client satu koneksi SSE.
+type Client struct {
+	ID          string
+	Auth        Auth
+	Topics      []string
+	IP          string
+	UserAgent   string
+	ConnectedAt time.Time
+
+	ch         chan Message
+	done       chan struct{}
+	closeOnce  sync.Once
+	eventsSent atomic.Int64
+	lastEvent  atomic.Int64 // unix nano
+	dropReason atomic.Value
+}
+
+// Messages kanal pesan untuk ditulis ke respons SSE.
+func (c *Client) Messages() <-chan Message { return c.ch }
+
+// Done tertutup saat broker memutus klien (lambat, broker berhenti).
+func (c *Client) Done() <-chan struct{} { return c.done }
+
+// DropReason alasan broker memutus klien ("" bila belum diputus broker).
+func (c *Client) DropReason() string {
+	s, _ := c.dropReason.Load().(string)
+	return s
+}
+
+func (c *Client) drop(reason string) {
+	c.closeOnce.Do(func() {
+		c.dropReason.Store(reason)
+		close(c.done)
+	})
+}
+
+// Broker registry langganan + pendengar NOTIFY + fan-out.
+type Broker struct {
+	Pool             *pgxpool.Pool
+	Authorize        Authorizer
+	Instance         string
+	MaxTopics        int
+	Heartbeat        time.Duration
+	Buffer           int
+	Logger           *slog.Logger
+	CollectionExists func(ctx context.Context, name string) bool
+
+	mu        sync.RWMutex
+	clients   map[string]*Client
+	byTopic   map[string]map[string]*Client // topik → id klien → klien
+	lastSeen  atomic.Int64
+	seq       atomic.Int64
+	readyOnce sync.Once
+	ready     chan struct{}
+	stats     struct{ delivered, filtered, events atomic.Int64 }
+}
+
+// TopicError topik tidak valid atau melebihi batas (→ HTTP 400).
+type TopicError struct{ Message string }
+
+func (e *TopicError) Error() string { return e.Message }
+
+func (b *Broker) logger() *slog.Logger {
+	if b.Logger != nil {
+		return b.Logger
+	}
+	return slog.Default()
+}
+
+func (b *Broker) maxTopics() int {
+	if b.MaxTopics > 0 {
+		return b.MaxTopics
+	}
+	return DefaultMaxTopics
+}
+
+// HeartbeatInterval jarak heartbeat yang dipakai.
+func (b *Broker) HeartbeatInterval() time.Duration {
+	if b.Heartbeat > 0 {
+		return b.Heartbeat
+	}
+	return DefaultHeartbeat
+}
+
+func (b *Broker) instance() string {
+	if b.Instance != "" {
+		return b.Instance
+	}
+	host, _ := os.Hostname()
+	return fmt.Sprintf("%s:%d", host, os.Getpid())
+}
+
+// ParseTopics memvalidasi daftar topik "collection" atau "collection/<uuid>" (dipisah koma).
+func (b *Broker) ParseTopics(ctx context.Context, raw string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, t := range strings.Split(raw, ",") {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			continue
+		}
+		col, id, hasID := strings.Cut(t, "/")
+		if col == "" || strings.HasPrefix(col, "_") || (hasID && !isUUID(id)) || strings.Contains(id, "/") {
+			return nil, &TopicError{fmt.Sprintf("Topik %q tidak valid: pakai \"collection\" atau \"collection/<id>\".", t)}
+		}
+		if b.CollectionExists != nil && !b.CollectionExists(ctx, col) {
+			return nil, &TopicError{fmt.Sprintf("Collection %q tidak ditemukan.", col)}
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	if len(out) == 0 {
+		return nil, &TopicError{"Minimal satu topik, mis. ?topics=posts atau ?topics=posts/<id>."}
+	}
+	if len(out) > b.maxTopics() {
+		return nil, &TopicError{fmt.Sprintf("Maksimal %d topik per koneksi (dapat %d).", b.maxTopics(), len(out))}
+	}
+	return out, nil
+}
+
+// Subscribe mendaftarkan klien baru. Panggil Unsubscribe saat koneksi ditutup.
+func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, userAgent string) *Client {
+	buf := b.Buffer
+	if buf <= 0 {
+		buf = DefaultBuffer
+	}
+	c := &Client{
+		ID: fmt.Sprintf("rt_%x_%d", time.Now().UnixNano()&0xffffff, b.seq.Add(1)), Auth: auth, Topics: topics,
+		IP: ip, UserAgent: userAgent, ConnectedAt: time.Now().UTC(),
+		ch: make(chan Message, buf), done: make(chan struct{}),
+	}
+	b.mu.Lock()
+	if b.clients == nil {
+		b.clients = map[string]*Client{}
+		b.byTopic = map[string]map[string]*Client{}
+	}
+	b.clients[c.ID] = c
+	for _, t := range topics {
+		if b.byTopic[t] == nil {
+			b.byTopic[t] = map[string]*Client{}
+		}
+		b.byTopic[t][c.ID] = c
+	}
+	b.mu.Unlock()
+	b.mirrorConnect(ctx, c)
+	return c
+}
+
+// Unsubscribe melepas klien dari registry.
+func (b *Broker) Unsubscribe(c *Client) {
+	b.mu.Lock()
+	delete(b.clients, c.ID)
+	for _, t := range c.Topics {
+		delete(b.byTopic[t], c.ID)
+		if len(b.byTopic[t]) == 0 {
+			delete(b.byTopic, t)
+		}
+	}
+	b.mu.Unlock()
+	c.drop("")
+	if b.Pool != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = b.Pool.Exec(ctx, `DELETE FROM _realtime_connections WHERE id = $1`, c.ID)
+	}
+}
+
+// Clients salinan daftar klien yang tersambung ke instance ini.
+func (b *Broker) Clients() []*Client {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := make([]*Client, 0, len(b.clients))
+	for _, c := range b.clients {
+		out = append(out, c)
+	}
+	return out
+}
+
+// candidates klien yang berlangganan collection event atau record-nya.
+func (b *Broker) candidates(ev *Event) []*Client {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	seen := map[string]bool{}
+	var out []*Client
+	for _, t := range []string{ev.Collection, ev.Collection + "/" + ev.RecordID} {
+		for id, c := range b.byTopic[t] {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// Dispatch menyalurkan satu event ke pelanggan yang lolos rule (dievaluasi sekali per kelompok).
+func (b *Broker) Dispatch(ctx context.Context, ev *Event) {
+	b.stats.events.Add(1)
+	cands := b.candidates(ev)
+	if len(cands) == 0 {
+		return
+	}
+	groups := map[string]Auth{}
+	for _, c := range cands {
+		groups[c.Auth.Key()] = c.Auth
+	}
+	authorize := b.Authorize
+	if authorize == nil {
+		authorize = SuperuserOnly
+	}
+	allowed, err := authorize(ctx, ev, groups)
+	if err != nil {
+		// Gagal mengevaluasi rule: jangan kirim apa pun (deny by default).
+		b.logger().Error("realtime: evaluasi rule gagal", "collection", ev.Collection, "outbox", ev.ID, "err", err)
+		allowed = nil
+	}
+	payload, _ := json.Marshal(struct {
+		Action     string         `json:"action"`
+		Collection string         `json:"collection"`
+		Record     map[string]any `json:"record"`
+	}{ev.Action, ev.Collection, ev.Data})
+	msg := Message{ID: ev.ID, Event: ev.Collection, Data: payload}
+	now := time.Now().UnixNano()
+	for _, c := range cands {
+		if !allowed[c.Auth.Key()] {
+			b.stats.filtered.Add(1)
+			continue
+		}
+		select {
+		case c.ch <- msg:
+			c.eventsSent.Add(1)
+			c.lastEvent.Store(now)
+			b.stats.delivered.Add(1)
+		default:
+			b.logger().Warn("realtime: klien terlalu lambat, koneksi diputus", "client", c.ID)
+			c.drop("slow")
+		}
+	}
+}
+
+func (b *Broker) readyChan() chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ready == nil {
+		b.ready = make(chan struct{})
+	}
+	return b.ready
+}
+
+// Ready tertutup setelah LISTEN pertama aktif; event sejak saat itu pasti tersalurkan.
+func (b *Broker) Ready() <-chan struct{} { return b.readyChan() }
+
+// Run mendengarkan NOTIFY sampai ctx dibatalkan; tersambung ulang otomatis bila koneksi putus,
+// lalu mengejar event yang terlewat dari outbox (id > id terakhir yang diproses).
+func (b *Broker) Run(ctx context.Context) error {
+	if err := b.init(ctx); err != nil {
+		return err
+	}
+	backoff := 100 * time.Millisecond
+	for ctx.Err() == nil {
+		err := b.listen(ctx)
+		if ctx.Err() != nil {
+			break
+		}
+		b.logger().Warn("realtime: koneksi LISTEN terputus, mencoba lagi", "err", err, "backoff", backoff)
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff):
+		}
+		if backoff < 5*time.Second {
+			backoff *= 2
+		}
+	}
+	b.mu.RLock()
+	for _, c := range b.clients {
+		c.drop("shutdown")
+	}
+	b.mu.RUnlock()
+	return nil
+}
+
+// init mencatat posisi awal outbox dan membersihkan cermin koneksi milik instance ini.
+func (b *Broker) init(ctx context.Context) error {
+	var last int64
+	if err := b.Pool.QueryRow(ctx, `SELECT coalesce(max(id), 0) FROM _realtime_outbox`).Scan(&last); err != nil {
+		return fmt.Errorf("realtime: tidak bisa membaca outbox: %w", err)
+	}
+	b.lastSeen.Store(last)
+	_, _ = b.Pool.Exec(ctx, `DELETE FROM _realtime_connections WHERE instance = $1`, b.instance())
+	return nil
+}
+
+func (b *Broker) listen(ctx context.Context) error {
+	conn, err := b.Pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	// Koneksi LISTEN tidak dikembalikan ke pool dalam keadaan LISTEN.
+	defer func() {
+		_, _ = conn.Exec(context.Background(), `UNLISTEN *`)
+		conn.Release()
+	}()
+	if _, err := conn.Exec(ctx, `LISTEN `+Channel); err != nil {
+		return err
+	}
+	b.readyOnce.Do(func() { close(b.readyChan()) })
+	// Kejar event yang mungkin terlewat selama koneksi putus.
+	b.catchUp(ctx)
+	heartbeat := time.NewTicker(b.HeartbeatInterval())
+	defer heartbeat.Stop()
+	for {
+		wait, cancel := context.WithTimeout(ctx, b.HeartbeatInterval())
+		_, err := conn.Conn().WaitForNotification(wait)
+		cancel()
+		select {
+		case <-heartbeat.C:
+			b.mirrorHeartbeat(ctx)
+		default:
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				continue // tidak ada event selama interval heartbeat
+			}
+			return err
+		}
+		b.catchUp(ctx)
+	}
+}
+
+// catchUp membaca semua baris outbox setelah id terakhir (urut) dan menyalurkannya. Satu query
+// melayani beberapa NOTIFY yang datang beruntun.
+func (b *Broker) catchUp(ctx context.Context) {
+	rows, err := b.Pool.Query(ctx, `SELECT id, collection, record_id::text, action, data, created_at
+		FROM _realtime_outbox WHERE id > $1 ORDER BY id LIMIT 1000`, b.lastSeen.Load())
+	if err != nil {
+		b.logger().Error("realtime: gagal membaca outbox", "err", err)
+		return
+	}
+	var evs []*Event
+	for rows.Next() {
+		ev := &Event{}
+		var raw []byte
+		if err := rows.Scan(&ev.ID, &ev.Collection, &ev.RecordID, &ev.Action, &raw, &ev.At); err != nil {
+			b.logger().Error("realtime: baris outbox rusak", "err", err)
+			continue
+		}
+		_ = json.Unmarshal(raw, &ev.Data)
+		evs = append(evs, ev)
+	}
+	rows.Close()
+	for _, ev := range evs {
+		b.Dispatch(ctx, ev)
+		b.lastSeen.Store(ev.ID)
+	}
+	if len(evs) == 1000 {
+		b.catchUp(ctx) // masih ada sisa
+	}
+}
+
+func (b *Broker) mirrorConnect(ctx context.Context, c *Client) {
+	if b.Pool == nil {
+		return
+	}
+	var authID any
+	if c.Auth.Record != nil && !c.Auth.Superuser {
+		if id, ok := c.Auth.Record["id"].(string); ok && isUUID(id) {
+			authID = id
+		}
+	}
+	col := c.Auth.Collection
+	if authID == nil {
+		col = ""
+	}
+	if _, err := b.Pool.Exec(ctx, `INSERT INTO _realtime_connections
+		(id, instance, auth_collection, auth_id, superuser, topics, ip, user_agent, connected_at)
+		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9)`,
+		c.ID, b.instance(), col, authID, c.Auth.Superuser, c.Topics, c.IP, c.UserAgent, c.ConnectedAt); err != nil {
+		b.logger().Warn("realtime: gagal mencatat koneksi", "err", err)
+	}
+}
+
+// mirrorHeartbeat memperbarui last_heartbeat_at, jumlah event terkirim, dan event terakhir.
+func (b *Broker) mirrorHeartbeat(ctx context.Context) {
+	for _, c := range b.Clients() {
+		var last *time.Time
+		if n := c.lastEvent.Load(); n > 0 {
+			t := time.Unix(0, n).UTC()
+			last = &t
+		}
+		_, _ = b.Pool.Exec(ctx, `UPDATE _realtime_connections SET last_heartbeat_at = now(), events_sent = $2, last_event_at = $3 WHERE id = $1`,
+			c.ID, c.eventsSent.Load(), last)
+	}
+}
+
+// Stats ringkasan untuk admin/uji beban.
+func (b *Broker) Stats() (events, delivered, filtered int64) {
+	return b.stats.events.Load(), b.stats.delivered.Load(), b.stats.filtered.Load()
+}
+
+func isUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, r := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if r != '-' {
+				return false
+			}
+		default:
+			if !strings.ContainsRune("0123456789abcdefABCDEF", r) {
+				return false
+			}
+		}
+	}
+	return true
+}

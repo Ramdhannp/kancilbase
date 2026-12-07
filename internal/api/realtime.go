@@ -23,6 +23,10 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Realtime tidak aktif di server ini.", nil)
 		return
 	}
+	// EventSource di browser tidak bisa mengirim header: token boleh lewat ?token=.
+	if tok := r.URL.Query().Get("token"); tok != "" && r.Header.Get("Authorization") == "" {
+		r.Header.Set("Authorization", "Bearer "+tok)
+	}
 	r, err := s.withAuth(r)
 	if err != nil {
 		s.handleError(w, r, err)
@@ -31,6 +35,9 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 	topics, err := s.Realtime.ParseTopics(r.Context(), r.URL.Query().Get("topics"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), map[string]any{"topics": err.Error()})
+		return
+	}
+	if !s.precheckTopics(w, r, topics) {
 		return
 	}
 	rc := http.NewResponseController(w)
@@ -55,6 +62,10 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	hello, _ := json.Marshal(map[string]any{"clientId": client.ID, "topics": topics, "heartbeatMs": s.Realtime.HeartbeatInterval().Milliseconds()})
+	// retry: jeda sambung ulang otomatis EventSource bila koneksi putus.
+	if _, err := fmt.Fprintf(w, "retry: %d\n", reconnectDelay.Milliseconds()); err != nil {
+		return
+	}
 	if writeSSE(w, realtime.Message{Event: "connect", Data: hello}) != nil || rc.Flush() != nil {
 		return
 	}
@@ -93,6 +104,38 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// reconnectDelay jeda sambung ulang yang disarankan ke EventSource.
+const reconnectDelay = 3 * time.Second
+
+// precheckTopics menolak langganan yang pasti tidak pernah menerima event: rule view collection
+// menolak tanpa syarat data (rule kosong → 403) atau butuh login (→ 401). Rule bersyarat
+// (mis. owner = @request.auth.id) tetap boleh; penyaringan per event dilakukan broker.
+func (s *Server) precheckTopics(w http.ResponseWriter, r *http.Request, topics []string) bool {
+	checked := map[string]bool{}
+	for _, t := range topics {
+		name, _, _ := strings.Cut(t, "/")
+		if checked[name] {
+			continue
+		}
+		checked[name] = true
+		c, err := s.Collections.Lookup(r.Context(), name)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("Collection %q tidak ditemukan.", name), nil)
+			return false
+		}
+		var args filter.Args
+		switch s.rule(r, c, c.Rules.View, nil, &args).Verdict {
+		case rules.NeedsLogin:
+			writeError(w, http.StatusUnauthorized, fmt.Sprintf("Topik %q butuh login.", t), nil)
+			return false
+		case rules.Deny:
+			writeError(w, http.StatusForbidden, fmt.Sprintf("Tidak punya akses ke topik %q.", t), nil)
+			return false
+		}
+	}
+	return true
 }
 
 func writeSSE(w http.ResponseWriter, m realtime.Message) error {

@@ -37,7 +37,11 @@ func isSuperuser(r *http.Request) bool { return r.Header.Get(superuserHeader) ==
 const userHeader = "X-Test-User"
 
 func authRecord(r *http.Request) (map[string]any, error) {
-	switch id := r.Header.Get(userHeader); id {
+	id := r.Header.Get(userHeader)
+	if id == "" {
+		id = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	switch id {
 	case "":
 		return nil, nil
 	case "expired":

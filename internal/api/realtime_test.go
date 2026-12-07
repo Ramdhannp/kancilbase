@@ -211,3 +211,66 @@ func TestRealtimeSSE(t *testing.T) {
 		t.Fatalf("koneksi tertutup belum dihapus: %d", n)
 	}
 }
+
+func TestRealtimeCollectionSubscription(t *testing.T) {
+	e := newEnv(t)
+	alice, _ := seedRead(e)
+	e.setRule("posts", "view", `owner = @request.auth.id`)
+	e.setRule("posts", "create", `owner = @request.auth.id`)
+	e.setRule("users", "view", `@request.auth.id != ""`)
+	e.setRule("users", "list", "")
+	startRealtime(e)
+
+	// Rule view menolak tanpa syarat data → langganan ditolak di depan, bukan stream yang sepi.
+	if code, body := e.anon("GET", "/api/realtime?topics=users", nil); code != 401 {
+		t.Fatalf("users anon: %d %v", code, body)
+	}
+	e.setRule("users", "view", "")
+	if code, _ := e.as(alice, "GET", "/api/realtime?topics=users", nil); code != 403 {
+		t.Fatalf("users rule kosong: %d", code)
+	}
+	if code, _ := e.do("GET", "/api/realtime?topics=users", nil); code != 200 {
+		t.Fatalf("superuser: %d", code)
+	}
+
+	// EventSource tidak bisa mengirim header: token lewat ?token= dan saran retry di awal stream.
+	resp, err := http.Get(e.srv.URL + "/api/realtime?topics=posts&token=" + alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	sc.Scan()
+	if resp.StatusCode != 200 || sc.Text() != "retry: 3000" || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("stream: %d %q %v", resp.StatusCode, sc.Text(), resp.Header)
+	}
+	for sc.Scan() && sc.Text() != "" { // lewati event connect
+	}
+	e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "milik alice", "owner": alice})
+	e.do("POST", "/api/collections/posts/records", map[string]any{"title": "milik orang lain"})
+	var lines []string
+	for sc.Scan() && sc.Text() != "" {
+		lines = append(lines, sc.Text())
+	}
+	if len(lines) != 3 || lines[1] != "event: posts" || !strings.Contains(lines[2], `"title":"milik alice"`) {
+		t.Fatalf("event alice: %v", lines)
+	}
+	// Event berikutnya yang sampai adalah heartbeat, bukan post milik orang lain.
+	done := make(chan string, 1)
+	go func() {
+		for sc.Scan() {
+			if l := sc.Text(); l != "" {
+				done <- l
+				return
+			}
+		}
+	}()
+	select {
+	case l := <-done:
+		if l != ": ping" {
+			t.Fatalf("baris tak terduga: %q", l)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("tidak ada heartbeat")
+	}
+}

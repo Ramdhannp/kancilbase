@@ -37,6 +37,8 @@ type Server struct {
 	// Rules mengompilasi access rule (nil = engine bawaan).
 	Rules     *rules.Engine
 	rulesOnce sync.Once
+	// MigrationsDir adalah folder file migrasi (default "migrations").
+	MigrationsDir string
 	// PublicURL dipakai sebagai base URL di contoh API (kosong = dari host request).
 	PublicURL string
 }
@@ -85,6 +87,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/rules", s.updateRules)
 	admin.HandleFunc("GET /api/admin/collections/{id}/rules/history", s.ruleHistory)
 	admin.HandleFunc("POST /api/admin/collections/{id}/rules/simulate", s.simulateAccess)
+	admin.HandleFunc("GET /api/admin/migrations/preview", s.previewMigrations)
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)

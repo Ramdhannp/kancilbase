@@ -118,3 +118,15 @@ func TestUpdateRulesEndpointAndAudit(t *testing.T) {
 		t.Errorf("guard: %d", code)
 	}
 }
+
+func TestMigrationPreviewEndpoint(t *testing.T) {
+	e := newEnv(t)
+	// Folder belum ada → tidak ada file tertunda.
+	code, body := e.do("GET", "/api/admin/migrations/preview", nil)
+	if code != 200 || len(body["files"].([]any)) != 0 || body["blocked"] != false {
+		t.Fatalf("empty preview: %d %v", code, body)
+	}
+	if code, _ := e.anon("GET", "/api/admin/migrations/preview", nil); code != 401 {
+		t.Errorf("guard: %d", code)
+	}
+}

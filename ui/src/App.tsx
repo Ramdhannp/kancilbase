@@ -104,7 +104,7 @@ export default function App() {
       <AppSidebar page={page} open={menuOpen} onClose={() => setMenuOpen(false)} />
 
       {page === "migrations" ? (
-        <MigrationsPage onOpenMenu={() => setMenuOpen(true)} />
+        <MigrationsPage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "api-explorer" ? (
         <ApiExplorer collections={collections} onCollectionsChange={setCollections} onOpenMenu={() => setMenuOpen(true)} />
       ) : (

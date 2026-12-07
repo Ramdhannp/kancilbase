@@ -1,18 +1,15 @@
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, CircleDashed, FileQuestion, FileStack, Menu, Search, type LucideIcon } from "lucide-react";
+import { AlertTriangle, Eye, FileStack, Menu, Search } from "lucide-react";
+import type { Collection } from "@/data/types";
+import { MigrationPreview } from "@/components/MigrationPreview";
+import { MigrationStatusBadge } from "@/components/MigrationStatus";
+import { Button } from "@/components/ui/button";
 import { MIGRATIONS_DIR, migrations as initial, type Migration, type MigrationStatus } from "@/data/migrations";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
-
-export const STATUS_META: Record<MigrationStatus, { label: string; icon: LucideIcon; tone: "primary" | "neutral" | "danger" | "accent"; text: string }> = {
-  applied: { label: "Sudah jalan", icon: CheckCircle2, tone: "primary", text: "Tercatat di _migrations dengan checksum yang sama." },
-  pending: { label: "Belum jalan", icon: CircleDashed, tone: "neutral", text: "Ada di folder, belum dijalankan. Jalankan kancil migrate up." },
-  drift: { label: "Checksum beda", icon: AlertTriangle, tone: "danger", text: "Isi file berubah setelah dijalankan. Jangan ubah migrasi lama; buat file baru." },
-  missing: { label: "File hilang", icon: FileQuestion, tone: "accent", text: "Tercatat di _migrations tapi tidak ada di folder. Pastikan folder migrations/ ikut ter-deploy." },
-};
 
 const FILTERS: { id: MigrationStatus | "all"; label: string }[] = [
   { id: "all", label: "Semua" },
@@ -21,16 +18,6 @@ const FILTERS: { id: MigrationStatus | "all"; label: string }[] = [
   { id: "drift", label: "Checksum beda" },
   { id: "missing", label: "File hilang" },
 ];
-
-export function MigrationStatusBadge({ status }: { status: MigrationStatus }) {
-  const m = STATUS_META[status];
-  return (
-    <Badge tone={m.tone} title={m.text}>
-      <m.icon className="size-3" aria-hidden="true" />
-      {m.label}
-    </Badge>
-  );
-}
 
 function SummaryCard({ label, value, tone, onClick, active }: { label: string; value: number; tone: string; onClick: () => void; active: boolean }) {
   return (
@@ -49,7 +36,8 @@ function SummaryCard({ label, value, tone, onClick, active }: { label: string; v
   );
 }
 
-export function MigrationsPage({ onOpenMenu, env = "dev" }: { onOpenMenu: () => void; env?: "dev" | "production" }) {
+export function MigrationsPage({ collections, onOpenMenu, env = "dev" }: { collections: Collection[]; onOpenMenu: () => void; env?: "dev" | "production" }) {
+  const [preview, setPreview] = useState<Migration[] | null>(null);
   const [items] = useState<Migration[]>(initial);
   const [filter, setFilter] = useState<MigrationStatus | "all">("all");
   const [query, setQuery] = useState("");
@@ -118,7 +106,17 @@ export function MigrationsPage({ onOpenMenu, env = "dev" }: { onOpenMenu: () => 
                 </button>
               ))}
             </div>
-            <div className="relative ml-auto w-full sm:w-56">
+            <Button
+              size="sm"
+              variant={count("pending") ? "primary" : "outline"}
+              className="ml-auto"
+              disabled={!count("pending")}
+              onClick={() => setPreview(items.filter((m) => m.status === "pending"))}
+            >
+              <Eye aria-hidden="true" />
+              Pratinjau migrate up ({count("pending")})
+            </Button>
+            <div className="relative w-full sm:w-56">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-muted" aria-hidden="true" />
               <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Cari file atau collection…" className="pl-8" aria-label="Cari migrasi" />
             </div>
@@ -149,7 +147,13 @@ export function MigrationsPage({ onOpenMenu, env = "dev" }: { onOpenMenu: () => 
                 {visible.map((m) => (
                   <tr key={m.file} className={cn("border-b border-border last:border-b-0", m.status === "drift" && "bg-danger-soft/30")}>
                     <td className="max-w-md px-4 py-2.5">
-                      <p className="font-mono text-[13px] break-all">{m.file}</p>
+                      <button
+                        type="button"
+                        onClick={() => setPreview([m])}
+                        className="text-left font-mono text-[13px] break-all text-fg hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-primary"
+                      >
+                        {m.file}
+                      </button>
                       <p className="flex items-center gap-1.5 text-xs text-fg-muted">
                         {m.summary}
                         {m.destructive && (
@@ -196,6 +200,7 @@ export function MigrationsPage({ onOpenMenu, env = "dev" }: { onOpenMenu: () => 
           </div>
         </section>
       </div>
+      <MigrationPreview migrations={preview} collections={collections} onClose={() => setPreview(null)} />
     </main>
   );
 }

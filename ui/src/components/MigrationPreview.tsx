@@ -1,0 +1,153 @@
+import { AlertTriangle, CheckCircle2, Columns3, Database, Info, KeyRound, ShieldCheck, Table2, Trash2 } from "lucide-react";
+import type { Collection } from "@/data/types";
+import type { Migration } from "@/data/migrations";
+import { MigrationStatusBadge, STATUS_META } from "@/components/MigrationStatus";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { analyzeMigration, type Impact, type ImpactKind } from "@/lib/migrationImpact";
+import { cn } from "@/lib/utils";
+
+const KIND_ICON: Record<ImpactKind, typeof Table2> = {
+  create_table: Table2,
+  drop_table: Trash2,
+  add_column: Columns3,
+  drop_column: Trash2,
+  alter_column: Columns3,
+  index: KeyRound,
+  rule: ShieldCheck,
+  other: Database,
+};
+
+const SEVERITY = {
+  safe: "border-border",
+  warn: "border-accent/40 bg-accent-soft/40",
+  danger: "border-danger/40 bg-danger-soft/40",
+};
+
+function ImpactRow({ impact }: { impact: Impact }) {
+  const Icon = KIND_ICON[impact.kind];
+  return (
+    <li className={cn("flex gap-3 rounded-md border p-3", SEVERITY[impact.severity])}>
+      <Icon className={cn("mt-0.5 size-4 shrink-0", impact.severity === "danger" ? "text-danger" : impact.severity === "warn" ? "text-accent" : "text-fg-muted")} aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] font-medium">{impact.title}</p>
+        <p className="text-xs break-words text-fg-muted">{impact.detail}</p>
+      </div>
+      {impact.rows !== undefined && (
+        <p className="shrink-0 text-right text-xs text-fg-muted">
+          <span className={cn("block font-mono text-sm font-semibold", impact.severity === "danger" && impact.rows > 0 ? "text-danger" : "text-fg")}>{impact.rows}</span>
+          baris
+        </p>
+      )}
+    </li>
+  );
+}
+
+interface MigrationPreviewProps {
+  /** Satu migrasi, atau beberapa (pratinjau migrate up untuk semua yang belum jalan). */
+  migrations: Migration[] | null;
+  collections: Collection[];
+  onClose: () => void;
+}
+
+export function MigrationPreview({ migrations, collections, onClose }: MigrationPreviewProps) {
+  const open = !!migrations && migrations.length > 0;
+  const single = migrations?.length === 1 ? migrations[0] : null;
+  const groups = (migrations ?? []).map((m) => ({ m, impacts: analyzeMigration(m.sql, collections) }));
+  const all = groups.flatMap((g) => g.impacts);
+  const danger = all.filter((i) => i.severity === "danger");
+  const warn = all.filter((i) => i.severity === "warn");
+  const sql = (migrations ?? []).map((m) => `-- ${m.file}\n${m.sql || "-- (file tidak ada di folder)"}`).join("\n\n");
+
+  return (
+    <Dialog open={open} onClose={onClose} labelledBy="migration-preview-title" variant="sheet" className="max-w-2xl">
+      {open && (
+        <>
+          <DialogHeader
+            id="migration-preview-title"
+            title={single ? <span className="font-mono text-base break-all">{single.file}</span> : `Pratinjau migrate up · ${migrations!.length} file`}
+            description={single ? single.summary : "Dry-run: urutan dan dampak bila semua migrasi yang belum jalan dieksekusi sekarang."}
+            onClose={onClose}
+          />
+          <DialogBody>
+            {single && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+                <MigrationStatusBadge status={single.status} />
+                <span>{STATUS_META[single.status].text}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-md border border-border p-2">
+                <p className="font-mono text-lg font-semibold">{all.length}</p>
+                <p className="text-xs text-fg-muted">perubahan</p>
+              </div>
+              <div className={cn("rounded-md border p-2", warn.length ? "border-accent/40 bg-accent-soft/50" : "border-border")}>
+                <p className={cn("font-mono text-lg font-semibold", warn.length > 0 && "text-accent")}>{warn.length}</p>
+                <p className="text-xs text-fg-muted">perlu dicek</p>
+              </div>
+              <div className={cn("rounded-md border p-2", danger.length ? "border-danger/40 bg-danger-soft/50" : "border-border")}>
+                <p className={cn("font-mono text-lg font-semibold", danger.length > 0 && "text-danger")}>{danger.length}</p>
+                <p className="text-xs text-fg-muted">destruktif</p>
+              </div>
+            </div>
+
+            {danger.length > 0 ? (
+              <p className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger">
+                <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="font-semibold">Migrasi ini menghapus data.</span> Struktur bisa dikembalikan dengan migrasi baru, tapi data yang sudah terhapus tidak. Backup
+                  dulu sebelum menjalankan di production.
+                </span>
+              </p>
+            ) : (
+              all.length > 0 && (
+                <p className="flex gap-2 rounded-md border border-primary/30 bg-primary-soft px-3 py-2.5 text-xs text-primary">
+                  <CheckCircle2 className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                  Tidak ada data yang hilang.
+                </p>
+              )
+            )}
+
+            {single?.status === "missing" && (
+              <p className="flex gap-2 rounded-md border border-accent/30 bg-accent-soft px-3 py-2.5 text-xs text-accent">
+                <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                Isi file tidak tersedia karena file tidak ada di folder migrasi; dampaknya tidak bisa dihitung ulang.
+              </p>
+            )}
+
+            {groups.map(({ m, impacts }) => (
+              <section key={m.file} aria-label={`Dampak ${m.file}`} className="space-y-2">
+                {!single && <h3 className="font-mono text-xs font-semibold break-all">{m.file}</h3>}
+                {impacts.length > 0 ? (
+                  <ul className="space-y-2">
+                    {impacts.map((i, idx) => (
+                      <ImpactRow key={idx} impact={i} />
+                    ))}
+                  </ul>
+                ) : (
+                  m.sql && <p className="text-xs text-fg-muted">Tidak ada perubahan yang terbaca.</p>
+                )}
+              </section>
+            ))}
+
+            {sql.trim() && (
+              <div className="space-y-1.5">
+                <p className="text-[13px] font-medium">Isi file (DDL + metadata)</p>
+                <pre className="max-h-72 overflow-auto rounded-md bg-sidebar px-3 py-2.5 font-mono text-xs leading-relaxed text-sidebar-text">
+                  <code>{sql}</code>
+                </pre>
+              </div>
+            )}
+            <p className="text-xs text-fg-muted">
+              Jumlah baris dihitung dari data saat ini. Saat dijalankan, migrasi memakai advisory lock dan satu transaksi per file.
+            </p>
+          </DialogBody>
+          <DialogFooter>
+            <Button onClick={onClose}>Tutup</Button>
+          </DialogFooter>
+        </>
+      )}
+    </Dialog>
+  );
+}

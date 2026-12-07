@@ -18,6 +18,9 @@ export interface Field {
   relationTo?: string;
   /** Untuk tipe `select`: pilihan nilai. */
   options?: string[];
+  /** Untuk tipe `file`: batas ukuran (MB) dan whitelist MIME. */
+  maxSizeMB?: number;
+  mimeTypes?: string[];
 }
 
 /** `null` = rule kosong (terkunci, hanya superuser). `"@public"` = terbuka. */

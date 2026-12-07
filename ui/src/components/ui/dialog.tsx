@@ -1,0 +1,81 @@
+import { useEffect, useRef, type ReactNode } from "react";
+import { X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
+interface DialogProps {
+  open: boolean;
+  onClose: () => void;
+  labelledBy: string;
+  className?: string;
+  children: ReactNode;
+}
+
+/** Dialog native (<dialog>) yang mengikuti prop `open`; Escape & klik latar menutup. */
+export function Dialog({ open, onClose, labelledBy, className, children }: DialogProps) {
+  const ref = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    if (!open && dialog.open) dialog.close();
+  }, [open]);
+
+  return (
+    <dialog
+      ref={ref}
+      onClose={onClose}
+      onClick={(e) => e.target === ref.current && onClose()}
+      aria-labelledby={labelledBy}
+      className={cn(
+        "m-auto w-[calc(100%-2rem)] max-w-xl rounded-lg border border-border bg-surface p-0 text-fg shadow-xl backdrop:bg-fg/50",
+        className,
+      )}
+    >
+      {open && children}
+    </dialog>
+  );
+}
+
+export function DialogHeader({ id, title, description, onClose }: { id: string; title: ReactNode; description?: ReactNode; onClose: () => void }) {
+  return (
+    <header className="flex items-start gap-3 border-b border-border px-5 py-4">
+      <div className="min-w-0 flex-1">
+        <h2 id={id} className="text-base font-semibold">
+          {title}
+        </h2>
+        {description && <p className="mt-0.5 text-xs text-fg-muted">{description}</p>}
+      </div>
+      <Button size="icon" variant="ghost" onClick={onClose} aria-label="Tutup">
+        <X aria-hidden="true" />
+      </Button>
+    </header>
+  );
+}
+
+export function DialogBody({ children }: { children: ReactNode }) {
+  return <div className="max-h-[65vh] space-y-5 overflow-y-auto px-5 py-4">{children}</div>;
+}
+
+export function DialogFooter({ children }: { children: ReactNode }) {
+  return <footer className="flex justify-end gap-2 border-t border-border px-5 py-3">{children}</footer>;
+}
+
+/** Blok pratinjau SQL — wajib tampil sebelum perubahan skema dieksekusi. */
+export function SqlPreview({ sql }: { sql: string }) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2">
+        <p className="text-[13px] font-medium">Pratinjau SQL</p>
+        <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs font-medium text-accent">mode dev</span>
+      </div>
+      <pre className="overflow-x-auto rounded-md bg-sidebar px-3 py-2.5 font-mono text-xs leading-relaxed text-sidebar-text">
+        <code>{sql}</code>
+      </pre>
+      <p className="text-xs text-fg-muted">
+        Disimpan juga sebagai file migrasi di <span className="font-mono">migrations/</span> untuk di-commit.
+      </p>
+    </div>
+  );
+}

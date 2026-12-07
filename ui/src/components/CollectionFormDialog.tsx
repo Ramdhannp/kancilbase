@@ -1,9 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import { AlertTriangle, Folder, KeyRound, Lock, X } from "lucide-react";
+import { useId, useMemo, useState, type FormEvent } from "react";
+import { AlertTriangle, Folder, KeyRound, Lock } from "lucide-react";
 import type { Collection, CollectionType } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogBody, DialogFooter, DialogHeader, SqlPreview } from "@/components/ui/dialog";
 import { FieldTypeIcon } from "@/components/FieldTypeIcon";
 import { createTableSql, defaultFields, renameTableSql, validateCollectionName, NAME_MAX } from "@/lib/collection";
 import { cn } from "@/lib/utils";
@@ -28,24 +28,8 @@ const typeOptions: { value: CollectionType; label: string; description: string; 
 ];
 
 export function CollectionFormDialog({ mode, collections, onClose, onSubmit }: CollectionFormDialogProps) {
-  const ref = useRef<HTMLDialogElement>(null);
-
-  // Sinkronkan prop `mode` dengan dialog native.
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) return;
-    if (mode && !dialog.open) dialog.showModal();
-    if (!mode && dialog.open) dialog.close();
-  }, [mode]);
-
   return (
-    <dialog
-      ref={ref}
-      onClose={onClose}
-      onClick={(e) => e.target === ref.current && onClose()}
-      aria-labelledby="collection-form-title"
-      className="m-auto w-[calc(100%-2rem)] max-w-xl rounded-lg border border-border bg-surface p-0 text-fg shadow-xl backdrop:bg-fg/50"
-    >
+    <Dialog open={!!mode} onClose={onClose} labelledBy="collection-form-title">
       {/* key: form baru setiap kali dialog dibuka, supaya state lama tidak terbawa */}
       {mode && (
         <CollectionForm
@@ -56,7 +40,7 @@ export function CollectionFormDialog({ mode, collections, onClose, onSubmit }: C
           onSubmit={onSubmit}
         />
       )}
-    </dialog>
+    </Dialog>
   );
 }
 
@@ -105,27 +89,22 @@ function CollectionForm({ mode, collections, onCancel, onSubmit }: CollectionFor
 
   return (
     <form onSubmit={handleSubmit} noValidate>
-      <header className="flex items-start gap-3 border-b border-border px-5 py-4">
-        <div className="min-w-0 flex-1">
-          <h2 id="collection-form-title" className="text-base font-semibold">
-            {isRename ? "Ubah nama collection" : "Collection baru"}
-          </h2>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            {isRename ? (
-              <>
-                Mengganti nama tabel <span className="font-mono text-fg">{original!.name}</span> beserta endpoint API-nya.
-              </>
-            ) : (
-              "Dibuat sebagai tabel Postgres asli. Field bisa ditambah setelah collection jadi."
-            )}
-          </p>
-        </div>
-        <Button size="icon" variant="ghost" onClick={onCancel} aria-label="Tutup">
-          <X aria-hidden="true" />
-        </Button>
-      </header>
+      <DialogHeader
+        id="collection-form-title"
+        title={isRename ? "Ubah nama collection" : "Collection baru"}
+        description={
+          isRename ? (
+            <>
+              Mengganti nama tabel <span className="font-mono text-fg">{original!.name}</span> beserta endpoint API-nya.
+            </>
+          ) : (
+            "Dibuat sebagai tabel Postgres asli. Field bisa ditambah setelah collection jadi."
+          )
+        }
+        onClose={onCancel}
+      />
 
-      <div className="max-h-[65vh] space-y-5 overflow-y-auto px-5 py-4">
+      <DialogBody>
         {/* Nama */}
         <div className="space-y-1.5">
           <label htmlFor={nameId} className="text-[13px] font-medium">
@@ -233,26 +212,15 @@ function CollectionForm({ mode, collections, onCancel, onSubmit }: CollectionFor
         )}
 
         {/* Pratinjau DDL — wajib tampil sebelum eksekusi */}
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <p className="text-[13px] font-medium">Pratinjau SQL</p>
-            <Badge tone="accent">mode dev</Badge>
-          </div>
-          <pre className="overflow-x-auto rounded-md bg-sidebar px-3 py-2.5 font-mono text-xs leading-relaxed text-sidebar-text">
-            <code>{ddl}</code>
-          </pre>
-          <p className="text-xs text-fg-muted">
-            Disimpan juga sebagai file migrasi di <span className="font-mono">migrations/</span> untuk di-commit.
-          </p>
-        </div>
-      </div>
+        <SqlPreview sql={ddl} />
+      </DialogBody>
 
-      <footer className="flex justify-end gap-2 border-t border-border px-5 py-3">
+      <DialogFooter>
         <Button onClick={onCancel}>Batal</Button>
         <Button type="submit" variant="primary" disabled={unchanged || (touched && !!error)}>
           {isRename ? "Simpan nama" : "Buat collection"}
         </Button>
-      </footer>
+      </DialogFooter>
     </form>
   );
 }

@@ -54,8 +54,9 @@ function columnSql(f: Field): string {
   if (f.name === "id") return `  ${q("id")} uuid PRIMARY KEY DEFAULT gen_random_uuid()`;
   if (f.name === "created_at" || f.name === "updated_at") return `  ${q(f.name)} timestamptz NOT NULL DEFAULT now()`;
   let sql = `  ${q(f.name)} ${sqlTypes[f.type]}`;
-  if (f.required) sql += " NOT NULL";
-  if (f.type === "bool" && !f.required) sql += " NOT NULL DEFAULT false";
+  // bool selalu punya nilai (default false), jadi "wajib" tidak berlaku.
+  if (f.type === "bool") sql += " NOT NULL DEFAULT false";
+  else if (f.required) sql += " NOT NULL";
   if (f.type === "relation" && f.relationTo) sql += ` REFERENCES ${q(f.relationTo)} (${q("id")})`;
   return sql;
 }
@@ -70,4 +71,42 @@ export function createTableSql(name: string, fields: Field[]): string {
 
 export function renameTableSql(from: string, to: string): string {
   return `ALTER TABLE ${q(from)} RENAME TO ${q(to)};`;
+}
+
+// ---- Field ----
+
+export const FIELD_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
+
+export const RESERVED_FIELD_NAMES = ["id", "created_at", "updated_at", "collection_id", "expand"];
+
+export function validateFieldName(name: string, fields: Field[], ignoreName?: string): string | null {
+  if (!name) return "Nama wajib diisi.";
+  if (!FIELD_NAME_PATTERN.test(name)) return "Gunakan huruf kecil, angka, dan “_”, diawali huruf.";
+  if (name.length > NAME_MAX) return `Maksimal ${NAME_MAX} karakter.`;
+  if (name !== ignoreName && RESERVED_FIELD_NAMES.includes(name)) return `“${name}” adalah nama yang dipakai sistem.`;
+  if (fields.some((f) => f.name === name && f.name !== ignoreName)) return `Field “${name}” sudah ada.`;
+  return null;
+}
+
+export function addColumnSql(table: string, f: Field): string {
+  return `ALTER TABLE ${q(table)} ADD COLUMN${columnSql(f).replace(/^ +/, " ")};`;
+}
+
+export function dropColumnSql(table: string, column: string): string {
+  return `ALTER TABLE ${q(table)} DROP COLUMN ${q(column)};`;
+}
+
+/** SQL untuk mengubah field yang sudah ada (tipe tidak bisa diubah). */
+export function alterColumnSql(table: string, before: Field, after: Field): string {
+  const lines: string[] = [];
+  if (before.name !== after.name) {
+    lines.push(`ALTER TABLE ${q(table)} RENAME COLUMN ${q(before.name)} TO ${q(after.name)};`);
+  }
+  if (!!before.required !== !!after.required && after.type !== "bool") {
+    lines.push(`ALTER TABLE ${q(table)} ALTER COLUMN ${q(after.name)} ${after.required ? "SET" : "DROP"} NOT NULL;`);
+  }
+  if (lines.length === 0) {
+    lines.push("-- Tidak ada perubahan struktur tabel; hanya metadata _collections yang diperbarui.");
+  }
+  return lines.join("\n");
 }

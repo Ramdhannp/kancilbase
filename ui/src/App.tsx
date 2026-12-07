@@ -164,7 +164,14 @@ export default function App() {
         <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="flex min-h-0 flex-1 flex-col">
           {/* key: reset pencarian/urutan/halaman saat ganti collection */}
           {tab === "records" && <RecordsTable key={selected.id} collection={selected} />}
-          {tab === "fields" && <FieldsView collection={selected} />}
+          {tab === "fields" && (
+            <FieldsView
+              collection={selected}
+              collections={collections}
+              onChange={(updated) => setCollections((cs) => cs.map((c) => (c.id === updated.id ? updated : c)))}
+              onNotice={setNotice}
+            />
+          )}
           {tab === "rules" && <RulesView collection={selected} />}
         </div>
       </main>

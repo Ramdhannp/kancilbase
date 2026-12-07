@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/Ramdhannp/kancilbase/internal/config"
+	"github.com/Ramdhannp/kancilbase/internal/devpg"
 )
 
 // Version diisi saat build: -ldflags "-X github.com/Ramdhannp/kancilbase/internal/cli.Version=v0.1.0".
@@ -35,6 +36,14 @@ type App struct {
 	WorkDir        string
 	// ReadPassword membaca password tanpa menampilkannya (nil = dari terminal).
 	ReadPassword func(prompt string) (string, error)
+	// DevPostgres menjalankan Postgres lokal untuk "kancil dev" (nil = devpg.Start).
+	DevPostgres func(devpg.Options) (DevDB, error)
+}
+
+// DevDB Postgres lokal yang dijalankan kancil dev.
+type DevDB interface {
+	ConnString() string
+	Stop() error
 }
 
 // Main titik masuk binary: sinyal SIGINT/SIGTERM membatalkan context (server berhenti rapi).

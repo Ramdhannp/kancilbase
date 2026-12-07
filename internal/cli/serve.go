@@ -19,6 +19,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/db"
+	"github.com/Ramdhannp/kancilbase/internal/devpg"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/records"
@@ -205,18 +206,25 @@ func firstNonEmpty(vals ...string) string {
 const devUsage = `Pemakaian: kancil dev [flag]
 
 Server untuk development (KANCIL_ENV=dev): perubahan skema dari admin UI ditulis sebagai file
-migrasi dan JS hooks dimuat ulang otomatis saat file berubah. Bila DATABASE_URL kosong, Postgres
-lokal disiapkan otomatis dengan data di --data-dir.
+migrasi dan JS hooks dimuat ulang otomatis saat file berubah.
+
+Bila DATABASE_URL kosong, Postgres 16 lokal dijalankan otomatis: binary-nya diunduh sekali ke
+~/.kancilbase/postgres/ (butuh internet pada pemakaian pertama), data proyek disimpan di
+--data-dir dan dipakai ulang di run berikutnya. Folder data ditambahkan ke .gitignore bila file
+itu ada. Postgres berhenti bersama kancil dev. Tidak bisa? Pakai "docker compose up" atau isi
+DATABASE_URL.
 
 Contoh:
   kancil dev
-  kancil dev --data-dir ./kb_data --http :8091`
+  kancil dev --data-dir ./kb_data --http :8091
+  DATABASE_URL=postgres://localhost/app kancil dev`
 
 func (a *App) dev(ctx context.Context, args []string) error {
 	var f serverFlags
 	fs := a.flags("dev", devUsage)
 	a.registerServerFlags(fs, &f)
 	dataDir := fs.String("data-dir", "kb_data", "folder data Postgres lokal proyek ini")
+	pgPort := fs.Uint("pg-port", 0, "port Postgres lokal (bawaan: 54329, atau port bebas bila terpakai)")
 	if _, err := parse(fs, args, 0); err != nil {
 		return err
 	}
@@ -235,8 +243,50 @@ func (a *App) dev(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	if dsn == "" {
-		return fmt.Errorf("Postgres lokal otomatis (%s) belum tersedia di build ini; isi DATABASE_URL atau jalankan \"docker compose up\"", *dataDir)
+	if dsn != "" {
+		return a.runServer(ctx, f, dsn)
 	}
-	return a.runServer(ctx, f, dsn)
+	if *pgPort > 65535 {
+		return usagef("--pg-port %d: port harus 1–65535", *pgPort)
+	}
+	dir := *dataDir
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(a.WorkDir, dir)
+	}
+	start := a.DevPostgres
+	if start == nil {
+		start = func(o devpg.Options) (DevDB, error) { return devpg.Start(o) }
+	}
+	db, err := start(devpg.Options{DataDir: dir, Port: uint32(*pgPort), Out: a.Stderr})
+	if err != nil {
+		return devPostgresError(err)
+	}
+	defer func() {
+		if err := db.Stop(); err != nil {
+			fmt.Fprintf(a.Stderr, "kancil dev: gagal menghentikan Postgres lokal: %v\n", err)
+		}
+	}()
+	if rel, err := filepath.Rel(a.WorkDir, dir); err == nil && !strings.HasPrefix(rel, "..") && rel != "." {
+		if added, err := devpg.EnsureGitignore(a.WorkDir, filepath.ToSlash(rel)); err != nil {
+			fmt.Fprintf(a.Stderr, "kancil dev: gagal memperbarui .gitignore: %v\n", err)
+		} else if added {
+			fmt.Fprintf(a.Stderr, "/%s/ ditambahkan ke .gitignore\n", filepath.ToSlash(rel))
+		}
+	}
+	fmt.Fprintf(a.Stderr, "Postgres lokal siap (data: %s)\n", dir)
+	return a.runServer(ctx, f, db.ConnString())
+}
+
+// devPostgresError menambahkan jalan keluar yang jelas pada kegagalan Postgres lokal.
+func devPostgresError(err error) error {
+	const alt = "isi DATABASE_URL dengan Postgres 14+ yang sudah ada, atau jalankan \"docker compose up\""
+	switch {
+	case errors.Is(err, devpg.ErrUnsupported):
+		return fmt.Errorf("%v; %s", err, alt)
+	case errors.Is(err, devpg.ErrRoot):
+		return fmt.Errorf("%v: jalankan kancil dev sebagai user biasa, atau %s", err, alt)
+	case errors.Is(err, devpg.ErrDataDir):
+		return err
+	}
+	return fmt.Errorf("%w\nTanpa internet atau unduhan gagal? %s", err, alt)
 }

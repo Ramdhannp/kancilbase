@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/cli"
+	"github.com/Ramdhannp/kancilbase/internal/devpg"
 	"github.com/Ramdhannp/kancilbase/internal/testutil"
 )
 
@@ -268,5 +269,65 @@ func TestMigrateDown(t *testing.T) {
 	}
 	if r := run(t, env, "", "migrate", "status"); !strings.Contains(r.stdout, "1 tertunda") {
 		t.Fatalf("status setelah down: %+v", r)
+	}
+}
+
+type fakeDevDB struct {
+	dsn     string
+	stopped *bool
+}
+
+func (f fakeDevDB) ConnString() string { return f.dsn }
+func (f fakeDevDB) Stop() error        { *f.stopped = true; return nil }
+
+func TestDevStartsLocalPostgres(t *testing.T) {
+	env := dbEnv(t)
+	dsn := env["DATABASE_URL"]
+	delete(env, "DATABASE_URL")
+	wd := env["_WD"]
+	os.WriteFile(filepath.Join(wd, ".gitignore"), []byte("node_modules/\n"), 0o644)
+
+	var got devpg.Options
+	stopped := false
+	addr := freeAddr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var stdout, stderr strings.Builder
+	app := &cli.App{Stdout: &stdout, Stderr: &stderr, Stdin: strings.NewReader(""), WorkDir: wd,
+		Getenv: func(k string) (string, bool) { v, ok := env[k]; return v, ok },
+		DevPostgres: func(o devpg.Options) (cli.DevDB, error) {
+			got = o
+			return fakeDevDB{dsn: dsn, stopped: &stopped}, nil
+		}}
+	done := make(chan int, 1)
+	go func() { done <- app.Run(ctx, []string{"dev", "--http", addr, "--pg-port", "6000"}) }()
+	var err error
+	for i := 0; i < 100; i++ {
+		var resp *http.Response
+		if resp, err = http.Get("http://" + addr + "/api/health"); err == nil {
+			resp.Body.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	code := <-done
+	if err != nil || code != 0 {
+		t.Fatalf("dev: code=%d err=%v stderr=%s", code, err, stderr.String())
+	}
+	if got.DataDir != filepath.Join(wd, "kb_data") || got.Port != 6000 {
+		t.Errorf("opsi: %+v", got)
+	}
+	if !stopped {
+		t.Error("Postgres lokal harus dihentikan saat dev berhenti")
+	}
+	if b, _ := os.ReadFile(filepath.Join(wd, ".gitignore")); !strings.Contains(string(b), "/kb_data/") {
+		t.Errorf(".gitignore: %q", b)
+	}
+
+	// Kegagalan memberi jalan keluar.
+	app.DevPostgres = func(devpg.Options) (cli.DevDB, error) { return nil, devpg.ErrRoot }
+	stderr.Reset()
+	if code := app.Run(context.Background(), []string{"dev"}); code != 1 || !strings.Contains(stderr.String(), "docker compose up") {
+		t.Errorf("root: code=%d %s", code, stderr.String())
 	}
 }

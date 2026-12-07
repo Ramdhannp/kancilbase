@@ -52,8 +52,10 @@ type Registration struct {
 	Auth       RouteAuth `json:"auth,omitempty"`
 	Name       string    `json:"name,omitempty"`
 	Schedule   string    `json:"schedule,omitempty"`
-	File       string    `json:"file"`
-	Line       int       `json:"line"`
+	// ScheduleError jadwal cron tidak valid: job tidak pernah dijalankan, file tetap dimuat.
+	ScheduleError string `json:"scheduleError,omitempty"`
+	File          string `json:"file"`
+	Line          int    `json:"line"`
 	// Index urutan pendaftaran di file (0, 1, ...); dipakai runtime untuk menemukan handler-nya.
 	Index int `json:"-"`
 }

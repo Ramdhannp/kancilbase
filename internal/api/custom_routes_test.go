@@ -97,3 +97,24 @@ routerAdd("GET", "/api/collections/curang", (e) => e.json(200, { bocor: true }))
 		t.Fatalf("reserved: %d %v", code, body)
 	}
 }
+
+func TestHooksListIncludesCronRuns(t *testing.T) {
+	e := newEnv(t)
+	withHooks(e, map[string]string{"jobs.js": `cronAdd("bersih", "0 3 * * *", (e) => {}); cronAdd("salah", "0 25 * * *", (e) => {});`})
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO _cron_runs (job, scheduled_at, instance, status, duration_ms) VALUES
+		('bersih', '2026-12-06T03:00:00Z', 'a', 'ok', 12), ('bersih', '2026-12-07T03:00:00Z', 'b', 'error', 3)`); err != nil {
+		t.Fatal(err)
+	}
+	code, body := e.do("GET", "/api/admin/hooks", nil)
+	if code != 200 {
+		t.Fatalf("%d %v", code, body)
+	}
+	last := body["cronRuns"].(map[string]any)["bersih"].(map[string]any)
+	if last["status"] != "error" || last["instance"] != "b" {
+		t.Fatalf("last run: %v", last)
+	}
+	regs := body["files"].([]any)[0].(map[string]any)["registrations"].([]any)
+	if regs[1].(map[string]any)["scheduleError"] == nil {
+		t.Fatalf("scheduleError: %v", regs)
+	}
+}

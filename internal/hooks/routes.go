@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/dop251/goja"
 	"github.com/jackc/pgx/v5"
@@ -207,4 +208,26 @@ func badRequest(vm *goja.Runtime, msg string) *goja.Object {
 		return vm.NewTypeError(msg)
 	}
 	return obj
+}
+
+// RunCron menjalankan handler cronAdd satu kali. e berisi name dan scheduledAt (ISO, UTC).
+func (rt *Runtime) RunCron(ctx context.Context, job Registration, scheduledAt time.Time, db records.DB) ([]string, error) {
+	reg := rt.Store.Current()
+	ex, err := rt.newExecution(ctx, reg, []string{job.File}, db)
+	if err != nil {
+		return nil, rt.toHookError(job, err)
+	}
+	fns := ex.handlers[job.File]
+	if job.Index >= len(fns) {
+		return nil, rt.toHookError(job, fmt.Errorf("handler %s#%d tidak ditemukan", job.File, job.Index))
+	}
+	stop := rt.guard(ctx, ex.vm)
+	defer stop()
+	e := ex.vm.NewObject()
+	_ = e.Set("name", job.Name)
+	_ = e.Set("scheduledAt", scheduledAt.UTC().Format(time.RFC3339))
+	if _, err := fns[job.Index](goja.Undefined(), e); err != nil {
+		return ex.output, rt.toHookError(job, err)
+	}
+	return ex.output, nil
 }

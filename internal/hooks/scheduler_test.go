@@ -1,0 +1,170 @@
+package hooks_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Ramdhannp/kancilbase/internal/hooks"
+	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/testutil"
+)
+
+func cronEnv(t *testing.T, src string) (*pgxpool.Pool, *hooks.Store) {
+	t.Helper()
+	pool, _ := testutil.NewDB(t)
+	ctx := context.Background()
+	if _, err := migrate.Up(ctx, pool, migrate.System()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE TABLE jobs_log (msg text NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "jobs.js"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := hooks.NewStore(hooks.Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pool, store
+}
+
+func countRows(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), sql, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+const jobsSrc = `
+cronAdd("tiap-menit", "* * * * *", (e) => {
+  $app.db().exec("INSERT INTO jobs_log (msg) VALUES ($1)", e.name + "@" + e.scheduledAt);
+});
+cronAdd("gagal", "*/5 * * * *", (e) => {
+  $app.db().exec("INSERT INTO jobs_log (msg) VALUES ('gagal-tertulis')");
+  throw new Error("rusak");
+});
+cronAdd("lambat", "0 0 1 1 *", (e) => {
+  $app.db().query("SELECT pg_sleep(0.4)");
+});
+cronAdd("salah", "0 25 * * *", (e) => {});
+`
+
+// Dua instance berdetak di menit yang sama → job hanya berjalan sekali.
+func TestSchedulerRunsOncePerTickAcrossInstances(t *testing.T) {
+	pool, store := cronEnv(t, jobsSrc)
+	at := time.Date(2026, 12, 7, 10, 1, 0, 0, time.UTC) // bukan kelipatan 5: hanya tiap-menit
+	a := &hooks.Scheduler{Store: store, Pool: pool, Instance: "a"}
+	b := &hooks.Scheduler{Store: store, Pool: pool, Instance: "b"}
+	var wg sync.WaitGroup
+	results := make([][]hooks.CronResult, 2)
+	for i, s := range []*hooks.Scheduler{a, b} {
+		wg.Add(1)
+		go func(i int, s *hooks.Scheduler) {
+			defer wg.Done()
+			results[i] = s.Tick(context.Background(), at)
+		}(i, s)
+	}
+	wg.Wait()
+	statuses := map[string]int{}
+	for _, rs := range results {
+		for _, r := range rs {
+			if r.Job != "tiap-menit" {
+				t.Fatalf("job tak terduga: %+v", r)
+			}
+			statuses[r.Status]++
+		}
+	}
+	if statuses[hooks.CronOK] != 1 || statuses[hooks.CronClaimed] != 1 {
+		t.Fatalf("statuses: %v", statuses)
+	}
+	if n := countRows(t, pool, `SELECT count(*) FROM jobs_log WHERE msg = 'tiap-menit@2026-12-07T10:01:00Z'`); n != 1 {
+		t.Fatalf("job jalan %d kali", n)
+	}
+	if n := countRows(t, pool, `SELECT count(*) FROM _cron_runs WHERE job = 'tiap-menit' AND status = 'ok' AND finished_at IS NOT NULL`); n != 1 {
+		t.Fatalf("riwayat: %d", n)
+	}
+}
+
+// Error di job → status error tercatat, tulisan $app.db() di-ROLLBACK; jadwal salah tidak pernah jalan.
+func TestSchedulerErrorAndInvalid(t *testing.T) {
+	pool, store := cronEnv(t, jobsSrc)
+	s := &hooks.Scheduler{Store: store, Pool: pool, Instance: "a"}
+	rs := s.Tick(context.Background(), time.Date(2026, 12, 7, 10, 5, 0, 0, time.UTC))
+	if len(rs) != 2 {
+		t.Fatalf("results: %+v", rs)
+	}
+	var errText string
+	if err := pool.QueryRow(context.Background(), `SELECT error FROM _cron_runs WHERE job = 'gagal' AND status = 'error'`).Scan(&errText); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errText, "jobs.js:7") || !strings.Contains(errText, "rusak") {
+		t.Fatalf("error: %q", errText)
+	}
+	if n := countRows(t, pool, `SELECT count(*) FROM jobs_log WHERE msg = 'gagal-tertulis'`); n != 0 {
+		t.Fatal("tulisan job gagal harus di-rollback")
+	}
+
+	var salah hooks.Registration
+	for _, j := range store.Current().CronJobs() {
+		if j.Name == "salah" {
+			salah = j
+		}
+	}
+	if !strings.Contains(salah.ScheduleError, "jam harus 0–23") {
+		t.Fatalf("schedule error: %+v", salah)
+	}
+	if r := s.RunJob(context.Background(), salah, time.Now().UTC().Truncate(time.Minute)); r.Status != hooks.CronInvalid {
+		t.Fatalf("invalid: %+v", r)
+	}
+}
+
+// Jadwal berikutnya datang saat job masih berjalan → "skipped", tidak tumpang tindih.
+func TestSchedulerSkipsOverlap(t *testing.T) {
+	pool, store := cronEnv(t, jobsSrc)
+	var lambat hooks.Registration
+	for _, j := range store.Current().CronJobs() {
+		if j.Name == "lambat" {
+			lambat = j
+		}
+	}
+	s := &hooks.Scheduler{Store: store, Pool: pool, Instance: "a"}
+	t1 := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	first := make(chan hooks.CronResult)
+	go func() { first <- s.RunJob(context.Background(), lambat, t1) }()
+	time.Sleep(150 * time.Millisecond)
+	second := (&hooks.Scheduler{Store: store, Pool: pool, Instance: "b"}).RunJob(context.Background(), lambat, t1.Add(time.Minute))
+	if second.Status != hooks.CronSkipped {
+		t.Fatalf("second: %+v", second)
+	}
+	if r := <-first; r.Status != hooks.CronOK {
+		t.Fatalf("first: %+v", r)
+	}
+	if n := countRows(t, pool, `SELECT count(*) FROM _cron_runs WHERE job = 'lambat' AND status = 'skipped' AND instance = 'b'`); n != 1 {
+		t.Fatalf("skipped tidak tercatat: %d", n)
+	}
+}
+
+// Run berhenti bersih saat context dibatalkan.
+func TestSchedulerRunStops(t *testing.T) {
+	pool, store := cronEnv(t, jobsSrc)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { (&hooks.Scheduler{Store: store, Pool: pool}).Run(ctx); close(done) }()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run tidak berhenti")
+	}
+}

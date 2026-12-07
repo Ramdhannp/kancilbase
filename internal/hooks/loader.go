@@ -299,7 +299,11 @@ func installGlobals(vm *goja.Runtime, env *vmEnv) {
 		if !ok {
 			throw("cronAdd: argumen handler harus fungsi")
 		}
-		add(Registration{Kind: KindCron, Name: strings.TrimSpace(call.Argument(0).String()), Schedule: strings.TrimSpace(call.Argument(1).String())}, fn)
+		reg := Registration{Kind: KindCron, Name: strings.TrimSpace(call.Argument(0).String()), Schedule: strings.TrimSpace(call.Argument(1).String())}
+		if _, err := ParseCron(reg.Schedule); err != nil {
+			reg.ScheduleError = err.Error()
+		}
+		add(reg, fn)
 		return goja.Undefined()
 	})
 

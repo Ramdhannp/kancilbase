@@ -1,3 +1,5 @@
+import { mockInstance, type InstanceInfo } from "@/data/instance";
+
 // Auth admin tiruan. Nanti diganti POST /api/collections/_superusers/auth-with-password,
 // yang memakai mekanisme sesi yang sama dengan users (sesi per collection + record_id).
 
@@ -150,6 +152,19 @@ export const MIN_PASSWORD = 10;
 /** GET /api/admin/setup: true bila belum ada superuser sama sekali (halaman setup aktif). */
 export function needsSetup(): boolean {
   return readSuperusers().length === 0;
+}
+
+export interface SetupStatus {
+  needsSetup: boolean;
+  /** Hanya dikirim selama setup belum selesai (halaman setup publik). */
+  instance?: InstanceInfo;
+}
+
+/** GET /api/admin/setup (tiruan). */
+export async function fetchSetupStatus(): Promise<SetupStatus> {
+  await new Promise((r) => setTimeout(r, 250));
+  const needs = needsSetup();
+  return needs ? { needsSetup: true, instance: mockInstance() } : { needsSetup: false };
 }
 
 /** Hanya untuk demo: kosongkan superuser tiruan agar halaman setup muncul. */

@@ -1,0 +1,311 @@
+import { useState } from "react";
+import { BookOpen, Globe, Lock, LogIn, RotateCcw, Save, ShieldCheck, UserCheck } from "lucide-react";
+import type { Collection, RuleOperation, Rules } from "@/data/types";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
+
+export const OPERATIONS: { op: RuleOperation; label: string; hint: string }[] = [
+  { op: "list", label: "List", hint: "Gagal → 200, baris yang tidak lolos tersaring diam-diam" },
+  { op: "view", label: "View", hint: "Gagal → 404, keberadaan record tidak bocor" },
+  { op: "create", label: "Create", hint: "Gagal → 403 dan transaksi di-rollback" },
+  { op: "update", label: "Update", hint: "Dinilai pada data sebelum diubah. Tanpa view → 404, ditolak → 403" },
+  { op: "delete", label: "Delete", hint: "Tanpa view → 404, ditolak → 403" },
+];
+
+type Mode = "locked" | "public" | "login" | "owner" | "custom";
+
+const LOGIN_RULE = '@request.auth.id != ""';
+
+/** Field yang menunjuk pemilik record: relation ke collection auth, atau id untuk collection auth sendiri. */
+export function ownerField(c: Collection, collections: Collection[]): string | null {
+  if (c.type === "auth") return "id";
+  const authNames = new Set(collections.filter((x) => x.type === "auth").map((x) => x.name));
+  return c.fields.find((f) => f.type === "relation" && f.relationTo && authNames.has(f.relationTo))?.name ?? null;
+}
+
+function modeOf(rule: string | null, owner: string | null): Mode {
+  if (rule === null) return "locked";
+  const r = rule.trim();
+  if (r === "@public") return "public";
+  if (/^@request\.auth\.id\s*!=\s*""$/.test(r)) return "login";
+  if (owner && new RegExp(`^(@request\\.auth\\.id\\s*=\\s*${owner}|${owner}\\s*=\\s*@request\\.auth\\.id)$`).test(r)) return "owner";
+  return "custom";
+}
+
+const MODES: { id: Mode; label: string; icon: typeof Lock }[] = [
+  { id: "locked", label: "Terkunci", icon: Lock },
+  { id: "public", label: "Publik", icon: Globe },
+  { id: "login", label: "Harus login", icon: LogIn },
+  { id: "owner", label: "Pemilik", icon: UserCheck },
+  { id: "custom", label: "Kustom", icon: ShieldCheck },
+];
+
+const VARIABLES = [
+  { name: "@request.auth.id", text: "id pengguna yang login (kosong bila anonim)" },
+  { name: "@request.auth.<field>", text: "field lain milik pengguna yang login" },
+  { name: "@request.body.<field>", text: "nilai baru yang dikirim (create/update)" },
+  { name: "@request.query.<param>", text: "parameter query URL" },
+  { name: "@now", text: "waktu sekarang; bisa @now-7d" },
+  { name: "@todayStart", text: "awal hari ini" },
+  { name: "@public", text: "siapa pun boleh (gula sintaks untuk TRUE)" },
+];
+
+const OPERATORS = ["=", "!=", ">", ">=", "<", "<=", "~", "!~", "?=", "&&", "||", "( )"];
+
+interface RulesEditorProps {
+  collection: Collection;
+  collections: Collection[];
+  onChange: (c: Collection) => void;
+  onNotice: (msg: string) => void;
+}
+
+export function RulesEditor({ collection, collections, onChange, onNotice }: RulesEditorProps) {
+  const [draft, setDraft] = useState<Rules>(collection.rules);
+  // Teks kustom diingat per operasi supaya tidak hilang saat berpindah mode.
+  const [customText, setCustomText] = useState<Record<RuleOperation, string>>(() => {
+    const out = {} as Record<RuleOperation, string>;
+    for (const { op } of OPERATIONS) out[op] = collection.rules[op] ?? "";
+    return out;
+  });
+  const [confirming, setConfirming] = useState(false);
+  // Mode "Kustom" yang dipilih eksplisit tetap kustom walau teksnya kebetulan sama dengan preset.
+  const [forcedCustom, setForcedCustom] = useState<Partial<Record<RuleOperation, boolean>>>({});
+  const owner = ownerField(collection, collections);
+
+  const changed = OPERATIONS.filter(({ op }) => (draft[op] ?? null) !== (collection.rules[op] ?? null));
+
+  function setMode(op: RuleOperation, mode: Mode) {
+    const value: string | null =
+      mode === "locked"
+        ? null
+        : mode === "public"
+          ? "@public"
+          : mode === "login"
+            ? LOGIN_RULE
+            : mode === "owner"
+              ? `@request.auth.id = ${owner}`
+              : customText[op].trim() || draft[op] || LOGIN_RULE;
+    setDraft((d) => ({ ...d, [op]: value }));
+    setForcedCustom((f) => ({ ...f, [op]: mode === "custom" }));
+    if (mode === "custom") setCustomText((t) => ({ ...t, [op]: value ?? "" }));
+  }
+
+  function setCustom(op: RuleOperation, text: string) {
+    setCustomText((t) => ({ ...t, [op]: text }));
+    // Teks kosong berarti kembali terkunci (rule kosong = hanya superuser).
+    setDraft((d) => ({ ...d, [op]: text.trim() === "" ? null : text }));
+  }
+
+  function reset() {
+    setDraft(collection.rules);
+    const out = {} as Record<RuleOperation, string>;
+    for (const { op } of OPERATIONS) out[op] = collection.rules[op] ?? "";
+    setCustomText(out);
+    setForcedCustom({});
+  }
+
+  function save() {
+    const rules = { ...draft };
+    for (const { op } of OPERATIONS) if (typeof rules[op] === "string") rules[op] = (rules[op] as string).trim();
+    onChange({ ...collection, rules });
+    setDraft(rules);
+    setConfirming(false);
+    onNotice(`${changed.length} rule ${collection.name} disimpan.`);
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto">
+      {/* Bar aksi */}
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border bg-bg/95 px-4 py-2.5 backdrop-blur">
+        <p className="text-[13px] text-fg-muted">
+          {changed.length ? (
+            <>
+              <span className="font-medium text-accent">{changed.length} rule berubah</span> — belum disimpan
+            </>
+          ) : (
+            "Rule kosong = hanya superuser. Belum login atau token tidak valid selalu dibalas 401."
+          )}
+        </p>
+        <div className="ml-auto flex gap-2">
+          <Button onClick={reset} disabled={!changed.length}>
+            <RotateCcw aria-hidden="true" />
+            Batalkan
+          </Button>
+          <Button variant="primary" onClick={() => setConfirming(true)} disabled={!changed.length}>
+            <Save aria-hidden="true" />
+            Simpan rule
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid gap-4 p-4 xl:grid-cols-[1fr_18rem]">
+        <div className="space-y-3">
+          {OPERATIONS.map(({ op, label, hint }) => {
+            const rule = draft[op];
+            const mode = forcedCustom[op] ? "custom" : modeOf(rule, owner);
+            const dirty = (rule ?? null) !== (collection.rules[op] ?? null);
+            return (
+              <article
+                key={op}
+                aria-labelledby={`rule-${op}-title`}
+                className={cn("rounded-lg border bg-surface p-4", dirty ? "border-accent/50 shadow-[inset_3px_0_0_var(--color-accent)]" : "border-border")}
+              >
+                <header className="flex flex-wrap items-center gap-2">
+                  <h3 id={`rule-${op}-title`} className="text-sm font-semibold">
+                    {label}
+                  </h3>
+                  <span className="font-mono text-[11px] text-fg-muted">{op}Rule</span>
+                  {dirty && <Badge tone="accent">diubah</Badge>}
+                  <p className="w-full text-xs text-fg-muted sm:ml-auto sm:w-auto">{hint}</p>
+                </header>
+
+                <div role="radiogroup" aria-label={`Akses ${label}`} className="mt-3 flex flex-wrap gap-1.5">
+                  {MODES.map((m) => {
+                    const disabled = m.id === "owner" && !owner;
+                    return (
+                      <label
+                        key={m.id}
+                        title={disabled ? "Collection ini tidak punya relation ke collection auth" : undefined}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[13px] transition-colors has-focus-visible:outline-2 has-focus-visible:outline-primary",
+                          mode === m.id ? "border-primary bg-primary-soft font-medium text-primary" : "border-border text-fg-muted hover:text-fg",
+                          disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
+                        )}
+                      >
+                        <input
+                          type="radio"
+                          name={`mode-${op}`}
+                          className="sr-only"
+                          checked={mode === m.id}
+                          disabled={disabled}
+                          onChange={() => setMode(op, m.id)}
+                        />
+                        <m.icon className="size-3.5" aria-hidden="true" />
+                        {m.label}
+                      </label>
+                    );
+                  })}
+                </div>
+
+                {mode === "custom" ? (
+                  <div className="mt-3">
+                    <label htmlFor={`rule-${op}`} className="sr-only">
+                      Rule {label}
+                    </label>
+                    <textarea
+                      id={`rule-${op}`}
+                      value={customText[op]}
+                      onChange={(e) => setCustom(op, e.target.value)}
+                      rows={Math.max(2, customText[op].split("\n").length)}
+                      spellCheck={false}
+                      placeholder='@request.auth.id != "" && status = "published"'
+                      className="w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-[13px] leading-relaxed focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-primary-soft"
+                    />
+                    <p className="mt-1 text-xs text-fg-muted">Kosongkan untuk mengunci kembali (hanya superuser).</p>
+                  </div>
+                ) : (
+                  <code className="mt-3 block rounded-md bg-surface-muted px-3 py-2 font-mono text-xs break-all">
+                    {rule ?? <span className="text-fg-muted italic">kosong — hanya superuser</span>}
+                  </code>
+                )}
+              </article>
+            );
+          })}
+        </div>
+
+        {/* Contekan sintaks */}
+        <aside aria-labelledby="cheatsheet-title" className="space-y-4 self-start rounded-lg border border-border bg-surface p-4 xl:sticky xl:top-16">
+          <h3 id="cheatsheet-title" className="flex items-center gap-1.5 text-sm font-semibold">
+            <BookOpen className="size-4 text-fg-muted" aria-hidden="true" />
+            Sintaks rule
+          </h3>
+          <div>
+            <p className="mb-1.5 text-xs font-medium text-fg-muted">Variabel</p>
+            <dl className="space-y-1.5">
+              {VARIABLES.map((v) => (
+                <div key={v.name}>
+                  <dt className="font-mono text-xs text-info">{v.name}</dt>
+                  <dd className="text-xs text-fg-muted">{v.text}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+          <div>
+            <p className="mb-1.5 text-xs font-medium text-fg-muted">Operator</p>
+            <div className="flex flex-wrap gap-1">
+              {OPERATORS.map((o) => (
+                <code key={o} className="rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-xs">
+                  {o}
+                </code>
+              ))}
+            </div>
+            <p className="mt-1.5 text-xs text-fg-muted">
+              <code className="font-mono">~</code> mengandung, <code className="font-mono">?=</code> ada elemen yang cocok.
+            </p>
+          </div>
+          <div>
+            <p className="mb-1.5 text-xs font-medium text-fg-muted">Field {collection.name}</p>
+            <div className="flex flex-wrap gap-1">
+              {collection.fields
+                .filter((f) => !f.hidden)
+                .map((f) => (
+                  <code key={f.name} className="rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-xs" title={f.relationTo ? `→ ${f.relationTo}` : f.type}>
+                    {f.name}
+                    {f.relationTo && <span className="text-fg-muted">.*</span>}
+                  </code>
+                ))}
+            </div>
+            <p className="mt-1.5 text-xs text-fg-muted">
+              Relasi bisa ditelusuri dengan titik, mis. <code className="font-mono">owner.name</code>.
+            </p>
+          </div>
+        </aside>
+      </div>
+
+      <Dialog open={confirming} onClose={() => setConfirming(false)} labelledBy="save-rules-title" className="max-w-lg">
+        {confirming && (
+          <>
+            <DialogHeader
+              id="save-rules-title"
+              title={`Simpan ${changed.length} rule?`}
+              description={
+                <>
+                  Rule <span className="font-mono">{collection.name}</span> langsung berlaku untuk semua request berikutnya.
+                </>
+              }
+              onClose={() => setConfirming(false)}
+            />
+            <DialogBody>
+              <ul className="space-y-3">
+                {changed.map(({ op, label }) => (
+                  <li key={op} className="space-y-1">
+                    <p className="text-xs font-semibold">{label}</p>
+                    <code className="block rounded-sm bg-danger-soft px-2 py-1 font-mono text-xs break-all text-danger line-through decoration-danger/50">
+                      {collection.rules[op] ?? "kosong — hanya superuser"}
+                    </code>
+                    <code className="block rounded-sm bg-primary-soft px-2 py-1 font-mono text-xs break-all text-primary">
+                      {draft[op]?.trim() || "kosong — hanya superuser"}
+                    </code>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-4 text-xs text-fg-muted">
+                Perubahan dicatat ke <span className="font-mono">_logs</span>. Di production, jalankan <span className="font-mono">kancil migrate snapshot</span>{" "}
+                supaya file migrasi ikut terbarui.
+              </p>
+            </DialogBody>
+            <DialogFooter>
+              <Button onClick={() => setConfirming(false)}>Kembali</Button>
+              <Button variant="primary" onClick={save}>
+                <Save aria-hidden="true" />
+                Simpan
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </Dialog>
+    </div>
+  );
+}

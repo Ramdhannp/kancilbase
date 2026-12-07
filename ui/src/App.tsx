@@ -9,7 +9,7 @@ import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
 import { CollectionFormDialog, type CollectionFormMode, type CollectionFormResult } from "@/components/CollectionFormDialog";
 import { RecordsTable } from "@/components/RecordsTable";
 import { FieldsView } from "@/components/FieldsView";
-import { RulesView } from "@/components/RulesView";
+import { RulesEditor } from "@/components/RulesEditor";
 import { ApiPreview } from "@/components/ApiPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -197,7 +197,9 @@ export default function App() {
               {tab === "fields" && (
                 <FieldsView collection={selected} collections={collections} onChange={updateCollection} onNotice={setNotice} />
               )}
-              {tab === "rules" && <RulesView collection={selected} />}
+              {tab === "rules" && (
+            <RulesEditor key={selected.id} collection={selected} collections={collections} onChange={updateCollection} onNotice={setNotice} />
+          )}
               {tab === "api" && <ApiPreview key={selected.id} collection={selected} />}
             </div>
           </main>

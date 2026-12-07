@@ -200,8 +200,12 @@ routerAdd("GET", "/api/stats/:collection", (c) => {
     language: "js",
     status: "loaded",
     loadedAt: "2026-12-07T04:12:09.000Z",
-    sizeBytes: 402,
-    registrations: [{ kind: "cron", name: "cleanup", schedule: "0 3 * * *", line: 3 }],
+    sizeBytes: 802,
+    registrations: [
+      { kind: "cron", name: "cleanup", schedule: "0 3 * * *", line: 3 },
+      { kind: "cron", name: "digest", schedule: "*/15 * * * 1-5", line: 11 },
+      { kind: "cron", name: "weekly-report", schedule: "0 25 * * 1", line: 15 },
+    ],
     source: `// Job harian: hapus draft kosong yang lebih tua dari 30 hari.
 
 cronAdd("cleanup", "0 3 * * *", () => {
@@ -209,6 +213,15 @@ cronAdd("cleanup", "0 3 * * *", () => {
     "DELETE FROM posts WHERE status = 'draft' AND title = '' AND created_at < now() - interval '30 days'",
   )
   console.log("draft dihapus:", res.rowsAffected)
+})
+
+// Ringkasan aktivitas tiap 15 menit, Senin sampai Jumat.
+cronAdd("digest", "*/15 * * * 1-5", () => {
+  $app.logger().info("digest", "posts", $app.count("posts"))
+})
+
+cronAdd("weekly-report", "0 25 * * 1", () => {
+  $app.mail().send({ to: "tim@contoh.id", subject: "Laporan mingguan" })
 })
 `,
   },
@@ -253,6 +266,17 @@ onRecordBeforeCreate("orders", (e) => {
 ];
 
 export const hookExecutions: HookExecution[] = [
+  { id: "ex_12", at: "2026-12-07T05:00:00.000Z", file: "jobs.js", target: "cron digest", kind: "cron", status: "ok", durationMs: 4 },
+  {
+    id: "ex_11",
+    at: "2026-12-07T04:45:00.000Z",
+    file: "jobs.js",
+    target: "cron digest",
+    kind: "cron",
+    status: "error",
+    durationMs: 2,
+    message: "TypeError: $app.count is not a function (jobs.js:12:40)",
+  },
   { id: "ex_10", at: "2026-12-07T05:03:10.000Z", file: "routes/health.ts", target: "GET /api/stats/:collection", kind: "route", status: "ok", durationMs: 21 },
   { id: "ex_9", at: "2026-12-07T05:02:41.000Z", file: "routes/health.ts", target: "GET /api/health-check", kind: "route", status: "ok", durationMs: 3 },
   { id: "ex_8", at: "2026-12-07T05:01:12.000Z", file: "posts.js", target: "onRecordBeforeCreate posts", kind: "record", status: "ok", durationMs: 7 },

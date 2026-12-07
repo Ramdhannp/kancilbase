@@ -7,7 +7,7 @@ import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
 import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
-import { hookExecutions, hookFiles, hooksRuntime } from "@/data/hooks";
+import { hookExecutions, hookFiles, hooksRuntime, type HookExecution } from "@/data/hooks";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
 import { CollectionFormDialog, type CollectionFormMode, type CollectionFormResult } from "@/components/CollectionFormDialog";
@@ -48,6 +48,7 @@ function hooksViewFromHash(): HooksView {
   const h = window.location.hash;
   if (h.startsWith("#/hooks/records")) return "records";
   if (h.startsWith("#/hooks/routes")) return "routes";
+  if (h.startsWith("#/hooks/cron")) return "cron";
   return "files";
 }
 
@@ -70,6 +71,7 @@ export default function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
+  const [hookRuns, setHookRuns] = useState<HookExecution[]>(hookExecutions);
   const [migrationItems, setMigrationItems] = useState<Migration[]>(initialMigrations);
   // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
   const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>(initialCollections);
@@ -140,9 +142,24 @@ export default function App() {
           view={hooksView}
           files={hookFiles}
           collections={collections}
-          executions={hookExecutions}
+          executions={hookRuns}
           runtime={{ ...hooksRuntime, env: schemaSettings.env, hotReload: schemaSettings.env === "dev" }}
           onReload={() => setNotice("File di kb_hooks/ dimuat ulang.")}
+          onRunJob={(job) => {
+            // Tiruan: nanti POST /api/admin/hooks/cron/{name}/run.
+            const run: HookExecution = {
+              id: `ex_manual_${Date.now()}`,
+              at: new Date().toISOString(),
+              file: job.file,
+              target: `cron ${job.name}`,
+              kind: "cron",
+              status: "ok",
+              durationMs: 12,
+              message: "Dijalankan manual dari admin UI.",
+            };
+            setHookRuns((rs) => [run, ...rs]);
+            setNotice(`Job ${job.name} dijalankan.`);
+          }}
           onOpenMenu={() => setMenuOpen(true)}
         />
       ) : page === "migrations" ? (

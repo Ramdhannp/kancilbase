@@ -14,14 +14,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { RecordHooksView } from "@/components/RecordHooksView";
 import { EndpointsView } from "@/components/EndpointsView";
+import { CronView } from "@/components/CronView";
+import type { CronEntry } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
-export type HooksView = "files" | "records" | "routes";
+export type HooksView = "files" | "records" | "routes" | "cron";
 
 const VIEWS: { id: HooksView; label: string; href: string }[] = [
   { id: "files", label: "File", href: "#/hooks" },
   { id: "records", label: "Hook data", href: "#/hooks/records" },
   { id: "routes", label: "Endpoint", href: "#/hooks/routes" },
+  { id: "cron", label: "Cron", href: "#/hooks/cron" },
 ];
 
 const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
@@ -139,10 +142,12 @@ interface HooksPageProps {
   executions: HookExecution[];
   runtime: HooksRuntime;
   onReload: () => void;
+  onRunJob: (job: CronEntry) => void;
   onOpenMenu: () => void;
 }
 
-export function HooksPage({ view, files, collections, executions, runtime, onReload, onOpenMenu }: HooksPageProps) {
+export function HooksPage({ view, files, collections, executions, runtime, onReload, onRunJob, onOpenMenu }: HooksPageProps) {
+  const [now] = useState(() => new Date());
   const [filter, setFilter] = useState<HookKind | "all">("all");
   const [query, setQuery] = useState("");
   const [selectedPath, setSelectedPath] = useState(files[0]?.path ?? "");
@@ -212,6 +217,10 @@ export function HooksPage({ view, files, collections, executions, runtime, onRel
       ) : view === "routes" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
           <EndpointsView files={files} executions={executions} onOpen={openSource} />
+        </div>
+      ) : view === "cron" ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <CronView files={files} executions={executions} now={now} onRunNow={onRunJob} onOpen={openSource} />
         </div>
       ) : (
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">

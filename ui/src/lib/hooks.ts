@@ -1,3 +1,4 @@
+import { describeCron, nextRuns, parseCron } from "@/lib/cron";
 import { RECORD_EVENTS, type HookExecution, type HookFile, type HttpMethod, type RecordEvent, type RouteAuth } from "@/data/hooks";
 
 /** Satu hook data dalam rantai eksekusi sebuah event. */
@@ -137,4 +138,64 @@ export function routeCurl(baseUrl: string, r: Pick<RouteEntry, "method" | "path"
   if (r.auth !== "public") lines.push(`  -H "Authorization: Bearer $${r.auth === "superuser" ? "SUPERUSER_TOKEN" : "TOKEN"}"`);
   if (r.method !== "GET" && r.method !== "DELETE") lines.push("  -H 'Content-Type: application/json'", "  -d '{}'");
   return lines.join(" \\\n");
+}
+
+// ---------------------------------------------------------------------------------------
+// Job terjadwal (cronAdd)
+
+export interface CronEntry {
+  name: string;
+  schedule: string;
+  file: string;
+  line: number;
+  /** Jadwal valid dan nama belum dipakai job lain. */
+  active: boolean;
+  error: string | null;
+  /** Nama sama sudah didaftarkan lebih dulu di file:baris ini. */
+  duplicateOf: { file: string; line: number } | null;
+  description: string;
+  next: Date[];
+  runs: HookExecution[];
+}
+
+/**
+ * Daftar job dari semua cronAdd. Jadwal tidak valid ditolak saat dimuat; nama job unik
+ * sehingga pendaftaran kedua dengan nama yang sama diabaikan (yang dimuat lebih dulu menang).
+ */
+export function cronTable(files: HookFile[], executions: HookExecution[], now: Date, nextCount = 5): CronEntry[] {
+  const ordered = [...files].filter((f) => f.status === "loaded").sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const seen = new Map<string, { file: string; line: number }>();
+  const out: CronEntry[] = [];
+  for (const f of ordered) {
+    for (const r of [...f.registrations].sort((a, b) => a.line - b.line)) {
+      if (r.kind !== "cron") continue;
+      const parsed = parseCron(r.schedule);
+      const duplicateOf = seen.get(r.name) ?? null;
+      if (!duplicateOf && parsed.ok) seen.set(r.name, { file: f.path, line: r.line });
+      const active = parsed.ok && !duplicateOf;
+      out.push({
+        name: r.name,
+        schedule: r.schedule,
+        file: f.path,
+        line: r.line,
+        active,
+        error: parsed.ok ? null : parsed.error,
+        duplicateOf,
+        description: describeCron(r.schedule),
+        next: active ? nextRuns(r.schedule, now, nextCount) : [],
+        runs: executions.filter((e) => e.kind === "cron" && e.file === f.path && e.target === `cron ${r.name}`).sort((a, b) => (a.at < b.at ? 1 : -1)),
+      });
+    }
+  }
+  return out;
+}
+
+/** "dalam 2 j 15 m" / "dalam 3 hari" untuk jarak ke waktu berikutnya. */
+export function relativeIn(target: Date, now: Date): string {
+  const mins = Math.max(0, Math.round((target.getTime() - now.getTime()) / 60000));
+  if (mins < 1) return "kurang dari 1 menit lagi";
+  if (mins < 60) return `dalam ${mins} m`;
+  const h = Math.floor(mins / 60);
+  if (h < 24) return `dalam ${h} j ${mins % 60} m`;
+  return `dalam ${Math.floor(h / 24)} hari`;
 }

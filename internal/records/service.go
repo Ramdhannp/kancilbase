@@ -679,23 +679,35 @@ func (s *Service) Shape(ctx context.Context, c *schema.Collection, rec Record, f
 	return proj.apply(rec), nil
 }
 
-// Update mengubah sebagian field record.
-func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, body map[string]any, superuser bool) (Record, error) {
-	if !IsUUID(id) {
+// Update mengubah sebagian field record (PATCH): hanya field yang ada di body yang diubah,
+// updated_at selalu diperbarui. Rule update (check) dievaluasi terhadap data SEBELUM diubah:
+// UPDATE ... WHERE id = $n AND <rule>. Tidak ada baris yang cocok = ErrNotFound; pemanggil
+// memutuskan 404/403 dari akses view.
+func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, body map[string]any, superuser bool, check Cond) (Record, error) {
+	if !IsUUID(id) || check.none() {
 		return nil, ErrNotFound
 	}
 	values, errs := prepare(c, body, false, superuser)
 	if errs != nil {
 		return nil, errs
 	}
+	args := append([]any{}, check.Args...)
+	args = append(args, id)
+	idParam := len(args)
 	sets := []string{schema.Ident("updated_at") + " = now()"}
-	args := []any{id}
-	for col, v := range values {
-		args = append(args, v)
+	cols := make([]string, 0, len(values))
+	for col := range values {
+		cols = append(cols, col)
+	}
+	sort.Strings(cols) // urutan parameter stabil
+	for _, col := range cols {
+		args = append(args, values[col])
 		sets = append(sets, fmt.Sprintf("%s = $%d", schema.Ident(col), len(args)))
 	}
 	rows, err := s.Pool.Query(ctx,
-		`UPDATE `+schema.Ident(c.Name)+` SET `+strings.Join(sets, ", ")+` WHERE id = $1 RETURNING `+selectList(c), args...)
+		`UPDATE `+schema.Ident(c.Name)+` `+Alias+` SET `+strings.Join(sets, ", ")+
+			fmt.Sprintf(` WHERE `+Alias+`.id = $%d AND `, idParam)+check.sql()+
+			` RETURNING `+selectList(c), args...)
 	if err != nil {
 		return nil, translateWriteError(c, err)
 	}

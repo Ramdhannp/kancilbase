@@ -295,7 +295,10 @@ func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c *schema.Col
 	s.handleError(w, r, records.ErrNotFound)
 }
 
-// PATCH /api/collections/{collection}/records/{id}
+// PATCH /api/collections/{collection}/records/{id}?fields=&expand=
+// Ubah sebagian: field yang tidak dikirim tidak berubah. Rule update dinilai terhadap data
+// sebelum diubah dan boleh memakai @request.body.* untuk memvalidasi nilai baru.
+// Gagal: belum login padahal rule butuh login → 401; tanpa akses view → 404; selain itu 403.
 func (s *Server) updateRecord(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.collectionFor(w, r)
 	if !ok {
@@ -306,11 +309,32 @@ func (s *Server) updateRecord(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	if !s.allowed(r, c.Rules.Update) {
+	if body == nil {
+		body = map[string]any{}
+	}
+	q := r.URL.Query()
+	fields, expand := splitParam(q.Get("fields")), splitParam(q.Get("expand"))
+	if err := records.ValidateShape(c, fields, expand); err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	var args filter.Args
+	check := records.Cond{SQL: s.ruleCond(r, c, c.Rules.Update, body, &args)}
+	check.Args = args.Values
+	if check.SQL == "FALSE" {
 		s.denyWrite(w, r, c, c.Rules.Update, body)
 		return
 	}
-	rec, err := s.Records.Update(r.Context(), c, r.PathValue("id"), body, s.superuser(r))
+	rec, err := s.Records.Update(r.Context(), c, r.PathValue("id"), body, s.superuser(r), check)
+	if errors.Is(err, records.ErrNotFound) {
+		s.denyWrite(w, r, c, c.Rules.Update, body)
+		return
+	}
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	rec, err = s.Records.Shape(r.Context(), c, rec, fields, expand, s.expander(r))
 	if err != nil {
 		s.handleError(w, r, err)
 		return

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, CircleSlash, Clock, Code2, FileCode2, Globe, Menu, RefreshCw, Search, Timer, Webhook, XCircle, type LucideIcon } from "lucide-react";
 import {
   HOOKS_DIR,
@@ -8,7 +8,9 @@ import {
   type HookKind,
   type HookRegistration,
   type HooksRuntime,
+  type ReloadEvent,
 } from "@/data/hooks";
+import { HotReloadIndicator } from "@/components/HotReloadIndicator";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -143,13 +145,28 @@ interface HooksPageProps {
   collections: { name: string; isSystem: boolean }[];
   executions: HookExecution[];
   runtime: HooksRuntime;
+  reloadEvents: ReloadEvent[];
   onReload: () => void;
   onRunJob: (job: CronEntry) => void;
   onOpenMenu: () => void;
 }
 
-export function HooksPage({ view, files, collections, executions, runtime, onReload, onRunJob, onOpenMenu }: HooksPageProps) {
-  const [now] = useState(() => new Date());
+export function HooksPage({ view, files, collections, executions, runtime, reloadEvents, onReload, onRunJob, onOpenMenu }: HooksPageProps) {
+  const [now, setNow] = useState(() => new Date());
+  const [reloading, setReloading] = useState(false);
+  const reloadTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(reloadTimer.current), []);
+
+  /** Tiruan: nanti POST /api/admin/hooks/reload; status "Memuat ulang…" selama VM baru disiapkan. */
+  function reload() {
+    if (reloading) return;
+    setReloading(true);
+    reloadTimer.current = window.setTimeout(() => {
+      setReloading(false);
+      setNow(new Date());
+      onReload();
+    }, 700);
+  }
   const [filter, setFilter] = useState<HookKind | "all">("all");
   const [query, setQuery] = useState("");
   const [selectedPath, setSelectedPath] = useState(files[0]?.path ?? "");
@@ -186,13 +203,22 @@ export function HooksPage({ view, files, collections, executions, runtime, onRel
         </button>
         <Code2 className="size-5 text-fg-muted" aria-hidden="true" />
         <h1 className="text-xl font-semibold">JS Hooks</h1>
-        <Badge tone={runtime.hotReload ? "primary" : "neutral"}>
-          <RefreshCw className="size-3" aria-hidden="true" />
-          {runtime.hotReload ? "Hot reload aktif" : "Perlu restart untuk memuat ulang"}
-        </Badge>
+        <HotReloadIndicator
+          runtime={runtime}
+          files={files}
+          events={reloadEvents}
+          reloading={reloading}
+          now={now}
+          onReload={reload}
+          onOpenFile={(path) => {
+            setSelectedPath(path);
+            setHighlight(files.find((f) => f.path === path)?.error?.line ?? null);
+            window.location.hash = "#/hooks";
+          }}
+        />
         <p className="ml-auto font-mono text-xs text-fg-muted">{HOOKS_DIR}/</p>
-        <Button size="sm" onClick={onReload} title="Muat ulang semua file di folder hooks">
-          <RefreshCw aria-hidden="true" />
+        <Button size="sm" onClick={reload} disabled={reloading} title="Muat ulang semua file di folder hooks">
+          <RefreshCw aria-hidden="true" className={cn(reloading && "animate-spin")} />
           Muat ulang
         </Button>
         <nav aria-label="Bagian JS Hooks" className="-mb-3 flex w-full gap-1">

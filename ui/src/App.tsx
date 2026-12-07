@@ -7,7 +7,7 @@ import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
 import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
-import { hookExecutions, hookFiles, hooksRuntime, type HookExecution } from "@/data/hooks";
+import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
 import { CollectionFormDialog, type CollectionFormMode, type CollectionFormResult } from "@/components/CollectionFormDialog";
@@ -73,6 +73,7 @@ export default function App() {
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
   const [hookRuns, setHookRuns] = useState<HookExecution[]>(hookExecutions);
+  const [reloadLog, setReloadLog] = useState<ReloadEvent[]>(reloadEvents);
   const [migrationItems, setMigrationItems] = useState<Migration[]>(initialMigrations);
   // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
   const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>(initialCollections);
@@ -145,7 +146,22 @@ export default function App() {
           collections={collections}
           executions={hookRuns}
           runtime={{ ...hooksRuntime, env: schemaSettings.env, hotReload: schemaSettings.env === "dev" }}
-          onReload={() => setNotice("File di kb_hooks/ dimuat ulang.")}
+          reloadEvents={reloadLog}
+          onReload={() => {
+            const failed = hookFiles.filter((f) => f.status === "error").map((f) => f.path);
+            const ev: ReloadEvent = {
+              id: `rl_manual_${Date.now()}`,
+              at: new Date().toISOString(),
+              trigger: "manual",
+              changed: [],
+              status: failed.length ? "partial" : "ok",
+              durationMs: 42,
+              loaded: hookFiles.length - failed.length,
+              failed,
+            };
+            setReloadLog((l) => [ev, ...l]);
+            setNotice(failed.length ? `File di kb_hooks/ dimuat ulang; ${failed.length} file masih gagal.` : "File di kb_hooks/ dimuat ulang.");
+          }}
           onRunJob={(job) => {
             // Tiruan: nanti POST /api/admin/hooks/cron/{name}/run.
             const run: HookExecution = {

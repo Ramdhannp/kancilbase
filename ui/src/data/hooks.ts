@@ -91,6 +91,28 @@ export const hooksRuntime: HooksRuntime = {
   esbuild: "0.25 (embedded)",
 };
 
+/** Satu siklus muat ulang dari watcher (fsnotify, debounce 300 ms). */
+export interface ReloadEvent {
+  id: string;
+  at: string;
+  /** "watcher" = file disimpan, "manual" = tombol Muat ulang, "startup" = server start. */
+  trigger: "watcher" | "manual" | "startup";
+  /** File yang berubah dan memicu muat ulang (kosong untuk manual/startup). */
+  changed: string[];
+  status: "ok" | "partial" | "error";
+  durationMs: number;
+  loaded: number;
+  failed: string[];
+}
+
+/** Watcher membuat VM baru di belakang; VM lama selesai melayani request yang sedang jalan dulu. */
+export const reloadEvents: ReloadEvent[] = [
+  { id: "rl_4", at: "2026-12-07T04:20:51.000Z", trigger: "watcher", changed: ["orders.ts"], status: "partial", durationMs: 38, loaded: 5, failed: ["orders.ts"] },
+  { id: "rl_3", at: "2026-12-07T04:12:09.000Z", trigger: "watcher", changed: ["audit.js", "posts.js"], status: "ok", durationMs: 41, loaded: 5, failed: [] },
+  { id: "rl_2", at: "2026-12-07T03:58:30.000Z", trigger: "manual", changed: [], status: "ok", durationMs: 44, loaded: 5, failed: [] },
+  { id: "rl_1", at: "2026-12-07T01:00:02.000Z", trigger: "startup", changed: [], status: "ok", durationMs: 63, loaded: 5, failed: [] },
+];
+
 // Urutan muat: path terurut alfabet; hook untuk event yang sama dijalankan sesuai urutan itu,
 // lalu urutan pendaftaran di dalam file.
 export const hookFiles: HookFile[] = [

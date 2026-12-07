@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Clock, FlaskConical, History, Loader2, Menu, Send, Trash2 } from "lucide-react";
 import type { Collection, RecordValue } from "@/data/types";
-import { AccessBadge, CodeBlock, MethodBadge, statusTone } from "@/components/ApiParts";
+import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/ApiParts";
 import { CopyButton } from "@/components/CopyButton";
 import { FilterSortControls } from "@/components/FilterSortControls";
 import { PageFieldsControls, ResponsePager } from "@/components/PageFieldsControls";
@@ -254,7 +254,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                 <ul className="divide-y divide-border">
                   {history.map((h) => (
                     <li key={h.id} className="flex items-center gap-2 px-3 py-1.5 text-xs">
-                      <span className={cn("w-8 font-mono font-semibold", statusTone(h.status))}>{h.status}</span>
+                      <StatusBadge code={h.status} note="" />
                       <span className="font-mono text-[11px] text-fg-muted">{h.method}</span>
                       <span className="min-w-0 flex-1 truncate font-mono" title={h.url}>
                         {h.url.replace(/^\/api\/collections\//, "")}
@@ -391,9 +391,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
               {response ? (
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center gap-3 text-[13px]">
-                    <span className={cn("font-mono font-semibold", statusTone(response.status))}>
-                      {response.status} {response.statusText}
-                    </span>
+                    <StatusBadge code={response.status} size="lg" />
                     <span className="flex items-center gap-1 text-xs text-fg-muted">
                       <Clock className="size-3.5" aria-hidden="true" />
                       <span className="font-mono">{response.durationMs} ms</span>

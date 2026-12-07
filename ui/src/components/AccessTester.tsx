@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { CheckCircle2, FlaskConical, XCircle } from "lucide-react";
 import type { Collection, CollectionRecord, RuleOperation, Rules } from "@/data/types";
-import { statusTone } from "@/components/ApiParts";
+import { StatusBadge } from "@/components/ApiParts";
 import { evalRule, parseRule, RuleSyntaxError, usesAuth, type EvalContext } from "@/lib/ruleEval";
 import { recordLabel } from "@/lib/records";
 import { cn } from "@/lib/utils";
@@ -200,8 +200,8 @@ export function AccessTester({ collection, collections, rules, dirty }: AccessTe
       </div>
 
       <div className="border-t border-border px-4 py-3" aria-live="polite">
-        <p className="flex flex-wrap items-baseline gap-2">
-          <span className={cn("font-mono text-lg font-semibold", statusTone(verdict.status))}>{verdict.status}</span>
+        <p className="flex flex-wrap items-center gap-2">
+          <StatusBadge code={verdict.status} size="lg" />
           <span className="text-[13px]">{verdict.summary}</span>
         </p>
         <ol className="mt-2 space-y-1">

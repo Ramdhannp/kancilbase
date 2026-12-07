@@ -2,6 +2,7 @@ import { useState } from "react";
 import { BookOpen, Globe, Lock, LogIn, RotateCcw, Save, ShieldCheck, UserCheck } from "lucide-react";
 import type { Collection, RuleOperation, Rules } from "@/data/types";
 import { AccessTester } from "@/components/AccessTester";
+import { StatusBadge } from "@/components/ApiParts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
@@ -197,6 +198,9 @@ export function RulesEditor({ collection, collections, onChange, onNotice }: Rul
                   {dirty && <Badge tone="accent">diubah</Badge>}
                   <p className="w-full text-xs text-fg-muted sm:ml-auto sm:w-auto">{hint}</p>
                 </header>
+                <div className="mt-2">
+                  <RuleOutcomes op={op} rule={rule} />
+                </div>
 
                 <div role="radiogroup" aria-label={`Akses ${label}`} className="mt-3 flex flex-wrap gap-1.5">
                   {MODES.map((m) => {
@@ -426,6 +430,11 @@ function RuleForm({
                   {hint}
                 </span>
               </div>
+              <div className="space-y-1">
+                {ops.map((o) => (
+                  <RuleOutcomes key={o} op={o} rule={draft[o]} prefix={ops.length > 1 ? o : undefined} />
+                ))}
+              </div>
               {op === "list" && splitRead && (
                 <p className="rounded-sm bg-accent-soft px-2 py-1 text-xs text-accent">
                   Rule view saat ini berbeda (<code className="font-mono">{draft.view ?? "kosong"}</code>). Mengisi kolom ini menyamakan keduanya; pakai tampilan
@@ -448,5 +457,61 @@ function ModeBadge({ mode }: { mode: Mode }) {
       <m.icon className="size-3" aria-hidden="true" />
       {m.label}
     </Badge>
+  );
+}
+
+// --- badge status respons per operasi ----------------------------------------------------
+
+const OUTCOMES: Record<RuleOperation, { when: string; code: number; note?: string }[]> = {
+  list: [
+    { when: "lolos", code: 200 },
+    { when: "gagal", code: 200, note: "tersaring" },
+  ],
+  view: [
+    { when: "lolos", code: 200 },
+    { when: "gagal", code: 404 },
+  ],
+  create: [
+    { when: "lolos", code: 200 },
+    { when: "gagal", code: 403, note: "rollback" },
+  ],
+  update: [
+    { when: "lolos", code: 200 },
+    { when: "tanpa view", code: 404 },
+    { when: "ditolak", code: 403 },
+  ],
+  delete: [
+    { when: "lolos", code: 204 },
+    { when: "tanpa view", code: 404 },
+    { when: "ditolak", code: 403 },
+  ],
+};
+
+/** Status yang akan diterima client untuk operasi ini; rule yang memakai @request.auth juga bisa 401. */
+export function RuleOutcomes({ op, rule, prefix }: { op: RuleOperation; rule: string | null; prefix?: string }) {
+  const needsLogin = rule !== null && rule.includes("@request.auth");
+  return (
+    <ul className="flex flex-wrap items-center gap-x-2.5 gap-y-1" aria-label={`Status respons ${op}`}>
+      {prefix && <li className="font-mono text-[11px] text-fg-muted">{prefix}</li>}
+      {rule === null && (
+        <li className="flex items-center gap-1 text-[11px] text-fg-muted">
+          bukan superuser
+          <StatusBadge code={op === "list" ? 200 : op === "create" ? 403 : 404} note={op === "list" ? "kosong" : undefined} />
+        </li>
+      )}
+      {rule !== null &&
+        OUTCOMES[op].map((o) => (
+          <li key={o.when} className="flex items-center gap-1 text-[11px] text-fg-muted">
+            {o.when}
+            <StatusBadge code={o.code} note={o.note} />
+          </li>
+        ))}
+      {needsLogin && (
+        <li className="flex items-center gap-1 text-[11px] text-fg-muted">
+          belum login
+          <StatusBadge code={401} />
+        </li>
+      )}
+    </ul>
   );
 }

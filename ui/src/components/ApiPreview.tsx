@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Lock } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
-import { AccessBadge, CodeBlock, MethodBadge, statusTone } from "@/components/ApiParts";
+import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/ApiParts";
 import { BASE_URL, buildEndpoints, LIST_PARAMS, ruleAccess, type Endpoint } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -108,7 +108,7 @@ export function ApiPreview({ collection }: { collection: Collection }) {
             <ul className="divide-y divide-border">
               {active.statuses.map((s) => (
                 <li key={s.code} className="flex gap-3 px-4 py-2 text-[13px]">
-                  <span className={cn("w-9 font-mono font-semibold", statusTone(s.code))}>{s.code}</span>
+                  <StatusBadge code={s.code} className="w-[8.5rem] justify-start" />
                   <span className="text-fg-muted">{s.text}</span>
                 </li>
               ))}

@@ -175,6 +175,11 @@ func GetSession(ctx context.Context, db DB, id string, now time.Time) (*Session,
 	return s, s.check(now)
 }
 
+// FindSessionByToken sesi pemilik refresh token aktif (tanpa memeriksa masa berlaku).
+func FindSessionByToken(ctx context.Context, db DB, token string) (*Session, error) {
+	return scanSession(db.QueryRow(ctx, `SELECT `+sessionCols+` FROM _sessions WHERE refresh_token_hash = $1`, HashToken(token)))
+}
+
 // RevokeByToken mencabut sesi milik refresh token (logout). Token tak dikenal bukan error.
 func RevokeByToken(ctx context.Context, db DB, token, reason string, now time.Time) error {
 	_, err := revoke(ctx, db, `refresh_token_hash = $1`, []any{HashToken(token)}, reason, now)

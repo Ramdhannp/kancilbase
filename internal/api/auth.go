@@ -76,25 +76,31 @@ func (s *Server) findAccount(ctx context.Context, c *schema.Collection, email st
 		_, err := s.Pool.Exec(ctx, `UPDATE `+schema.Ident(table)+` SET password_hash = $2 WHERE id = $1`, acc.id, hash)
 		return err
 	}
-	acc.record = func(ctx context.Context) (map[string]any, error) {
-		if c == nil {
-			rec := map[string]any{}
-			var email string
-			var created, updated time.Time
-			if err := s.Pool.QueryRow(ctx, `SELECT email, created_at, updated_at FROM _superusers WHERE id = $1`, acc.id).
-				Scan(&email, &created, &updated); err != nil {
-				return nil, err
-			}
-			rec["id"], rec["email"], rec["created_at"], rec["updated_at"] = acc.id, email, created, updated
-			return rec, nil
+	acc.record = func(ctx context.Context) (map[string]any, error) { return s.accountRecord(ctx, c, acc.id) }
+	return acc, nil
+}
+
+// accountRecord record pemilik sesi dalam bentuk yang aman dikirim ke klien (tanpa field hidden).
+// c nil = _superusers.
+func (s *Server) accountRecord(ctx context.Context, c *schema.Collection, id string) (map[string]any, error) {
+	if c == nil {
+		var email string
+		var created, updated time.Time
+		err := s.Pool.QueryRow(ctx, `SELECT email, created_at, updated_at FROM _superusers WHERE id::text = $1`, id).
+			Scan(&email, &created, &updated)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, records.ErrNotFound
 		}
-		rec, err := s.Records.LoadAuth(ctx, c, acc.id)
 		if err != nil {
 			return nil, err
 		}
-		return records.Snapshot(c, rec), nil
+		return map[string]any{"id": id, "email": email, "created_at": created, "updated_at": updated}, nil
 	}
-	return acc, nil
+	rec, err := s.Records.LoadAuth(ctx, c, id)
+	if err != nil {
+		return nil, err
+	}
+	return records.Snapshot(c, rec), nil
 }
 
 // authCollection collection auth dari path: "_superusers" (nil, true) atau collection bertipe
@@ -210,6 +216,7 @@ type authResponse struct {
 	Record           map[string]any `json:"record"`
 	ExpiresAt        time.Time      `json:"expiresAt"`
 	RefreshExpiresAt time.Time      `json:"refreshExpiresAt"`
+	RefreshedAt      *time.Time     `json:"refreshedAt,omitempty"`
 }
 
 // issueSession membuat sesi baru beserta access token-nya.
@@ -233,4 +240,156 @@ func (s *Server) tokenResponse(ctx context.Context, sess *auth.Session, refresh 
 	}
 	return &authResponse{Token: token, RefreshToken: refresh, Collection: sess.Collection, Record: rec,
 		ExpiresAt: time.Unix(claims.ExpiresAt, 0).UTC(), RefreshExpiresAt: sess.ExpiresAt.UTC()}, nil
+}
+
+// writeSessionError membalas 401 untuk refresh yang gagal. data.reason: "expired" (masa sesi
+// habis, harus login ulang) atau "revoked" (dicabut, dipakai ulang, atau tidak dikenal).
+func writeSessionError(w http.ResponseWriter, err error) {
+	reason, msg := "revoked", "Sesi tidak berlaku lagi. Silakan login ulang."
+	switch {
+	case errors.Is(err, auth.ErrSessionExpired):
+		reason, msg = "expired", "Sesi sudah berakhir. Silakan login ulang."
+	case errors.Is(err, auth.ErrTokenReused):
+		msg = "Refresh token sudah pernah dipakai. Silakan login ulang."
+	case errors.Is(err, auth.ErrSessionRevoked):
+		msg = "Sesi sudah dicabut. Silakan login ulang."
+	}
+	w.Header().Set("WWW-Authenticate", `Bearer realm="kancilbase"`)
+	writeError(w, http.StatusUnauthorized, msg, map[string]any{"reason": reason})
+}
+
+// POST /api/collections/{collection}/auth-refresh  { refreshToken }
+//
+// Menukar refresh token dengan access token + refresh token baru (rotasi). Token lama langsung
+// tidak berlaku; bila dipakai lagi di luar jeda singkat, sesinya dicabut (dianggap dicuri).
+// Masa sesi (refreshExpiresAt) tidak bergeser.
+func (s *Server) authRefresh(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.authCollection(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		RefreshToken string `json:"refreshToken"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	if body.RefreshToken == "" {
+		writeError(w, http.StatusBadRequest, "refreshToken wajib diisi.", map[string]any{"refreshToken": map[string]string{"message": "Wajib diisi."}})
+		return
+	}
+	name := auth.SuperusersCollection
+	if c != nil {
+		name = c.Name
+	}
+	now := time.Now()
+	var sess *auth.Session
+	var next string
+	var refreshErr error
+	// Satu transaksi (FOR UPDATE) yang selalu COMMIT: pencabutan karena token dipakai ulang harus
+	// tersimpan walau permintaannya sendiri ditolak.
+	err := pgx.BeginFunc(r.Context(), s.Pool, func(tx pgx.Tx) error {
+		sess, next, refreshErr = auth.RefreshSession(r.Context(), tx, body.RefreshToken, now)
+		if refreshErr == nil && sess.Collection != name {
+			// Token collection lain: tolak dan batalkan rotasinya.
+			refreshErr = auth.ErrSessionNotFound
+			return refreshErr
+		}
+		return nil
+	})
+	if refreshErr != nil {
+		writeSessionError(w, refreshErr)
+		return
+	}
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	rec, err := s.accountRecord(r.Context(), c, sess.RecordID)
+	if errors.Is(err, records.ErrNotFound) {
+		writeSessionError(w, auth.ErrSessionNotFound)
+		return
+	}
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	resp, err := s.tokenResponse(r.Context(), sess, next, rec, now)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	resp.RefreshedAt = sess.LastRefreshedAt
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// bearerClaims klaim access token di header Authorization. Token kedaluwarsa tetap dikembalikan
+// bersama ErrTokenExpired (logout boleh memakainya); tanda tangan selalu diperiksa.
+func (s *Server) bearerClaims(r *http.Request) (*auth.Claims, error) {
+	h := r.Header.Get("Authorization")
+	token, ok := strings.CutPrefix(h, "Bearer ")
+	if !ok || token == "" {
+		return nil, auth.ErrTokenInvalid
+	}
+	secret, err := s.jwtSecret(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	return auth.ParseToken(secret, strings.TrimSpace(token), time.Now())
+}
+
+// POST /api/collections/{collection}/auth-logout  [{ refreshToken, all }]
+//
+// Mencabut sesi yang dipakai, ditunjuk lewat access token (Authorization: Bearer, boleh sudah
+// kedaluwarsa) atau refreshToken di body. all: true mencabut semua sesi akun itu ("keluar dari
+// semua perangkat"). Sesi yang sudah dicabut tetap dibalas 204.
+func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.authCollection(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		RefreshToken string `json:"refreshToken"`
+		All          bool   `json:"all"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(w, r, &body); err != nil {
+			s.handleError(w, r, err)
+			return
+		}
+	}
+	name := auth.SuperusersCollection
+	if c != nil {
+		name = c.Name
+	}
+	ctx, now := r.Context(), time.Now()
+	var sess *auth.Session
+	if claims, err := s.bearerClaims(r); err == nil || errors.Is(err, auth.ErrTokenExpired) {
+		if claims.Collection == name {
+			sess, _ = auth.GetSession(ctx, s.Pool, claims.SessionID, now)
+		}
+	}
+	if sess == nil && body.RefreshToken != "" {
+		got, err := auth.FindSessionByToken(ctx, s.Pool, body.RefreshToken)
+		if err == nil && got.Collection == name {
+			sess = got
+		}
+	}
+	if sess == nil {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="kancilbase"`)
+		writeError(w, http.StatusUnauthorized, errUnauthorized.Error(), nil)
+		return
+	}
+	var err error
+	if body.All {
+		_, err = auth.RevokeAll(ctx, s.Pool, sess.Collection, sess.RecordID, "", auth.RevokeLogout, now)
+	} else {
+		err = auth.RevokeSession(ctx, s.Pool, sess.ID, auth.RevokeLogout, now)
+	}
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -25,6 +26,8 @@ type Claims struct {
 	Type       string `json:"typ"`
 	IssuedAt   int64  `json:"iat"`
 	ExpiresAt  int64  `json:"exp"`
+	// ID acak per token (jti), supaya dua token yang terbit di detik yang sama tetap berbeda.
+	ID string `json:"jti,omitempty"`
 }
 
 // TokenAccess nilai klaim typ untuk access token.
@@ -34,8 +37,10 @@ var jwtHeader = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ
 
 // NewAccessClaims klaim access token untuk sesi s, berlaku AccessTTL sejak now.
 func NewAccessClaims(s *Session, now time.Time) Claims {
+	var jti [9]byte
+	_, _ = rand.Read(jti[:])
 	return Claims{Subject: s.RecordID, Collection: s.Collection, SessionID: s.ID, Type: TokenAccess,
-		IssuedAt: now.Unix(), ExpiresAt: now.Add(AccessTTL).Unix()}
+		IssuedAt: now.Unix(), ExpiresAt: now.Add(AccessTTL).Unix(), ID: base64.RawURLEncoding.EncodeToString(jti[:])}
 }
 
 // SignToken membuat JWT HS256.

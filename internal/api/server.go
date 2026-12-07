@@ -151,6 +151,8 @@ func (s *Server) Handler() http.Handler {
 
 	s.registerCollectionRoutes(mux)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-with-password", s.authWithPassword)
+	mux.HandleFunc("POST "+collectionPrefix+"/auth-refresh", s.authRefresh)
+	mux.HandleFunc("POST "+collectionPrefix+"/auth-logout", s.authLogout)
 
 	// Endpoint kustom (routerAdd) mengisi semua path yang tidak dipakai route bawaan.
 	mux.HandleFunc("/", s.customRoutes)

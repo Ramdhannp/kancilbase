@@ -37,4 +37,3 @@ func TestNeedsRehash(t *testing.T) {
 		t.Fatal("parameter lama harus rehash")
 	}
 }
-

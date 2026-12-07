@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
 // ErrMigrationFilesDisabled: penulisan file migrasi tidak aktif (production atau
@@ -24,6 +25,7 @@ type SnapshotResult struct {
 	Changes     []migrate.MetaChange `json:"changes"`
 	Content     string               `json:"content,omitempty"`
 	DryRun      bool                 `json:"dryRun"`
+	Mode        ExportMode           `json:"mode,omitempty"`
 	// Migration: path file yang ditulis (bukan dry run).
 	Migration string   `json:"migration,omitempty"`
 	Warnings  []string `json:"warnings,omitempty"`
@@ -37,7 +39,49 @@ func (s *Service) Snapshot(ctx context.Context, dryRun bool) (*SnapshotResult, e
 	if s.Migrations == nil {
 		return nil, ErrMigrationFilesDisabled
 	}
-	res := &SnapshotResult{DryRun: dryRun, SQL: []string{}, Changes: []migrate.MetaChange{}}
+	mode := ExportWrite
+	if dryRun {
+		mode = ExportPreview
+	}
+	return s.snapshot(ctx, s.Migrations, mode)
+}
+
+// ExportMode menentukan apa yang dilakukan Export dengan file snapshot.
+type ExportMode string
+
+const (
+	// ExportPreview: hanya isi file; tidak ada yang dicatat atau ditulis.
+	ExportPreview ExportMode = "preview"
+	// ExportDownload: isi file dikembalikan untuk diunduh dan di-commit ke repositori, dan
+	// dicatat di _migrations database ini (perubahannya sudah ada di sini), supaya file itu
+	// dilewati saat di-deploy kembali. Untuk production, yang tidak punya folder repositori.
+	ExportDownload ExportMode = "download"
+	// ExportWrite: file ditulis ke folder migrasi dan dicatat (mode dev, sama dengan Snapshot).
+	ExportWrite ExportMode = "write"
+)
+
+// Export mengekspor pengaturan (metadata collection dan rule) yang belum ada di file
+// migrasi di dir menjadi satu file migrasi. Berbeda dengan Snapshot, Export juga tersedia di
+// production: rule yang diubah langsung di production diunduh sebagai file untuk di-commit.
+func (s *Service) Export(ctx context.Context, dir string, mode ExportMode) (*SnapshotResult, error) {
+	switch mode {
+	case ExportPreview, ExportDownload, ExportWrite:
+	default:
+		return nil, &schema.ValidationError{Field: "mode", Message: "Mode ekspor harus preview, download, atau write."}
+	}
+	gen := s.Migrations
+	if gen == nil || (dir != "" && gen.Directory() != dir) {
+		if mode == ExportWrite {
+			return nil, ErrMigrationFilesDisabled
+		}
+		gen = &migrate.Generator{Dir: dir}
+	}
+	return s.snapshot(ctx, gen, mode)
+}
+
+func (s *Service) snapshot(ctx context.Context, gen *migrate.Generator, mode ExportMode) (*SnapshotResult, error) {
+	dryRun := mode == ExportPreview
+	res := &SnapshotResult{DryRun: dryRun, Mode: mode, SQL: []string{}, Changes: []migrate.MetaChange{}}
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -47,7 +91,7 @@ func (s *Service) Snapshot(ctx context.Context, dryRun bool) (*SnapshotResult, e
 	if err := migrate.AcquireXactLock(ctx, tx, s.lockTimeout(), s.Pool); err != nil {
 		return nil, err
 	}
-	migs, err := migrate.FromFS(os.DirFS(s.Migrations.Directory()), ".", "")
+	migs, err := migrate.FromFS(os.DirFS(gen.Directory()), ".", "")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
@@ -60,7 +104,7 @@ func (s *Service) Snapshot(ctx context.Context, dryRun bool) (*SnapshotResult, e
 		return nil, err
 	}
 	f := migrate.SnapshotFile(base, current)
-	pending, ok := s.Migrations.Prepare(f)
+	pending, ok := gen.Prepare(f)
 	if !ok {
 		res.Empty = true
 		return res, nil
@@ -68,7 +112,7 @@ func (s *Service) Snapshot(ctx context.Context, dryRun bool) (*SnapshotResult, e
 	written := false
 	defer func() {
 		if !written {
-			s.Migrations.Release(pending)
+			gen.Release(pending)
 		}
 	}()
 	res.File, res.Summary, res.Destructive, res.Content = pending.Name, f.Summary, f.Destructive, pending.Content
@@ -94,7 +138,10 @@ func (s *Service) Snapshot(ctx context.Context, dryRun bool) (*SnapshotResult, e
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	path, err := s.Migrations.Commit(pending)
+	if mode == ExportDownload {
+		return res, nil
+	}
+	path, err := gen.Commit(pending)
 	written = true
 	if err != nil {
 		// Catatan _migrations sudah COMMIT; hapus lagi supaya snapshot bisa diulang.

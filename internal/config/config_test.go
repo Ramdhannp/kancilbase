@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Ramdhannp/kancilbase/internal/config"
@@ -126,5 +127,22 @@ func TestLoadWarnRuleDrift(t *testing.T) {
 	cfg, err = config.Load(config.Flags{}, envMap(map[string]string{"KANCIL_WARN_RULE_DRIFT": "true"}), wd)
 	if err != nil || !cfg.WarnRuleDrift {
 		t.Fatalf("env: %+v %v", cfg, err)
+	}
+}
+
+func TestFileContentRelativeDir(t *testing.T) {
+	base := t.TempDir()
+	cfg := config.Config{MigrationsDir: filepath.Join(base, "db", "migrations"), WriteMigrationFiles: true, WarnRuleDrift: false}
+	got := string(cfg.FileContent(base))
+	if !strings.Contains(got, `"migrationsDir": "./db/migrations"`) || !strings.Contains(got, `"warnRuleDrift": false`) || strings.Contains(got, "env") {
+		t.Errorf("content:\n%s", got)
+	}
+	// Folder di luar base ditulis absolut, dan hasilnya bisa dibaca ulang oleh Load.
+	other := filepath.Join(t.TempDir(), "m")
+	cfg.MigrationsDir = other
+	_ = os.WriteFile(filepath.Join(base, "kancil.json"), cfg.FileContent(base), 0o644)
+	back, err := config.Load(config.Flags{}, nil, base)
+	if err != nil || back.MigrationsDir != other || back.WarnRuleDrift {
+		t.Errorf("round trip: %+v %v", back, err)
 	}
 }

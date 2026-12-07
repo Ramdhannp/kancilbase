@@ -235,3 +235,23 @@ func ReadMigrations(dir string) ([]migrate.Migration, error) {
 	}
 	return migs, err
 }
+
+// FileContent menghasilkan isi kancil.json untuk konfigurasi ini, supaya pengaturan yang
+// sekarang berlaku (mis. dari flag atau env) bisa disimpan ke repositori. migrationsDir
+// ditulis relatif terhadap baseDir (folder tempat kancil.json akan disimpan) bila berada di
+// dalamnya. Mode lingkungan sengaja tidak ditulis: production diatur per server lewat
+// KANCIL_ENV, bukan lewat file yang di-commit.
+func (c Config) FileContent(baseDir string) []byte {
+	dir := c.MigrationsDir
+	if baseDir != "" {
+		if rel, err := filepath.Rel(baseDir, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			dir = "./" + filepath.ToSlash(rel)
+		}
+	}
+	b, _ := json.MarshalIndent(map[string]any{
+		"migrationsDir":       dir,
+		"writeMigrationFiles": c.WriteMigrationFiles || c.Env == EnvProduction,
+		"warnRuleDrift":       c.WarnRuleDrift,
+	}, "", "  ")
+	return append(b, '\n')
+}

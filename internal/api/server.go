@@ -101,6 +101,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PATCH /api/admin/settings/schema", s.updateSchemaSettings)
 	admin.HandleFunc("GET /api/admin/migrations/lock", s.migrationLock)
 	admin.HandleFunc("POST /api/admin/migrations/snapshot", s.snapshotMigration)
+	admin.HandleFunc("POST /api/admin/migrations/export", s.exportMigration)
+	admin.HandleFunc("GET /api/admin/settings/schema/export", s.exportSchemaSettings)
 	admin.HandleFunc("GET /api/admin/migrations/rule-drift", s.ruleDrift)
 	admin.HandleFunc("GET /api/admin/migrations/startup-report", s.startupReport)
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)

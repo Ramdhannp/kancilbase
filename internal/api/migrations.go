@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/collections"
@@ -233,4 +234,56 @@ func (s *Server) startupReport(w http.ResponseWriter, r *http.Request) {
 		rep = s.RunStartupCheck(r.Context())
 	}
 	writeJSON(w, http.StatusOK, rep)
+}
+
+// POST /api/admin/migrations/export?mode=preview|download|write&format=json|sql
+// Mengekspor metadata collection dan rule yang belum ada di folder migrasi menjadi satu file
+// migrasi (`kancil migrate snapshot`). preview: hanya isi; download: isi untuk di-commit dan
+// dicatat sudah jalan di database ini (bisa di production); write: ditulis ke folder (dev).
+// format=sql membalas isi file sebagai lampiran .sql.
+func (s *Server) exportMigration(w http.ResponseWriter, r *http.Request) {
+	mode := collections.ExportMode(r.URL.Query().Get("mode"))
+	if mode == "" {
+		mode = collections.ExportPreview
+	}
+	format := r.URL.Query().Get("format")
+	if format != "" && format != "json" && format != "sql" {
+		s.handleError(w, r, &schema.ValidationError{Field: "format", Message: "format harus json atau sql."})
+		return
+	}
+	res, err := s.Collections.Export(r.Context(), s.migrationsDir(), mode)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	if format == "sql" {
+		if res.Empty {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/sql; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+res.File+`"`)
+		_, _ = w.Write([]byte(res.Content))
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// GET /api/admin/settings/schema/export — isi kancil.json dari pengaturan migrasi yang
+// sedang berlaku (folder migrasi, penulisan file otomatis, peringatan drift rule).
+func (s *Server) exportSchemaSettings(w http.ResponseWriter, r *http.Request) {
+	cfg := config.Config{MigrationsDir: s.migrationsDir(), WriteMigrationFiles: s.Collections.Migrations != nil, WarnRuleDrift: true}
+	base := ""
+	if s.Config != nil {
+		cfg = *s.Config
+		if s.Config.ConfigFile != "" {
+			base = filepath.Dir(s.Config.ConfigFile)
+		}
+	}
+	if base == "" {
+		base, _ = os.Getwd()
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+config.DefaultFile+`"`)
+	_, _ = w.Write(cfg.FileContent(base))
 }

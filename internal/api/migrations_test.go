@@ -2,8 +2,12 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,5 +205,59 @@ func TestStartupReportEndpoint(t *testing.T) {
 	}
 	if _, body := e.do("GET", "/api/admin/migrations/startup-report?refresh=true", nil); len(body["ruleDrift"].([]any)) != 1 {
 		t.Errorf("refresh: %v", body)
+	}
+}
+
+func TestExportEndpoints(t *testing.T) {
+	e := newEnv(t)
+	e.svc.Env = "production"
+	e.api.MigrationsDir = t.TempDir()
+	e.do("PATCH", "/api/admin/collections/users/rules", map[string]any{"rules": map[string]any{"view": "id = @request.auth.id"}})
+
+	code, body := e.do("POST", "/api/admin/migrations/export", nil)
+	if code != 200 || body["mode"] != "preview" || body["empty"] != false {
+		t.Fatalf("preview: %d %v", code, body)
+	}
+	if code, _ := e.do("POST", "/api/admin/migrations/export?mode=write", nil); code != 403 {
+		t.Errorf("write in production: %d", code)
+	}
+	if code, _ := e.do("POST", "/api/admin/migrations/export?mode=zip", nil); code != 400 {
+		t.Errorf("bad mode: %d", code)
+	}
+	if code, _ := e.do("POST", "/api/admin/migrations/export?format=xml", nil); code != 400 {
+		t.Errorf("bad format: %d", code)
+	}
+
+	req, _ := http.NewRequest("POST", e.srv.URL+"/api/admin/migrations/export?mode=download&format=sql", nil)
+	req.Header.Set(superuserHeader, "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Disposition"), ".sql") || !strings.Contains(string(b), "-- kancil:metadata") {
+		t.Fatalf("sql download: %d %s %s", resp.StatusCode, resp.Header.Get("Content-Disposition"), b)
+	}
+	// Setelah file di-commit ke folder migrasi, tidak ada lagi yang perlu diekspor.
+	name := strings.TrimSuffix(strings.TrimPrefix(resp.Header.Get("Content-Disposition"), `attachment; filename="`), `"`)
+	if err := os.WriteFile(filepath.Join(e.api.MigrationsDir, name), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.do("POST", "/api/admin/migrations/export", nil); code != 200 || body["empty"] != true {
+		t.Errorf("after download: %d %v", code, body)
+	}
+
+	req, _ = http.NewRequest("GET", e.srv.URL+"/api/admin/settings/schema/export", nil)
+	req.Header.Set(superuserHeader, "1")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&cfg)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || cfg["migrationsDir"] == nil || cfg["warnRuleDrift"] != true || cfg["env"] != nil {
+		t.Errorf("settings export: %d %v", resp.StatusCode, cfg)
 	}
 }

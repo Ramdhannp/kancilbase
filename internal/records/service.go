@@ -127,8 +127,12 @@ func visibleFields(c *schema.Collection) []schema.Field {
 	return out
 }
 
-func selectList(c *schema.Collection) string {
-	fields := visibleFields(c)
+func selectList(c *schema.Collection) string { return selectFields(visibleFields(c)) }
+
+func selectFields(fields []schema.Field) string {
+	if len(fields) == 0 {
+		return "1 AS " + schema.Ident("_") // tidak ada kolom diminta: tetap satu baris per record
+	}
 	cols := make([]string, len(fields))
 	for i, f := range fields {
 		col := schema.Ident(f.Name)
@@ -245,7 +249,8 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 	if err != nil {
 		return nil, err
 	}
-	if err := validateProjection(c, q); err != nil {
+	proj, err := parseProjection(c, q.Fields, q.Expand)
+	if err != nil {
 		return nil, err
 	}
 
@@ -271,7 +276,7 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 			}
 		}
 		rows, err := tx.Query(ctx,
-			`SELECT `+selectList(c)+from+` ORDER BY `+orderBy+` LIMIT `+where.param(1)+` OFFSET `+where.param(2),
+			`SELECT `+selectFields(proj.columns(c, q.Expand))+from+` ORDER BY `+orderBy+` LIMIT `+where.param(1)+` OFFSET `+where.param(2),
 			args...)
 		if err != nil {
 			return err
@@ -282,11 +287,11 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 	if err != nil {
 		return nil, err
 	}
-	if err := s.expand(ctx, c, items, q.Expand, expand); err != nil {
+	if err := s.expand(ctx, c, items, q.Expand, proj, expand); err != nil {
 		return nil, err
 	}
 	for _, it := range items {
-		res.Items = append(res.Items, project(it, q.Fields))
+		res.Items = append(res.Items, proj.apply(it))
 	}
 	if !q.SkipTotal {
 		res.TotalPages = int(math.Ceil(float64(res.TotalItems) / float64(q.PerPage)))
@@ -294,46 +299,19 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 	return res, nil
 }
 
-func validateProjection(c *schema.Collection, q ListQuery) error {
-	visible := map[string]schema.Field{}
-	for _, f := range visibleFields(c) {
-		visible[f.Name] = f
-	}
-	for _, name := range q.Fields {
-		if _, ok := visible[name]; !ok {
-			return &schema.ValidationError{Field: "fields", Message: fmt.Sprintf("Field “%s” tidak ada.", name)}
-		}
-	}
-	for _, name := range q.Expand {
-		if f, ok := visible[name]; !ok || f.Type != schema.FieldRelation {
-			return &schema.ValidationError{Field: "expand", Message: fmt.Sprintf("“%s” bukan field relation.", name)}
-		}
-	}
-	return nil
-}
-
-func project(rec Record, fields []string) Record {
-	if len(fields) == 0 {
-		return rec
-	}
-	out := Record{}
-	for _, f := range fields {
-		out[f] = rec[f]
-	}
-	if e, ok := rec["expand"]; ok {
-		out["expand"] = e
-	}
-	return out
-}
-
 // expand mengisi rec["expand"][field] dengan record relasi (satu query per field relation).
-func (s *Service) expand(ctx context.Context, c *schema.Collection, items []Record, names []string, allow Expander) error {
+func (s *Service) expand(ctx context.Context, c *schema.Collection, items []Record, names []string, proj *projection, allow Expander) error {
 	if len(names) == 0 || len(items) == 0 || allow == nil {
 		return nil
 	}
 	for _, name := range names {
 		f, _ := c.Field(name)
 		target, cond, ok := allow(ctx, f.RelationTo)
+		if target != nil {
+			if err := proj.checkExpandFields(name, target); err != nil {
+				return err
+			}
+		}
 		if !ok || cond.none() {
 			continue // tidak boleh dilihat: relasi tidak di-expand, tanpa error
 		}
@@ -383,20 +361,27 @@ func (s *Service) expand(ctx context.Context, c *schema.Collection, items []Reco
 
 // ---- view ----
 
+// ViewQuery adalah parameter bentuk respons satu record (?fields=, ?expand=).
+type ViewQuery struct {
+	Fields []string
+	Expand []string
+}
+
 // Get mengambil satu record berdasarkan id yang memenuhi where (rule view):
 // SELECT ... WHERE id = $n AND <rule>. Tidak lolos = ErrNotFound (404).
-func (s *Service) Get(ctx context.Context, c *schema.Collection, id string, where Cond, expandNames []string, allow Expander) (Record, error) {
+func (s *Service) Get(ctx context.Context, c *schema.Collection, id string, where Cond, q ViewQuery, allow Expander) (Record, error) {
+	proj, err := parseProjection(c, q.Fields, q.Expand)
+	if err != nil {
+		return nil, err
+	}
 	if !IsUUID(id) {
 		return nil, ErrNotFound
-	}
-	if err := validateProjection(c, ListQuery{Expand: expandNames}); err != nil {
-		return nil, err
 	}
 	if where.none() {
 		return nil, ErrNotFound
 	}
 	rows, err := s.Pool.Query(ctx,
-		`SELECT `+selectList(c)+` FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+where.param(1)+` AND `+where.sql(),
+		`SELECT `+selectFields(proj.columns(c, q.Expand))+` FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+where.param(1)+` AND `+where.sql(),
 		append(append([]any{}, where.Args...), id)...)
 	if err != nil {
 		return nil, err
@@ -408,10 +393,10 @@ func (s *Service) Get(ctx context.Context, c *schema.Collection, id string, wher
 	if len(items) == 0 {
 		return nil, ErrNotFound
 	}
-	if err := s.expand(ctx, c, items, expandNames, allow); err != nil {
+	if err := s.expand(ctx, c, items, q.Expand, proj, allow); err != nil {
 		return nil, err
 	}
-	return items[0], nil
+	return proj.apply(items[0]), nil
 }
 
 // ---- tulis ----
@@ -678,18 +663,20 @@ func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[str
 
 // ValidateShape memeriksa ?fields= dan ?expand= sebelum operasi tulis dijalankan.
 func ValidateShape(c *schema.Collection, fields, expandNames []string) error {
-	return validateProjection(c, ListQuery{Fields: fields, Expand: expandNames})
+	_, err := parseProjection(c, fields, expandNames)
+	return err
 }
 
 // Shape menerapkan ?fields= dan ?expand= pada satu record hasil tulis.
 func (s *Service) Shape(ctx context.Context, c *schema.Collection, rec Record, fields, expandNames []string, allow Expander) (Record, error) {
-	if err := validateProjection(c, ListQuery{Fields: fields, Expand: expandNames}); err != nil {
+	proj, err := parseProjection(c, fields, expandNames)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.expand(ctx, c, []Record{rec}, expandNames, allow); err != nil {
+	if err := s.expand(ctx, c, []Record{rec}, expandNames, proj, allow); err != nil {
 		return nil, err
 	}
-	return project(rec, fields), nil
+	return proj.apply(rec), nil
 }
 
 // Update mengubah sebagian field record.

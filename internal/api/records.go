@@ -209,7 +209,7 @@ func (s *Server) listRecords(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// GET /api/collections/{collection}/records/{id}?expand=
+// GET /api/collections/{collection}/records/{id}?fields=&expand=
 // 404 bila tidak ada atau tidak lolos rule view (keberadaan record tidak bocor).
 func (s *Server) viewRecord(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.collectionFor(w, r)
@@ -221,7 +221,8 @@ func (s *Server) viewRecord(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	rec, err := s.Records.Get(r.Context(), c, r.PathValue("id"), where, splitParam(r.URL.Query().Get("expand")), s.expander(r))
+	q := records.ViewQuery{Fields: splitParam(r.URL.Query().Get("fields")), Expand: splitParam(r.URL.Query().Get("expand"))}
+	rec, err := s.Records.Get(r.Context(), c, r.PathValue("id"), where, q, s.expander(r))
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -286,7 +287,7 @@ func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c *schema.Col
 		return
 	}
 	if where, err := s.readCond(r, c, c.Rules.View, ""); err == nil {
-		if _, err := s.Records.Get(r.Context(), c, r.PathValue("id"), where, nil, nil); err == nil {
+		if _, err := s.Records.Get(r.Context(), c, r.PathValue("id"), where, records.ViewQuery{Fields: []string{"id"}}, nil); err == nil {
 			s.handleError(w, r, errRuleDenied)
 			return
 		}

@@ -106,7 +106,7 @@ func TestListViewRules(t *testing.T) {
 		t.Fatalf("hidden in filter: %d", code)
 	}
 
-	// View: milik sendiri 200, milik orang lain 404, anonim 404.
+	// View: milik sendiri 200, milik orang lain 404, anonim 401 (rule bergantung login).
 	_, all := e.do("GET", listPath("owner = '"+bob+"'"), nil)
 	bobPost := all["items"].([]any)[0].(map[string]any)["id"].(string)
 	if code, _ := e.as(bob, "GET", "/api/collections/posts/records/"+bobPost, nil); code != 200 {
@@ -115,7 +115,7 @@ func TestListViewRules(t *testing.T) {
 	if code, _ := e.as(alice, "GET", "/api/collections/posts/records/"+bobPost, nil); code != 404 {
 		t.Fatalf("alice view bob's: %d", code)
 	}
-	if code, _ := e.anon("GET", "/api/collections/posts/records/"+bobPost, nil); code != 404 {
+	if code, _ := e.anon("GET", "/api/collections/posts/records/"+bobPost, nil); code != 401 {
 		t.Fatalf("anon view: %d", code)
 	}
 

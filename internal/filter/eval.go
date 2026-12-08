@@ -165,6 +165,9 @@ func (ev *evaluator) compare(c Compare) (bool, error) {
 	if strings.HasPrefix(op, "?") {
 		return false, ErrUnsupported
 	}
+	if res, fixed := anonAuthCompare(c, ev.cp.ctx); fixed {
+		return res, nil
+	}
 	l, err := ev.operand(c.Left)
 	if err != nil {
 		return false, err

@@ -1,11 +1,12 @@
-import { useState } from "react";
-import { AlertTriangle, CheckCircle2, Eye, FileStack, Menu, Search } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, CheckCircle2, Eye, FileStack, Loader2, Menu, RefreshCw, Search, ServerCrash } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { MigrationPreview } from "@/components/MigrationPreview";
 import { MigrationStatusBadge } from "@/components/MigrationStatus";
 import { SchemaModeSettings } from "@/components/SchemaModeSettings";
 import { SnapshotPanel } from "@/components/SnapshotPanel";
 import type { SchemaSettings } from "@/lib/schemaMode";
+import { fetchMigrationsStatus, migrationsLoaded, type MigrationsLoad } from "@/lib/migrationsApi";
 import { Button } from "@/components/ui/button";
 import { MIGRATIONS_DIR, type Migration, type MigrationStatus } from "@/data/migrations";
 import { Badge } from "@/components/ui/badge";
@@ -55,6 +56,20 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
   const env = settings.env;
   const [preview, setPreview] = useState<Migration[] | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  // Muat daftar: kerangka saat pertama dibuka, galat dengan tombol coba lagi.
+  const [load, setLoad] = useState<"loading" | MigrationsLoad>(() => (migrationsLoaded() ? { ok: true } : "loading"));
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (migrationsLoaded() && attempt === 0) return;
+    let alive = true;
+    setLoad("loading");
+    fetchMigrationsStatus()
+      .catch((): MigrationsLoad => ({ ok: false, message: "Server tidak terjangkau.", detail: "Daftar migrasi tidak bisa dimuat. Periksa koneksimu, lalu coba lagi." }))
+      .then((r) => alive && setLoad(r));
+    return () => {
+      alive = false;
+    };
+  }, [attempt]);
 
   function run(files: string[], opts: { force: boolean }) {
     const at = new Date().toISOString();
@@ -71,6 +86,10 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
     .filter((m) => filter === "all" || m.status === filter)
     .filter((m) => !q || m.file.toLowerCase().includes(q) || m.summary.toLowerCase().includes(q) || m.collections.some((c) => c.includes(q)));
   const problems = count("drift") + count("missing");
+  const lastApplied = items
+    .filter((m) => m.status === "applied" || m.status === "drift")
+    .filter((m) => m.appliedAt)
+    .sort((a, b) => (b.appliedAt ?? "").localeCompare(a.appliedAt ?? ""))[0];
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -128,6 +147,38 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
         <div className="min-h-0 flex-1 overflow-auto p-4">
           <SchemaModeSettings settings={settings} onChange={onSettingsChange} />
         </div>
+      ) : load === "loading" ? (
+        <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4" role="status" aria-label="Memuat daftar migrasi" aria-busy="true">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="h-[74px] animate-pulse rounded-lg border border-border bg-surface" />
+            ))}
+          </div>
+          <div className="space-y-px overflow-hidden rounded-lg border border-border bg-surface">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div key={i} className="flex items-center gap-4 px-4 py-3.5">
+                <div className="h-3.5 w-56 animate-pulse rounded bg-surface-muted" />
+                <div className="ml-auto h-3.5 w-20 animate-pulse rounded bg-surface-muted" />
+              </div>
+            ))}
+          </div>
+          <p className="flex items-center justify-center gap-2 text-xs text-fg-muted">
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            Memuat daftar migrasi…
+          </p>
+        </div>
+      ) : !load.ok ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <div role="alert" className="mx-auto mt-8 max-w-md space-y-3 rounded-lg border border-danger/30 bg-danger-soft p-5 text-center">
+            <ServerCrash className="mx-auto size-6 text-danger" aria-hidden="true" />
+            <p className="text-sm font-semibold text-danger">{load.message}</p>
+            <p className="text-xs text-danger">{load.detail}</p>
+            <Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>
+              <RefreshCw aria-hidden="true" />
+              Coba lagi
+            </Button>
+          </div>
+        </div>
       ) : (
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
         <p className="max-w-3xl text-[13px] text-fg-muted">
@@ -135,6 +186,13 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
             ? "Setiap perubahan skema dari admin UI ditulis sebagai file migrasi (DDL + diff metadata _collections). Commit foldernya, lalu jalankan kancil migrate up saat deploy."
             : "Perubahan skema dari UI dimatikan di production. Jalankan migrasi lewat CLI; advisory lock memastikan hanya satu instance yang menjalankannya."}
         </p>
+
+        {lastApplied && (
+          <p className="text-xs text-fg-muted">
+            Skema terakhir diubah oleh <span className="font-mono text-fg">{lastApplied.file}</span> pada <time dateTime={lastApplied.appliedAt ?? undefined}>{fmt.format(new Date(lastApplied.appliedAt!))}</time> UTC · total{" "}
+            <span className="font-mono text-fg">{items.length}</span> file
+          </p>
+        )}
 
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <SummaryCard label="Sudah jalan" value={count("applied")} tone="text-primary" active={filter === "applied"} onClick={() => setFilter(filter === "applied" ? "all" : "applied")} />
@@ -168,7 +226,9 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
             <h2 id="migrations-title" className="text-sm font-semibold">
               File migrasi
             </h2>
-            <span className="font-mono text-xs text-fg-muted">{visible.length}</span>
+            <span className="font-mono text-xs text-fg-muted" role="status" aria-label={`${visible.length} migrasi ditampilkan`}>
+              {visible.length}
+            </span>
             <div className="flex flex-wrap gap-1" role="group" aria-label="Saring status">
               {FILTERS.map((f) => (
                 <button
@@ -267,7 +327,26 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
                 {visible.length === 0 && (
                   <tr>
                     <td colSpan={5} className="px-4 py-8 text-center text-xs text-fg-muted">
-                      Tidak ada migrasi yang cocok.
+                      {items.length === 0 ? (
+                        <>
+                          Belum ada file migrasi di <span className="font-mono">{MIGRATIONS_DIR}</span>.{" "}
+                          {env === "dev" ? "File pertama dibuat otomatis saat kamu membuat collection dari admin UI." : "Jalankan kancil migrate up setelah folder migrations/ ikut ter-deploy."}
+                        </>
+                      ) : (
+                        <>
+                          Tidak ada migrasi yang cocok.{" "}
+                          <button
+                            type="button"
+                            className="font-medium text-primary underline underline-offset-2"
+                            onClick={() => {
+                              setFilter("all");
+                              setQuery("");
+                            }}
+                          >
+                            Hapus penyaring
+                          </button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 )}

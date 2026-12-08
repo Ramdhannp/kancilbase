@@ -204,7 +204,7 @@ export default function App() {
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
   const [hookRuns, setHookRuns] = useState<HookExecution[]>(hookExecutions);
   const [reloadLog, setReloadLog] = useState<ReloadEvent[]>(reloadEvents);
-  const [migrationItems, setMigrationItems] = useState<Migration[]>(initialMigrations);
+  const [migrationItems, setMigrationItems] = useState<Migration[]>(() => (new URLSearchParams(window.location.search).get("migrations") === "empty" ? [] : initialMigrations));
   // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
   const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>(initialCollections);
   const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(defaultSchemaSettings);

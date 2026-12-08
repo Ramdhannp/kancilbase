@@ -16,8 +16,24 @@ export const MAIL_WINDOW_S = 15 * 60;
 export const MAIL_MAX_PER_EMAIL = 3;
 export const MAIL_MAX_PER_IP = 10;
 
-/** Akun users (bukan superuser) yang dikenal tiruan, selain superuser di lib/auth. */
-const DEMO_USERS = ["rani@contoh.id", "marco@contoh.id"];
+/** Akun collection `users` tiruan (selain superuser di lib/auth); di server: record `users` dengan password_hash argon2id. */
+export interface MockUser {
+  id: string;
+  name: string;
+  email: string;
+  password: string;
+  createdAt: string;
+}
+
+const USERS_KEY = "kb_mock_users";
+const SEED_USERS: MockUser[] = [
+  { id: "usr_rani", name: "Rani Putri", email: "rani@contoh.id", password: "passwordRani1", createdAt: "2026-11-02T08:00:00.000Z" },
+  { id: "usr_marco", name: "Marco Santoso", email: "marco@contoh.id", password: "passwordMarco1", createdAt: "2026-11-05T08:00:00.000Z" },
+];
+
+export function readUsers(): MockUser[] {
+  return read<MockUser[]>(USERS_KEY, SEED_USERS);
+}
 
 interface StoredToken {
   token: string;
@@ -92,7 +108,7 @@ function randomToken() {
 }
 
 function accountExists(email: string): boolean {
-  return superuserEmails().includes(email) || DEMO_USERS.includes(email);
+  return superuserEmails().includes(email) || readUsers().some((u) => u.email === email);
 }
 
 const hits = new Map<string, number[]>();
@@ -126,6 +142,24 @@ export interface MailError {
 
 export type MailRequestResult = { ok: true } | { ok: false; error: MailError };
 
+/** Buat token + email di kotak surat demo (di server: simpan hash token di _auth_tokens, kirim lewat SMTP). */
+function issueMail(type: TokenType, address: string, now: number) {
+  const token = randomToken();
+  const tokens = read<StoredToken[]>(TOKENS_KEY, []);
+  tokens.push({ token, type, email: address, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + TOKEN_TTL_MS[type]).toISOString() });
+  write(TOKENS_KEY, tokens);
+  const route = type === "password_reset" ? "reset" : "verify";
+  const mail: MockMail = {
+    id: `mail_${token}`,
+    to: address,
+    type,
+    subject: type === "password_reset" ? "Reset password KancilBase" : "Verifikasi email KancilBase",
+    link: `#/auth/${route}?token=${token}`,
+    at: new Date(now).toISOString(),
+  };
+  write(MAILBOX_KEY, [mail, ...readMailbox()].slice(0, 10));
+}
+
 async function requestMail(type: TokenType, email: string, now: number): Promise<MailRequestResult> {
   await wait(600);
   const address = email.trim().toLowerCase();
@@ -139,22 +173,7 @@ async function requestMail(type: TokenType, email: string, now: number): Promise
     return { ok: false, error: { status: 429, message: "Terlalu banyak permintaan. Coba lagi nanti.", retryAfter } };
   }
   // Respons sama untuk akun yang ada maupun tidak: keberadaan akun tidak bisa ditebak.
-  if (accountExists(address)) {
-    const token = randomToken();
-    const tokens = read<StoredToken[]>(TOKENS_KEY, []);
-    tokens.push({ token, type, email: address, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + TOKEN_TTL_MS[type]).toISOString() });
-    write(TOKENS_KEY, tokens);
-    const route = type === "password_reset" ? "reset" : "verify";
-    const mail: MockMail = {
-      id: `mail_${token}`,
-      to: address,
-      type,
-      subject: type === "password_reset" ? "Reset password KancilBase" : "Verifikasi email KancilBase",
-      link: `#/auth/${route}?token=${token}`,
-      at: new Date(now).toISOString(),
-    };
-    write(MAILBOX_KEY, [mail, ...readMailbox()].slice(0, 10));
-  }
+  if (accountExists(address)) issueMail(type, address, now);
   return { ok: true };
 }
 
@@ -166,6 +185,69 @@ export function requestPasswordReset(email: string, now = Date.now()) {
 /** POST .../request-verification (tiruan): kirim ulang email verifikasi. */
 export function requestVerification(email: string, now = Date.now()) {
   return requestMail("verification", email, now);
+}
+
+// ---- Pendaftaran ----
+
+const SIGNUP_KEY = "kb_mock_signup";
+export const NAME_MIN = 2;
+export const NAME_MAX = 80;
+
+/** Pendaftaran terbuka bila rule create collection `users` publik (@public); demo: ?signup=off. */
+export function signupOpen(): boolean {
+  if (new URLSearchParams(window.location.search).get("signup") === "off") return false;
+  return read<string>(SIGNUP_KEY, "on") !== "off";
+}
+
+export function setSignupOpen(on: boolean) {
+  write(SIGNUP_KEY, on ? "on" : "off");
+}
+
+export type SignupField = "name" | "email" | "password" | "confirm";
+export type SignupFields = Partial<Record<SignupField, string>>;
+
+/** Validasi sisi klien (server memvalidasi ulang): dipakai saat blur dan saat kirim. */
+export function validateSignup(v: { name: string; email: string; password: string; confirm: string }): SignupFields {
+  const f: SignupFields = {};
+  const name = v.name.trim();
+  if (!name) f.name = "Nama wajib diisi.";
+  else if (name.length < NAME_MIN) f.name = `Nama minimal ${NAME_MIN} karakter.`;
+  else if (name.length > NAME_MAX) f.name = `Nama maksimal ${NAME_MAX} karakter.`;
+  const email = v.email.trim();
+  if (!email) f.email = "Email wajib diisi.";
+  else if (!EMAIL_RE.test(email)) f.email = "Format email tidak valid.";
+  const check = checkPassword(v.password, email);
+  if (!v.password) f.password = "Password wajib diisi.";
+  else if (check.issues.length) f.password = check.issues[0];
+  if (!f.password && v.password !== v.confirm) f.confirm = "Konfirmasi password tidak sama.";
+  return f;
+}
+
+export type SignupResult =
+  | { ok: true; user: Pick<MockUser, "id" | "name" | "email">; verification: "sent" | "unavailable" }
+  | { ok: false; error: { status: 400 | 403 | 429; code?: "signup_closed"; message: string; fields?: SignupFields; retryAfter?: number } };
+
+/** POST /api/collections/users/records (tiruan): daftar akun baru, lalu kirim email verifikasi bila SMTP aktif. */
+export async function signUp(v: { name: string; email: string; password: string; confirm: string }, now = Date.now()): Promise<SignupResult> {
+  await wait(700);
+  if (!signupOpen()) {
+    return { ok: false, error: { status: 403, code: "signup_closed", message: "Pendaftaran ditutup. Minta admin membuatkan akun." } };
+  }
+  const fields = validateSignup(v);
+  const address = v.email.trim().toLowerCase();
+  // Duplikat dilaporkan terang-terangan pada pendaftaran (unique index pada email); jalur reset tetap seragam.
+  if (!fields.email && accountExists(address)) fields.email = "Email ini sudah terdaftar. Masuk, atau reset password bila lupa.";
+  if (Object.keys(fields).length) return { ok: false, error: { status: 400, message: "Periksa kembali isian form.", fields } };
+  const retryAfter = throttle(`signup:${address}`, now);
+  if (retryAfter !== null) return { ok: false, error: { status: 429, message: "Terlalu banyak percobaan daftar. Coba lagi nanti.", retryAfter } };
+  const user: MockUser = { id: `usr_${Math.random().toString(36).slice(2, 8)}`, name: v.name.trim(), email: address, password: v.password, createdAt: new Date(now).toISOString() };
+  write(USERS_KEY, [...readUsers(), user]);
+  let verification: "sent" | "unavailable" = "unavailable";
+  if (smtpConfigured()) {
+    issueMail("verification", address, now);
+    verification = "sent";
+  }
+  return { ok: true, user: { id: user.id, name: user.name, email: user.email }, verification };
 }
 
 // ---- Token ----
@@ -232,11 +314,11 @@ export function isVerified(email: string): boolean {
 
 // ---- Rute hash ----
 
-export type AuthRoute = { view: "forgot" | "reset" | "verify"; token: string; email: string };
+export type AuthRoute = { view: "forgot" | "reset" | "verify" | "register"; token: string; email: string };
 
 /** `#/auth/forgot`, `#/auth/reset?token=…`, `#/auth/verify?token=…`; bukan rute auth → null. */
 export function authRouteFromHash(hash: string): AuthRoute | null {
-  const m = /^#\/auth\/(forgot|reset|verify)(?:\?(.*))?$/.exec(hash);
+  const m = /^#\/auth\/(forgot|reset|verify|register)(?:\?(.*))?$/.exec(hash);
   if (!m) return null;
   const q = new URLSearchParams(m[2] ?? "");
   return { view: m[1] as AuthRoute["view"], token: q.get("token") ?? "", email: q.get("email") ?? "" };

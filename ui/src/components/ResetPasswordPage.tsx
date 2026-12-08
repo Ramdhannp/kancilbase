@@ -5,10 +5,9 @@ import { Input } from "@/components/ui/input";
 import { AuthShell, Notice } from "@/components/AuthShell";
 import { DevMailbox } from "@/components/DevMailbox";
 import { confirmPasswordReset, goToLogin, inspectToken, type TokenState } from "@/lib/accountAuth";
-import { checkPassword, MIN_PASSWORD } from "@/lib/auth";
+import { checkPassword } from "@/lib/auth";
+import { PasswordMeter } from "@/components/PasswordMeter";
 import { cn } from "@/lib/utils";
-
-const BAR_TONE = ["bg-danger", "bg-danger", "bg-accent", "bg-primary", "bg-primary"];
 
 const DEAD_LINK: Record<"expired" | "used" | "invalid", { title: string; body: string }> = {
   expired: { title: "Tautan sudah kedaluwarsa", body: "Tautan reset hanya berlaku 60 menit. Minta tautan baru." },
@@ -132,23 +131,7 @@ export function ResetPasswordPage({ env, token }: { env: "dev" | "production"; t
               {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
             </button>
           </div>
-          <div id="reset-password-help" className="space-y-1">
-            {password && (
-              <div className="flex items-center gap-2">
-                <div className="flex flex-1 gap-1" aria-hidden="true">
-                  {[0, 1, 2, 3].map((i) => (
-                    <span key={i} className={cn("h-1 flex-1 rounded-full", i < check.score ? BAR_TONE[check.score] : "bg-surface-muted")} />
-                  ))}
-                </div>
-                <span className="w-20 text-right text-[11px] text-fg-muted">{check.label}</span>
-              </div>
-            )}
-            {fields.password ? (
-              <p className="text-xs text-danger">{fields.password}</p>
-            ) : (
-              <p className="text-xs text-fg-muted">{password && check.issues.length ? check.issues[0] : `Minimal ${MIN_PASSWORD} karakter.`}</p>
-            )}
-          </div>
+          <PasswordMeter id="reset-password-help" password={password} check={check} error={fields.password} />
         </div>
         <div className="space-y-1.5">
           <label htmlFor="reset-confirm" className="text-[13px] font-medium">

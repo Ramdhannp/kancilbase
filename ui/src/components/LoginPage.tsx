@@ -203,6 +203,12 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
             </a>{" "}
             Atau buat ulang lewat CLI di server: <code className="rounded-sm bg-surface-muted px-1 py-0.5 font-mono text-fg">kancil superuser create</code>
           </p>
+          <p>
+            Pengguna aplikasi?{" "}
+            <a href="#/auth/register" className="font-medium text-primary underline underline-offset-2">
+              Daftar akun
+            </a>
+          </p>
           {env === "dev" && (
             <p className="rounded-md border border-dashed border-border px-3 py-2">
               Data tiruan: <span className="font-mono text-fg">{DEMO_CREDENTIALS.email}</span> / <span className="font-mono text-fg">{DEMO_CREDENTIALS.password}</span>

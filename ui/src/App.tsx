@@ -19,6 +19,7 @@ import { LoginPage } from "@/components/LoginPage";
 import { SetupPage } from "@/components/SetupPage";
 import { ForgotPasswordPage } from "@/components/ForgotPasswordPage";
 import { ResetPasswordPage } from "@/components/ResetPasswordPage";
+import { RegisterPage } from "@/components/RegisterPage";
 import { VerifyEmailPage } from "@/components/VerifyEmailPage";
 import { authRouteFromHash, type AuthRoute } from "@/lib/accountAuth";
 import { loadSession, logout, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
@@ -252,6 +253,7 @@ export default function App() {
 
   if (authRoute) {
     const env = schemaSettings.env;
+    if (authRoute.view === "register") return <RegisterPage env={env} />;
     if (authRoute.view === "forgot") return <ForgotPasswordPage env={env} initialEmail={authRoute.email} />;
     if (authRoute.view === "reset") return <ResetPasswordPage env={env} token={authRoute.token} />;
     return <VerifyEmailPage env={env} token={authRoute.token} initialEmail={authRoute.email} />;

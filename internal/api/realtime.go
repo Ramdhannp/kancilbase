@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Ramdhannp/kancilbase/internal/auth"
 	"github.com/Ramdhannp/kancilbase/internal/filter"
 	"github.com/Ramdhannp/kancilbase/internal/realtime"
 	"github.com/Ramdhannp/kancilbase/internal/records"
@@ -36,15 +38,9 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 	}
 	topics, err := s.Realtime.ParseTopics(r.Context(), r.URL.Query().Get("topics"))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error(), map[string]any{"topics": err.Error()})
+		writeTopicError(w, err)
 		return
 	}
-	if !s.precheckTopics(w, r, topics) {
-		return
-	}
-	rc := http.NewResponseController(w)
-	_ = rc.SetWriteDeadline(time.Time{}) // stream panjang: lepas batas waktu tulis server
-
 	auth := realtime.Auth{Superuser: s.superuser(r)}
 	if rec := s.authRecord(r); rec != nil {
 		auth.Record = rec
@@ -53,7 +49,33 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 			auth.Collection = "users"
 		}
 	}
-	client := s.Realtime.Subscribe(r.Context(), auth, topics, clientIP(r), r.UserAgent())
+	// Last-Event-ID dari EventSource (header otomatis saat sambung ulang) atau ?lastEventId=.
+	raw := firstNonEmpty(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("lastEventId"))
+	lastID, _ := strconv.ParseInt(raw, 10, 64)
+	if !s.precheckTopics(w, r, topics, s.deletedWhileAway(r, auth, lastID)) {
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{}) // stream panjang: lepas batas waktu tulis server
+
+	// Stream terikat ke sesi pemanggilnya: berakhir saat access token habis atau sesi dicabut.
+	bound := s.bindStream(r)
+	client, err := s.Realtime.Subscribe(r.Context(), auth, topics, clientIP(r), r.UserAgent())
+	if err != nil {
+		var topicErr *realtime.TopicError
+		if errors.As(err, &topicErr) {
+			writeTopicError(w, err)
+			return
+		}
+		var lim *realtime.ErrAnonLimit
+		if errors.As(err, &lim) {
+			w.Header().Set("Retry-After", "30")
+			writeError(w, http.StatusTooManyRequests, lim.Error(), map[string]any{"code": "realtime_anon_limit", "perIp": lim.PerIP, "limit": lim.Limit})
+			return
+		}
+		s.handleError(w, r, err)
+		return
+	}
 	defer s.Realtime.Unsubscribe(client)
 
 	h := w.Header()
@@ -65,7 +87,7 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 
 	hello, _ := json.Marshal(map[string]any{"clientId": client.ID, "topics": topics, "heartbeatMs": s.Realtime.HeartbeatInterval().Milliseconds()})
 	// retry: jeda sambung ulang otomatis EventSource bila koneksi putus.
-	if _, err := fmt.Fprintf(w, "retry: %d\n", reconnectDelay.Milliseconds()); err != nil {
+	if _, err := fmt.Fprintf(w, "retry: %d\n", retryHint().Milliseconds()); err != nil {
 		return
 	}
 	if writeSSE(w, realtime.Message{Event: "connect", Data: hello}) != nil || rc.Flush() != nil {
@@ -74,8 +96,7 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 	// Sambung ulang: kirim event yang terlewat sejak Last-Event-ID (header otomatis dari
 	// EventSource, atau ?lastEventId=), lalu lanjut live tanpa duplikat.
 	replayed := map[int64]bool{} // id yang sudah terkirim lewat replay
-	raw := firstNonEmpty(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("lastEventId"))
-	if lastID, err := strconv.ParseInt(raw, 10, 64); err == nil && lastID > 0 {
+	if lastID > 0 {
 		msgs, complete, err := s.Realtime.Replay(r.Context(), client, lastID)
 		if err != nil {
 			s.logger().Error("realtime: replay gagal", "err", err)
@@ -109,9 +130,23 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 	}
 	ticker := time.NewTicker(s.Realtime.HeartbeatInterval())
 	defer ticker.Stop()
+	var expiry <-chan time.Time // nil (tidak pernah menyala) untuk stream anonim
+	if bound != nil {
+		timer := time.NewTimer(time.Until(bound.expires))
+		defer timer.Stop()
+		expiry = timer.C
+	}
+	end := func(reason string) {
+		data, _ := json.Marshal(map[string]string{"reason": reason})
+		_ = writeSSE(w, realtime.Message{Event: "disconnect", Data: data})
+		_ = rc.Flush()
+	}
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-expiry:
+			end("token_expired")
 			return
 		case <-client.Done():
 			// Kirim dulu event yang sudah antre (mis. event delete sebelum langganan berakhir).
@@ -148,11 +183,57 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ticker.C:
+			if bound != nil {
+				if reason := s.streamEnded(r.Context(), bound, time.Now()); reason != "" {
+					end(reason)
+					return
+				}
+			}
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil || rc.Flush() != nil {
 				return
 			}
 		}
 	}
+}
+
+// streamBinding mengikat stream SSE ke access token dan sesi pemanggil. Tanpanya, koneksi yang sudah
+// terbuka tetap menerima event dengan identitas saat sambung walau pengguna logout, sesinya dicabut,
+// akunnya dihapus, atau token-nya habis.
+type streamBinding struct {
+	sessionID string
+	expires   time.Time
+}
+
+// bindStream nil untuk stream anonim, atau bila identitas tidak berasal dari access token (mode callback).
+func (s *Server) bindStream(r *http.Request) *streamBinding {
+	if !s.jwtMode() || r.Header.Get("Authorization") == "" {
+		return nil
+	}
+	claims, err := s.bearerClaims(r)
+	if err != nil {
+		return nil
+	}
+	return &streamBinding{sessionID: claims.SessionID, expires: time.Unix(claims.ExpiresAt, 0)}
+}
+
+// streamEnded alasan stream harus diakhiri ("" = masih berlaku): "token_expired" bila access token
+// habis, "session_revoked" bila sesinya dicabut, kedaluwarsa, atau hilang (akun dihapus). Galat
+// database sesaat tidak memutus stream.
+func (s *Server) streamEnded(ctx context.Context, b *streamBinding, now time.Time) string {
+	if !now.Before(b.expires) {
+		return "token_expired"
+	}
+	_, err := auth.GetSession(ctx, s.Pool, b.sessionID, now)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, auth.ErrSessionNotFound), errors.Is(err, auth.ErrSessionRevoked), errors.Is(err, auth.ErrSessionExpired):
+		return "session_revoked"
+	}
+	if ctx.Err() == nil {
+		s.logger().Warn("realtime: gagal memeriksa sesi stream", "err", err)
+	}
+	return ""
 }
 
 func firstNonEmpty(xs ...string) string {
@@ -164,19 +245,30 @@ func firstNonEmpty(xs ...string) string {
 	return ""
 }
 
-// reconnectDelay jeda sambung ulang yang disarankan ke EventSource.
+// reconnectDelay jeda sambung ulang yang disarankan ke EventSource (nilai tengah).
 const reconnectDelay = 3 * time.Second
+
+// retryHint jeda sambung ulang untuk satu koneksi: reconnectDelay ±50% acak. Setelah server
+// restart ribuan klien putus bersamaan; jeda yang sama membuat mereka kembali bersamaan juga
+// (dan bisa menabrak batas koneksi anonim). Sebaran acak meratakan lonjakan itu.
+func retryHint() time.Duration {
+	return reconnectDelay/2 + time.Duration(rand.Int64N(int64(reconnectDelay)))
+}
 
 // precheckTopics menolak langganan yang pasti tidak pernah menerima event: rule view collection
 // menolak tanpa syarat data (rule kosong → 403) atau butuh login (→ 401). Rule bersyarat
 // (mis. owner = @request.auth.id) tetap boleh; penyaringan per event dilakukan broker.
 // Topik per record ("posts/<id>") juga mensyaratkan record itu ada dan terlihat oleh pemanggil
 // saat berlangganan; bila tidak → 404, sama dengan GET record (keberadaan tidak bocor).
-func (s *Server) precheckTopics(w http.ResponseWriter, r *http.Request, topics []string) bool {
+//
+// deletedAway (boleh nil) memberi tahu bahwa record topik sudah dihapus selagi klien terputus dan
+// klien ini boleh melihat event delete-nya: topik itu tetap diterima supaya replay mengantar event
+// delete (dan stream ditutup "record_deleted") alih-alih 404 yang membuat klien tidak pernah tahu.
+func (s *Server) precheckTopics(w http.ResponseWriter, r *http.Request, topics []string, deletedAway func(collection, id string) bool) bool {
 	checked := map[string]bool{}
 	for _, t := range topics {
 		name, id, isRecord := strings.Cut(t, "/")
-		if isRecord && !s.recordVisible(w, r, name, id) {
+		if isRecord && !s.recordVisible(w, r, name, id, deletedAway) {
 			return false
 		}
 		if checked[name] {
@@ -186,6 +278,12 @@ func (s *Server) precheckTopics(w http.ResponseWriter, r *http.Request, topics [
 		c, err := s.Collections.Lookup(r.Context(), name)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("Collection %q tidak ditemukan.", name), nil)
+			return false
+		}
+		if hidden := s.rules().HiddenFields(c, c.Rules.View); len(hidden) > 0 && !s.superuser(r) {
+			writeError(w, http.StatusForbidden, fmt.Sprintf(
+				"Rule view collection %q membaca field hidden (%s), jadi realtime hanya untuk superuser. Ubah rule agar tidak memakainya, atau ambil data lewat REST.",
+				name, strings.Join(hidden, ", ")), map[string]any{"code": "realtime_hidden_rule", "fields": hidden})
 			return false
 		}
 		var args filter.Args
@@ -202,7 +300,7 @@ func (s *Server) precheckTopics(w http.ResponseWriter, r *http.Request, topics [
 }
 
 // recordVisible memeriksa record topik lewat jalur yang sama dengan GET record (rule view).
-func (s *Server) recordVisible(w http.ResponseWriter, r *http.Request, collection, id string) bool {
+func (s *Server) recordVisible(w http.ResponseWriter, r *http.Request, collection, id string, deletedAway func(collection, id string) bool) bool {
 	c, err := s.Collections.Lookup(r.Context(), collection)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Collection %q tidak ditemukan.", collection), nil)
@@ -217,10 +315,33 @@ func (s *Server) recordVisible(w http.ResponseWriter, r *http.Request, collectio
 			s.handleError(w, r, err)
 			return false
 		}
+		if deletedAway != nil && deletedAway(collection, id) {
+			return true
+		}
 		writeError(w, http.StatusNotFound, fmt.Sprintf("Record untuk topik %s/%s tidak ditemukan.", collection, id), nil)
 		return false
 	}
 	return true
+}
+
+// deletedWhileAway nil bila klien tidak menyambung ulang (tanpa Last-Event-ID). Selain itu: true bila
+// record dihapus setelah event terakhir yang diterima klien DAN event delete-nya (snapshot) lolos rule
+// view untuk klien ini, sehingga keberadaan record yang tidak boleh dilihat klien tetap tidak bocor.
+func (s *Server) deletedWhileAway(r *http.Request, a realtime.Auth, lastID int64) func(collection, id string) bool {
+	if lastID <= 0 {
+		return nil
+	}
+	return func(collection, id string) bool {
+		ev, err := s.Realtime.DeleteSince(r.Context(), collection, id, lastID)
+		if err != nil || ev == nil {
+			if err != nil {
+				s.logger().Error("realtime: cek delete gagal", "err", err)
+			}
+			return false
+		}
+		allowed, err := s.RealtimeAuthorizer(r.Context(), ev, map[string]realtime.Auth{a.Key(): a})
+		return err == nil && allowed[a.Key()]
+	}
 }
 
 func writeSSE(w http.ResponseWriter, m realtime.Message) error {
@@ -266,10 +387,17 @@ func (s *Server) RealtimeAuthorizer(ctx context.Context, ev *realtime.Event, gro
 		return out, nil // collection sudah dihapus: tidak ada yang menerima
 	}
 	ev.Data = records.Snapshot(c, ev.Data)
+	// Rule view yang membaca field hidden tidak bisa dinilai dari snapshot (field hidden tidak pernah
+	// ditulis ke outbox): hasilnya akan menyimpang dari REST, bahkan membuka event yang REST sembunyikan
+	// (mis. secret != "x"). Tolak untuk selain superuser.
+	hiddenRule := len(s.rules().HiddenFields(c, c.Rules.View)) > 0
 	var snapshot []byte
 	for key, a := range groups {
 		if a.Superuser {
 			out[key] = true
+			continue
+		}
+		if hiddenRule {
 			continue
 		}
 		req := rules.Request{Auth: a.Record, Ctx: filter.Context{Auth: a.Record, Now: time.Now()}}
@@ -300,4 +428,15 @@ func (s *Server) RealtimeAuthorizer(ctx context.Context, ev *realtime.Event, gro
 		out[key] = ok
 	}
 	return out, nil
+}
+
+// writeTopicError menjawab 400 untuk topik tidak valid atau melebihi batas per koneksi. Pelanggaran
+// batas membawa code "realtime_topic_limit" dan "limit" supaya klien bisa memecah langganannya.
+func writeTopicError(w http.ResponseWriter, err error) {
+	data := map[string]any{"topics": err.Error()}
+	var te *realtime.TopicError
+	if errors.As(err, &te) && te.Limit > 0 {
+		data["code"], data["limit"] = "realtime_topic_limit", te.Limit
+	}
+	writeError(w, http.StatusBadRequest, err.Error(), data)
 }

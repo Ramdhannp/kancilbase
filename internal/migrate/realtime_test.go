@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/schema"
 	"github.com/Ramdhannp/kancilbase/internal/testutil"
 )
 
@@ -192,5 +193,84 @@ func TestRealtimeSchemaShape(t *testing.T) {
 		if _, err := pool.Exec(ctx, bad); err == nil {
 			t.Errorf("harus ditolak: %s", bad)
 		}
+	}
+}
+
+// Migrasi berbasis file menimpa _collections.fields tanpa lewat service collections: nilai field
+// yang menjadi hidden atau hilang tetap harus dibuang dari event realtime lama, dan outbox ikut
+// rename/hapus collection.
+func TestApplyMetadataScrubsOutbox(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewDB(t)
+	if _, err := migrate.Up(ctx, pool, migrate.System()); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO _collections (name, type, fields) VALUES ('posts', 'base', $1)`,
+		`[{"name":"title","type":"text"},{"name":"note","type":"text"},{"name":"views","type":"number"}]`)
+	exec(`INSERT INTO _realtime_outbox (collection, record_id, action, data)
+		VALUES ('posts', gen_random_uuid(), 'create', '{"title":"rahasia","note":"n","views":1}'),
+		       ('lain',  gen_random_uuid(), 'create', '{"title":"aman","note":"n"}')`)
+	data := func(collection string) string {
+		t.Helper()
+		var s string
+		if err := pool.QueryRow(ctx, `SELECT data::text FROM _realtime_outbox WHERE collection = $1`, collection).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	apply := func(m migrate.MetaChange) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := migrate.ApplyMetadata(ctx, tx, []migrate.MetaChange{m}); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// title menjadi hidden, note dihapus, views tetap.
+	apply(migrate.MetaChange{Collection: "posts", Op: migrate.OpUpdate, After: &migrate.CollectionState{Fields: []schema.Field{
+		{Name: "title", Type: "text", Hidden: true}, {Name: "views", Type: "number"},
+	}}})
+	got := data("posts")
+	if strings.Contains(got, "rahasia") || strings.Contains(got, "note") || !strings.Contains(got, "views") {
+		t.Fatalf("setelah update: %s", got)
+	}
+	if !strings.Contains(data("lain"), "aman") {
+		t.Fatal("collection lain ikut tersentuh")
+	}
+
+	// Rename collection: outbox ikut; field yang tidak berubah dibiarkan.
+	apply(migrate.MetaChange{Collection: "posts", Op: migrate.OpUpdate, After: &migrate.CollectionState{Name: "artikel", Fields: []schema.Field{
+		{Name: "title", Type: "text", Hidden: true}, {Name: "views", Type: "number"},
+	}}})
+	if !strings.Contains(data("artikel"), "views") {
+		t.Fatal("outbox tidak ikut rename")
+	}
+
+	// Rename dan hidden dalam satu migrasi: nilai dibuang dari baris yang sudah memakai nama baru.
+	apply(migrate.MetaChange{Collection: "artikel", Op: migrate.OpUpdate, After: &migrate.CollectionState{Name: "tulisan", Fields: []schema.Field{
+		{Name: "title", Type: "text", Hidden: true}, {Name: "views", Type: "number", Hidden: true},
+	}}})
+	if got := data("tulisan"); strings.Contains(got, "views") {
+		t.Fatalf("rename + hidden: %s", got)
+	}
+
+	// Hapus collection: outbox ikut terhapus.
+	apply(migrate.MetaChange{Collection: "tulisan", Op: migrate.OpDelete})
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM _realtime_outbox WHERE collection = 'tulisan'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("outbox collection terhapus: %d %v", n, err)
 	}
 }

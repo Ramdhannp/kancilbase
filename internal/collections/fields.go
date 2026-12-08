@@ -21,6 +21,25 @@ func saveFields(ctx context.Context, tx pgx.Tx, c *schema.Collection) error {
 	return err
 }
 
+// scrubOutboxField membuang nilai satu field dari semua baris _realtime_outbox collection itu.
+// Snapshot outbox ditulis sebelum perubahan skema; tanpa ini nilai field yang kemudian di-hidden
+// atau dihapus tetap tersimpan dan ikut terkirim saat replay.
+func scrubOutboxField(ctx context.Context, tx pgx.Tx, collection, field string) error {
+	_, err := tx.Exec(ctx,
+		`UPDATE _realtime_outbox SET data = data - $2::text WHERE collection = $1 AND data ? $2::text`,
+		collection, field)
+	return err
+}
+
+// renameOutboxField mengganti kunci field di snapshot outbox lama agar sama dengan nama barunya.
+func renameOutboxField(ctx context.Context, tx pgx.Tx, collection, oldName, newName string) error {
+	_, err := tx.Exec(ctx,
+		`UPDATE _realtime_outbox SET data = (data - $2::text) || jsonb_build_object($3::text, data -> $2::text)
+		 WHERE collection = $1 AND data ? $2::text`,
+		collection, oldName, newName)
+	return err
+}
+
 func editableCollection(ctx context.Context, tx pgx.Tx, idOrName string) (*schema.Collection, error) {
 	c, err := get(ctx, tx, idOrName)
 	if err != nil {
@@ -209,6 +228,18 @@ func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f
 		if err := saveFields(ctx, tx, c); err != nil {
 			return err
 		}
+		// Event realtime lama yang masih bisa di-replay mengikuti skema terkini: field yang baru
+		// di-hidden tidak boleh tersisa nilainya, field yang di-rename ikut nama baru.
+		switch {
+		case after.Hidden && !before.Hidden:
+			if err := scrubOutboxField(ctx, tx, c.Name, before.Name); err != nil {
+				return err
+			}
+		case before.Name != after.Name:
+			if err := renameOutboxField(ctx, tx, c.Name, before.Name, after.Name); err != nil {
+				return err
+			}
+		}
 		if before.Type == schema.FieldFile && before.Name != after.Name {
 			if err := files.RenameField(ctx, tx, c.Name, before.Name, after.Name); err != nil {
 				return err
@@ -259,6 +290,9 @@ func (s *Service) DeleteField(ctx context.Context, idOrName, fieldName string, d
 		}
 		c.Fields = append(c.Fields[:i], c.Fields[i+1:]...)
 		if err := saveFields(ctx, tx, c); err != nil {
+			return err
+		}
+		if err := scrubOutboxField(ctx, tx, c.Name, fieldName); err != nil {
 			return err
 		}
 		if filled > 0 {

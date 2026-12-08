@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/filter"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/records"
@@ -369,6 +370,7 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 // hookCtx menyertakan record pengguna yang login agar tersedia sebagai e.auth di JS hooks.
 func (s *Server) hookCtx(r *http.Request) context.Context {
 	ctx := hooks.WithMeta(r.Context(), hooks.RequestMeta{RequestID: requestID(r), Actor: s.actorLabel(r)})
+	ctx = files.WithActor(ctx, s.uploader(r))
 	return records.WithAuth(ctx, s.authRecord(r))
 }
 

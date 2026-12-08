@@ -158,6 +158,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 		return err
 	}
 	srv.Files = &files.Service{Pool: pool, Storage: drivers}
+	rec.Files = srv.Files
 
 	hooksDir := f.hooksDir
 	if !filepath.IsAbs(hooksDir) {

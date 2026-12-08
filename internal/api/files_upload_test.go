@@ -60,6 +60,7 @@ func newFilesEnv(t *testing.T, mod ...func(*files.Service)) *filesEnv {
 		m(svc)
 	}
 	e.api.Files = svc
+	e.api.Records.Files = svc
 	return &filesEnv{testEnv: e, root: root, mgr: mgr, svc: svc}
 }
 

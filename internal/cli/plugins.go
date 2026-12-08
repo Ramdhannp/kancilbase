@@ -8,11 +8,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/plugins"
+	"github.com/Ramdhannp/kancilbase/internal/plugins/midtrans"
 )
 
 // builtinPlugins plugin yang dikompilasi ke binary. Plugin resmi ditambahkan di sini; semuanya
-// nonaktif sampai admin mengaktifkannya.
-func builtinPlugins() []plugins.Plugin { return nil }
+// nonaktif sampai admin mengaktifkannya (Midtrans juga butuh server_key; lihat docs/plugin-midtrans.md).
+func builtinPlugins() []plugins.Plugin {
+	return []plugins.Plugin{midtrans.New(midtrans.Options{})}
+}
 
 // startPlugins memuat plugin ke registri, menyelaraskannya dengan _plugins (baris baru nonaktif,
 // status aktif dari database) lalu terus memeriksa perubahan dari instance lain. Plugin yang gagal

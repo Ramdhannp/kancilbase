@@ -230,6 +230,19 @@ func TestServe(t *testing.T) {
 	if strings.Contains(buf.String(), "KUNCI-RAHASIA") || strings.Contains(buf.String(), "TOK-1") || !strings.Contains(buf.String(), "10.0.0.9") {
 		t.Errorf("log: kunci disamarkan, konteks lain tetap: %s", buf.String())
 	}
+	// Expose: 5xx yang sengaja dibuat aman diteruskan apa adanya; hanya untuk rentang 5xx.
+	_, err = r.Serve(context.Background(), "midtrans", rt(func(context.Context, *Request) (*Response, error) {
+		return nil, &Error{Status: 503, Message: "Belum dikonfigurasi.", Expose: true, Data: map[string]any{"code": "x"}}
+	}), req)
+	if !errors.As(err, &pe) || pe.Status != 503 || pe.Message != "Belum dikonfigurasi." {
+		t.Errorf("Expose 503: %v", err)
+	}
+	_, err = r.Serve(context.Background(), "midtrans", rt(func(context.Context, *Request) (*Response, error) {
+		return nil, &Error{Status: 302, Message: "alihkan", Expose: true}
+	}), req)
+	if !errors.As(err, &pe) || pe.Status != 500 {
+		t.Errorf("Expose hanya untuk 5xx: %v", err)
+	}
 	// Batas waktu: handler yang menunggu ctx dan handler yang mengabaikan ctx sama-sama gagal 500.
 	for name, run := range map[string]RouteHandler{
 		"menunggu ctx": func(ctx context.Context, _ *Request) (*Response, error) { <-ctx.Done(); return nil, ctx.Err() },

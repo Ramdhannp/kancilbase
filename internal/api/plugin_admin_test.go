@@ -2,13 +2,18 @@ package api_test
 
 import (
 	"context"
+	"crypto/sha512"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/Ramdhannp/kancilbase/internal/records"
-
 	"github.com/Ramdhannp/kancilbase/internal/plugins"
+	"github.com/Ramdhannp/kancilbase/internal/plugins/midtrans"
+	"github.com/Ramdhannp/kancilbase/internal/records"
 )
 
 func (e *testEnv) installPlugin(name, version, config string, enabled bool) {
@@ -363,5 +368,79 @@ func TestAdminPluginListShowsCodeVersionBeforeInstall(t *testing.T) {
 	m := body["items"].([]any)[0].(map[string]any)
 	if m["version"] != "2.1.0" || m["installed"] != false {
 		t.Fatalf("%v", m)
+	}
+}
+
+// Midtrans lewat HTTP penuh: login untuk checkout, callback publik, dan 404 identik saat nonaktif.
+func TestMidtransEndpointsOverHTTP(t *testing.T) {
+	e, reg := newPluginEnv(t)
+	snap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(201)
+		_, _ = w.Write([]byte(`{"token":"tok-http","redirect_url":"https://contoh.id/bayar"}`))
+	}))
+	defer snap.Close()
+	if err := reg.Load(midtrans.New(midtrans.Options{SnapURL: snap.URL})); err != nil {
+		t.Fatal(err)
+	}
+	const key = "SB-Mid-server-HTTPkey1"
+	t.Setenv(plugins.EnvName("midtrans", "server_key"), key)
+	body := []byte(`{"order_id":"INV-7","amount":25000}`)
+
+	// Nonaktif: dua endpoint 404 dengan isi yang sama persis dengan plugin yang tidak ada.
+	st1, _, b1 := e.pluginReq("POST", "/api/plugins/midtrans/checkout", body, map[string]string{userHeader: "u1"})
+	st2, _, b2 := e.pluginReq("POST", "/api/plugins/tidak-ada/checkout", body, map[string]string{userHeader: "u1"})
+	if st1 != 404 || st2 != 404 || b1 != b2 {
+		t.Fatalf("nonaktif: %d %d\n%s\n%s", st1, st2, b1, b2)
+	}
+	if st, _, _ := e.pluginReq("POST", "/api/plugins/midtrans/callback", []byte(`{}`), nil); st != 404 {
+		t.Fatalf("callback nonaktif = %d", st)
+	}
+
+	// Aktifkan lewat API admin.
+	e.installPlugin("midtrans", midtrans.Version, `{}`, false)
+	if st, out := e.do("PATCH", "/api/admin/plugins/midtrans", map[string]any{"enabled": true}); st != 200 || out["active"] != true {
+		t.Fatalf("aktifkan: %d %v", st, out)
+	}
+
+	if st, _, _ := e.pluginReq("POST", "/api/plugins/midtrans/checkout", body, nil); st != 401 {
+		t.Fatalf("checkout anonim = %d", st)
+	}
+	st, _, out := e.pluginReq("POST", "/api/plugins/midtrans/checkout", body, map[string]string{userHeader: "u1"})
+	if st != 201 || !strings.Contains(out, `"token":"tok-http"`) || strings.Contains(out, key) {
+		t.Fatalf("checkout = %d %s", st, out)
+	}
+	var id string
+	if err := e.pool.QueryRow(context.Background(), `SELECT id::text FROM _payment_transactions WHERE order_id='INV-7'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha512.Sum512([]byte(id + "200" + "25000.00" + key))
+	n := fmt.Sprintf(`{"order_id":%q,"status_code":"200","gross_amount":"25000.00","transaction_status":"settlement","payment_type":"qris","transaction_id":"tx-http","signature_key":%q}`, id, hex.EncodeToString(sum[:]))
+	// Tanda tangan salah: 401 dan status tetap pending, tanpa perlu login.
+	bad := strings.Replace(n, `"signature_key":"`, `"signature_key":"00`, 1)
+	if st, _, _ := e.pluginReq("POST", "/api/plugins/midtrans/callback", []byte(bad), nil); st != 401 {
+		t.Fatalf("callback palsu = %d", st)
+	}
+	var status string
+	_ = e.pool.QueryRow(context.Background(), `SELECT status FROM _payment_transactions WHERE id=$1::uuid`, id).Scan(&status)
+	if status != "pending" {
+		t.Fatalf("status = %s", status)
+	}
+	if st, _, o := e.pluginReq("POST", "/api/plugins/midtrans/callback", []byte(n), nil); st != 200 || !strings.Contains(o, `"status":"paid"`) {
+		t.Fatalf("callback = %d %s", st, o)
+	}
+	_ = e.pool.QueryRow(context.Background(), `SELECT status FROM _payment_transactions WHERE id=$1::uuid`, id).Scan(&status)
+	if status != "paid" {
+		t.Fatalf("status = %s", status)
+	}
+	// Nonaktifkan lagi: callback ikut 404 (tidak ada jalur masuk tersisa).
+	e.do("PATCH", "/api/admin/plugins/midtrans", map[string]any{"enabled": false})
+	if st, _, _ := e.pluginReq("POST", "/api/plugins/midtrans/callback", []byte(n), nil); st != 404 {
+		t.Fatalf("callback setelah nonaktif = %d", st)
+	}
+	// Daftar admin menampilkan kontribusi dan tidak membocorkan kunci.
+	raw := e.rawBody("GET", "/api/admin/plugins")
+	if !strings.Contains(raw, "/api/plugins/midtrans/checkout") || strings.Contains(raw, key) {
+		t.Fatalf("daftar: %s", raw)
 	}
 }

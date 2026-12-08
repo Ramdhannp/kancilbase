@@ -71,11 +71,14 @@ func TextResponse(status int, s string) *Response {
 }
 
 // Error dikembalikan handler untuk menolak dengan status dan pesan yang aman dikirim ke klien
-// (4xx). Error biasa dan panic menjadi 500 generik; detailnya hanya di log.
+// (4xx). Error biasa, panic, dan status 5xx menjadi 500 generik; detailnya hanya di log.
 type Error struct {
 	Status  int
 	Message string
 	Data    map[string]any
+	// Expose meneruskan juga status 5xx apa adanya (mis. 503 "belum dikonfigurasi"). Hanya untuk
+	// pesan yang sengaja ditulis aman untuk klien; tanpa ini 5xx selalu menjadi 500 generik.
+	Expose bool
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("plugin: %d %s", e.Status, e.Message) }
@@ -336,7 +339,7 @@ func (r *Registry) Serve(ctx context.Context, name string, rt Route, req *Reques
 	resp, err = rt.Run(ctx, req)
 	if err != nil {
 		var pe *Error
-		if errors.As(err, &pe) && pe.Status >= 400 && pe.Status < 500 {
+		if errors.As(err, &pe) && (pe.Status >= 400 && pe.Status < 500 || pe.Expose && pe.Status >= 500 && pe.Status < 600) {
 			return nil, pe
 		}
 		return fail(err.Error())

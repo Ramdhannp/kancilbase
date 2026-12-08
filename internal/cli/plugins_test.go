@@ -22,9 +22,25 @@ func (s stubPlugin) Manifest() plugins.Manifest {
 }
 func (s stubPlugin) Register(*plugins.Registry) error { return s.err }
 
-func TestBuiltinPluginsStartsEmpty(t *testing.T) {
-	if len(builtinPlugins()) != 0 {
-		t.Fatal("belum ada plugin bawaan; tambahkan tes bila ada")
+// Semua plugin bawaan harus bisa dimuat bersama (nama unik, manifest sah) dan mulai nonaktif.
+func TestBuiltinPluginsLoadTogetherDisabled(t *testing.T) {
+	reg := plugins.NewRegistry()
+	list := builtinPlugins()
+	if len(list) == 0 {
+		t.Fatal("daftar plugin bawaan kosong")
+	}
+	for _, p := range list {
+		if err := reg.Load(p); err != nil {
+			t.Fatalf("%s: %v", p.Manifest().Name, err)
+		}
+	}
+	for _, n := range reg.Names() {
+		if reg.Enabled(n) {
+			t.Fatalf("%s harus nonaktif", n)
+		}
+	}
+	if _, ok := reg.Version("midtrans"); !ok {
+		t.Fatal("midtrans belum terdaftar")
 	}
 }
 

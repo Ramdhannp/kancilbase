@@ -25,7 +25,7 @@ Tidak ada foreign key: tabel lain merujuk plugin lewat `name` bila perlu.
 
 - `_plugins` **bukan collection**. Ia tidak terdaftar di `_collections`, tidak bisa dibaca atau
   ditulis lewat `/api/collections/_plugins/…`, dan collection dengan nama itu ditolak
-  (`TestPluginsTableIsNotACollection`). Pengelolaan lewat API admin plugin (task berikutnya).
+  (`TestPluginsTableIsNotACollection`). Pengelolaan lewat API admin (`/api/admin/plugins`, lihat `docs/plugin-hooks.md`).
 - Migrasi memakai `CREATE TABLE IF NOT EXISTS`, jadi instalasi lama naik hanya dengan
   menjalankan file ini, dan menjalankannya ulang tidak menghapus baris
   (`TestPluginsMigrationUpgradesExistingInstall`). Riwayatnya tercatat `applied_via = system`.

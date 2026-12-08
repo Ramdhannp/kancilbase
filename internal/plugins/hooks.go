@@ -63,6 +63,7 @@ type entry struct {
 
 type plugin struct {
 	enabled bool
+	meta    Meta
 }
 
 // Registry mencatat plugin dan hook yang mereka daftarkan. Aman dipakai bersamaan. Memenuhi

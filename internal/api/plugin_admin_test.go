@@ -1,0 +1,347 @@
+package api_test
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Ramdhannp/kancilbase/internal/records"
+
+	"github.com/Ramdhannp/kancilbase/internal/plugins"
+)
+
+func (e *testEnv) installPlugin(name, version, config string, enabled bool) {
+	e.t.Helper()
+	if _, err := e.pool.Exec(context.Background(),
+		`INSERT INTO _plugins (name, version, config, enabled) VALUES ($1, $2, $3::jsonb, $4)`, name, version, config, enabled); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *testEnv) dbEnabled(name string) bool {
+	e.t.Helper()
+	var v bool
+	if err := e.pool.QueryRow(context.Background(), `SELECT enabled FROM _plugins WHERE name=$1`, name).Scan(&v); err != nil {
+		e.t.Fatal(err)
+	}
+	return v
+}
+
+func registerDemo(t *testing.T, reg *plugins.Registry) {
+	t.Helper()
+	noop := func(context.Context, *records.HookEvent) error { return nil }
+	run := func(context.Context, *plugins.Request) (*plugins.Response, error) {
+		return plugins.JSONResponse(200, map[string]any{}), nil
+	}
+	if err := reg.Register("midtrans", plugins.Hook{Event: "onRecordAfterCreate", Collection: "orders", Run: noop}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterRoutes("midtrans",
+		plugins.Route{Method: "POST", Path: "webhook", Auth: plugins.AuthPublic, Run: run},
+		plugins.Route{Method: "GET", Path: "status/{id}", Auth: plugins.AuthUser, Run: run}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterJobs("midtrans", plugins.Job{Name: "rekonsiliasi", Schedule: "*/5 * * * *", Run: func(context.Context, *plugins.JobContext) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Describe("midtrans", plugins.Meta{Title: "Midtrans", Description: "Pembayaran", Author: "Kancil", Official: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAdminPluginsListMergesRowsAndRegistry(t *testing.T) {
+	e, reg := newPluginEnv(t)
+	registerDemo(t, reg)
+	e.installPlugin("midtrans", "1.2.0", `{"server_key":"SB-Mid-RAHASIA","merchant":"","region":null,"retries":0}`, false)
+	e.installPlugin("lama", "0.1.0", `{}`, true) // kode sudah tidak ada di binary
+	if err := reg.Register("belum-dipasang"); err != nil {
+		t.Fatal(err)
+	}
+
+	st, body := e.do("GET", "/api/admin/plugins", nil)
+	if st != 200 {
+		t.Fatalf("status %d: %v", st, body)
+	}
+	items := body["items"].([]any)
+	if len(items) != 3 {
+		t.Fatalf("items = %v", items)
+	}
+	names := []string{}
+	for _, it := range items {
+		names = append(names, it.(map[string]any)["name"].(string))
+	}
+	if strings.Join(names, ",") != "belum-dipasang,lama,midtrans" {
+		t.Fatalf("urutan: %v", names)
+	}
+	m := items[2].(map[string]any)
+	if m["title"] != "Midtrans" || m["official"] != true || m["version"] != "1.2.0" || m["installed"] != true || m["loaded"] != true || m["enabled"] != false || m["active"] != false {
+		t.Fatalf("midtrans: %v", m)
+	}
+	cfg := m["config"].(map[string]any)
+	if cfg["server_key"] != true || cfg["merchant"] != false || cfg["region"] != false || cfg["retries"] != true {
+		t.Fatalf("config filled: %v", cfg)
+	}
+	if len(m["routes"].([]any)) != 2 || len(m["hooks"].([]any)) != 1 || len(m["jobs"].([]any)) != 1 {
+		t.Fatalf("kontribusi: %v", m)
+	}
+	if m["installedAt"] == nil || m["updatedAt"] == nil {
+		t.Fatalf("waktu: %v", m)
+	}
+	// Baris tanpa kode: tampil, tidak loaded, enabled tersimpan.
+	l := items[1].(map[string]any)
+	if l["loaded"] != false || l["enabled"] != true || l["active"] != false || l["title"] != "lama" {
+		t.Fatalf("lama: %v", l)
+	}
+	// Kode tanpa baris: belum terpasang.
+	b := items[0].(map[string]any)
+	if b["installed"] != false || b["installedAt"] != nil || b["version"] != "" {
+		t.Fatalf("belum-dipasang: %v", b)
+	}
+	// Nilai pengaturan tidak boleh bocor, dalam bentuk apa pun.
+	raw := e.rawBody("GET", "/api/admin/plugins")
+	if strings.Contains(raw, "RAHASIA") || strings.Contains(raw, "SB-Mid") {
+		t.Fatalf("nilai pengaturan bocor: %s", raw)
+	}
+}
+
+func (e *testEnv) rawBody(method, path string) string {
+	e.t.Helper()
+	_, _, b := e.rawReq(method, path, nil, map[string]string{superuserHeader: "1"})
+	return b
+}
+
+func TestAdminPluginsAreSuperuserOnly(t *testing.T) {
+	e, reg := newPluginEnv(t)
+	registerDemo(t, reg)
+	e.installPlugin("midtrans", "1.0.0", `{}`, false)
+	if st, _ := e.anon("GET", "/api/admin/plugins", nil); st != 401 {
+		t.Fatalf("anon list = %d", st)
+	}
+	if st, _ := e.anon("PATCH", "/api/admin/plugins/midtrans", map[string]any{"enabled": true}); st != 401 {
+		t.Fatalf("anon patch = %d", st)
+	}
+	if st, _ := e.as("u1", "GET", "/api/admin/plugins", nil); st != 401 && st != 403 {
+		t.Fatalf("user list = %d", st)
+	}
+	if st, _ := e.as("u1", "PATCH", "/api/admin/plugins/midtrans", map[string]any{"enabled": true}); st != 401 && st != 403 {
+		t.Fatalf("user patch = %d", st)
+	}
+	if e.dbEnabled("midtrans") || reg.Enabled("midtrans") {
+		t.Fatal("non-superuser mengubah status plugin")
+	}
+}
+
+func TestAdminPluginToggleSyncsDatabaseAndRegistry(t *testing.T) {
+	e, reg := newPluginEnv(t)
+	registerDemo(t, reg)
+	e.installPlugin("midtrans", "1.0.0", `{}`, false)
+
+	st, body := e.do("PATCH", "/api/admin/plugins/midtrans", map[string]any{"enabled": true})
+	if st != 200 {
+		t.Fatalf("status %d: %v", st, body)
+	}
+	if body["enabled"] != true || body["active"] != true || body["changed"] != true {
+		t.Fatalf("aktifkan: %v", body)
+	}
+	imp := body["impact"].(map[string]any)
+	if imp["routes"] != float64(2) || imp["hooks"] != float64(1) || imp["jobs"] != float64(1) {
+		t.Fatalf("impact: %v", imp)
+	}
+	if !e.dbEnabled("midtrans") || !reg.Enabled("midtrans") {
+		t.Fatal("db/registri belum aktif")
+	}
+	var updated1 string
+	_ = e.pool.QueryRow(context.Background(), `SELECT updated_at::text FROM _plugins WHERE name='midtrans'`).Scan(&updated1)
+
+	// Endpoint plugin benar-benar hidup, lalu mati lagi.
+	if st, _, _ := e.pluginReq("POST", "/api/plugins/midtrans/webhook", []byte("{}"), nil); st != 200 {
+		t.Fatalf("webhook setelah aktif = %d", st)
+	}
+
+	// Mengulang permintaan yang sama: tidak mengubah apa pun dan tidak menggeser updated_at.
+	st, body = e.do("PATCH", "/api/admin/plugins/midtrans", map[string]any{"enabled": true})
+	if st != 200 || body["changed"] != false {
+		t.Fatalf("ulang: %d %v", st, body)
+	}
+	if imp := body["impact"].(map[string]any); imp["routes"] != float64(0) || imp["hooks"] != float64(0) || imp["jobs"] != float64(0) {
+		t.Fatalf("impact ulang: %v", imp)
+	}
+	var updated2 string
+	_ = e.pool.QueryRow(context.Background(), `SELECT updated_at::text FROM _plugins WHERE name='midtrans'`).Scan(&updated2)
+	if updated1 != updated2 {
+		t.Fatal("updated_at bergeser padahal tidak ada perubahan")
+	}
+
+	st, body = e.do("PATCH", "/api/admin/plugins/midtrans", map[string]any{"enabled": false})
+	if st != 200 || body["enabled"] != false || body["active"] != false || body["changed"] != true {
+		t.Fatalf("nonaktifkan: %d %v", st, body)
+	}
+	if imp := body["impact"].(map[string]any); imp["routes"] != float64(2) {
+		t.Fatalf("impact nonaktif: %v", imp)
+	}
+	if e.dbEnabled("midtrans") || reg.Enabled("midtrans") {
+		t.Fatal("masih aktif")
+	}
+	var updated3 string
+	_ = e.pool.QueryRow(context.Background(), `SELECT updated_at::text FROM _plugins WHERE name='midtrans'`).Scan(&updated3)
+	if updated3 == updated2 {
+		t.Fatal("updated_at harus bergeser saat status berubah")
+	}
+	if st, _, _ := e.pluginReq("POST", "/api/plugins/midtrans/webhook", []byte("{}"), nil); st != 404 {
+		t.Fatalf("webhook setelah nonaktif = %d", st)
+	}
+}
+
+func TestAdminPluginToggleRepairsLaggingRegistry(t *testing.T) {
+	e, reg := newPluginEnv(t)
+	registerDemo(t, reg)
+	// DB sudah aktif (diubah instance lain) tapi registri instance ini belum.
+	e.installPlugin("midtrans", "1.0.0", `{}`, true)
+	_, body := e.do("GET", "/api/admin/plugins", nil)
+	m := body["items"].([]any)[0].(map[string]any)
+	if m["enabled"] != true || m["active"] != false {
+		t.Fatalf("harus kelihatan tertinggal: %v", m)
+	}
+	st, body := e.do("PATCH", "/api/admin/plugins/midtrans", map[string]any{"enabled": true})
+	if st != 200 || body["changed"] != false || body["active"] != true || !reg.Enabled("midtrans") {
+		t.Fatalf("registri harus disamakan: %d %v", st, body)
+	}
+	if imp := body["impact"].(map[string]any); imp["routes"] != float64(2) {
+		t.Fatalf("impact harus dihitung dari perubahan registri: %v", imp)
+	}
+}
+
+func TestAdminPluginToggleErrors(t *testing.T) {
+	e, reg := newPluginEnv(t)
+	registerDemo(t, reg)
+	e.installPlugin("midtrans", "1.0.0", `{}`, false)
+	e.installPlugin("lama", "0.1.0", `{}`, true)
+	if err := reg.Register("belum-dipasang"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tidak ada baris = 404, termasuk plugin yang kodenya ada tapi belum terpasang.
+	for _, n := range []string{"tidak-ada", "belum-dipasang", "..", "A%20B"} {
+		st, body := e.do("PATCH", "/api/admin/plugins/"+n, map[string]any{"enabled": true})
+		if st != 404 {
+			t.Fatalf("%s = %d %v", n, st, body)
+		}
+	}
+	if reg.Enabled("belum-dipasang") {
+		t.Fatal("plugin tanpa baris teraktifkan")
+	}
+	// Kode tidak ada di binary: tidak bisa diaktifkan (sudah aktif di DB pun), tapi bisa dinonaktifkan.
+	st, body := e.do("PATCH", "/api/admin/plugins/lama", map[string]any{"enabled": true})
+	data, _ := body["data"].(map[string]any)
+	if st != 409 || data["code"] != "plugin_not_loaded" {
+		t.Fatalf("aktifkan tanpa kode: %d %v", st, body)
+	}
+	if st, body := e.do("PATCH", "/api/admin/plugins/lama", map[string]any{"enabled": false}); st != 200 || body["enabled"] != false || body["loaded"] != false {
+		t.Fatalf("nonaktifkan tanpa kode: %d %v", st, body)
+	}
+	if e.dbEnabled("lama") {
+		t.Fatal("harus nonaktif di DB")
+	}
+
+	// Body tidak valid.
+	for name, b := range map[string]any{
+		"kosong":     map[string]any{},
+		"bukan bool": map[string]any{"enabled": "ya"},
+		"null":       map[string]any{"enabled": nil},
+		"field lain": map[string]any{"enabled": true, "config": map[string]any{"a": 1}},
+		"versi":      map[string]any{"version": "9.9.9"},
+	} {
+		if st, body := e.do("PATCH", "/api/admin/plugins/midtrans", b); st != 400 {
+			t.Fatalf("%s = %d %v", name, st, body)
+		}
+	}
+	if e.dbEnabled("midtrans") || reg.Enabled("midtrans") {
+		t.Fatal("body invalid mengubah status")
+	}
+	st, _, _ = e.rawReq("PATCH", "/api/admin/plugins/midtrans", nil, map[string]string{superuserHeader: "1"})
+	if st != 400 {
+		t.Fatalf("tanpa body = %d", st)
+	}
+}
+
+func TestAdminPluginWithoutRegistry(t *testing.T) {
+	e := newEnv(t) // Plugins nil
+	e.installPlugin("lama", "0.1.0", `{"k":"v"}`, true)
+	st, body := e.do("GET", "/api/admin/plugins", nil)
+	if st != 200 || len(body["items"].([]any)) != 1 {
+		t.Fatalf("%d %v", st, body)
+	}
+	if st, _ := e.do("PATCH", "/api/admin/plugins/lama", map[string]any{"enabled": true}); st != 409 {
+		t.Fatalf("aktifkan tanpa registri = %d", st)
+	}
+	if st, _ := e.do("PATCH", "/api/admin/plugins/lama", map[string]any{"enabled": false}); st != 200 || e.dbEnabled("lama") {
+		t.Fatalf("nonaktifkan = %d", st)
+	}
+	_, body = e.do("GET", "/api/admin/plugins", nil)
+	if _, ok := body["items"].([]any)[0].(map[string]any)["routes"].([]any); !ok {
+		t.Fatal("routes harus [] bukan null")
+	}
+}
+
+func TestAdminPluginListEmptyIsArray(t *testing.T) {
+	e, _ := newPluginEnv(t)
+	st, body := e.do("GET", "/api/admin/plugins", nil)
+	if items, ok := body["items"].([]any); st != 200 || !ok || len(items) != 0 {
+		t.Fatalf("%d %v", st, body)
+	}
+}
+
+// Dua permintaan berlawanan bersamaan: DB dan registri harus berakhir sama.
+func TestAdminPluginConcurrentTogglesStayConsistent(t *testing.T) {
+	e, reg := newPluginEnv(t)
+	registerDemo(t, reg)
+	e.installPlugin("midtrans", "1.0.0", `{}`, false)
+	for round := 0; round < 15; round++ {
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func(on bool) {
+				defer wg.Done()
+				if st, _ := e.do("PATCH", "/api/admin/plugins/midtrans", map[string]any{"enabled": on}); st != 200 {
+					t.Errorf("status %d", st)
+				}
+			}(i%2 == 0)
+		}
+		wg.Wait()
+		if e.dbEnabled("midtrans") != reg.Enabled("midtrans") {
+			t.Fatalf("putaran %d: db=%v registri=%v", round, e.dbEnabled("midtrans"), reg.Enabled("midtrans"))
+		}
+	}
+}
+
+func TestPluginDescribe(t *testing.T) {
+	reg := plugins.NewRegistry()
+	if err := reg.Describe("x", plugins.Meta{Title: "X"}); err == nil {
+		t.Fatal("plugin belum terdaftar harus ditolak")
+	}
+	_ = reg.Register("x")
+	for name, m := range map[string]plugins.Meta{
+		"tanpa judul":   {Title: "  "},
+		"judul panjang": {Title: strings.Repeat("a", 81)},
+		"deskripsi":     {Title: "X", Description: strings.Repeat("a", 501)},
+		"penulis":       {Title: "X", Author: strings.Repeat("a", 81)},
+		"kontrol":       {Title: "X\x00"},
+	} {
+		if err := reg.Describe("x", m); err == nil {
+			t.Fatalf("%s harus ditolak", name)
+		}
+	}
+	if m, _ := reg.Meta("x"); m.Title != "" {
+		t.Fatalf("meta berubah oleh panggilan gagal: %v", m)
+	}
+	if err := reg.Describe("x", plugins.Meta{Title: "X", Description: "d\nbaris", Author: "a", Official: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := reg.Meta("x"); !ok || !m.Official || m.Title != "X" {
+		t.Fatalf("%v %v", m, ok)
+	}
+	if _, ok := reg.Meta("y"); ok {
+		t.Fatal("meta plugin tak dikenal")
+	}
+}

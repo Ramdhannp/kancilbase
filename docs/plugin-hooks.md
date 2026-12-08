@@ -112,6 +112,35 @@ Hook plugin dipanggil oleh `records.Service` pada jalur yang sama dengan hook JS
 | Pembaruan internal akun: verifikasi email, reset/upgrade hash password, tandai OAuth terverifikasi | **Tidak** (SQL langsung; sama seperti hook JS) |
 | SQL langsung (`$app.db()`, migrasi) | **Tidak** |
 
+## API admin: daftar dan toggle
+
+Khusus superuser (di bawah `/api/admin/`; tanpa sesi 401, pengguna biasa 401/403).
+
+`GET /api/admin/plugins` → `{ "items": [...] }` terurut nama. Satu item menggabungkan baris
+`_plugins` dengan kode yang terdaftar di binary ini:
+
+| Field | Isi |
+| --- | --- |
+| `name`, `version`, `installedAt`, `updatedAt` | Dari `_plugins` (`version` kosong dan waktu `null` bila belum ada barisnya). |
+| `title`, `description`, `author`, `official` | Dari `Registry.Describe(name, plugins.Meta{…})`; `title` jatuh ke `name` bila belum dideskripsikan. |
+| `installed` / `loaded` | Ada baris di `_plugins` / kodenya terdaftar di binary ini. |
+| `enabled` / `active` | Status tersimpan di database / status di instance ini. Berbeda sesaat bila instance lain yang mengubahnya. |
+| `config` | `{ "nama_pengaturan": true\|false }` = terisi atau belum. **Nilainya tidak pernah dikirim.** Teks kosong/spasi dan `null` = belum terisi; `false` dan `0` = terisi. |
+| `routes`, `hooks`, `jobs` | Kontribusi plugin (method/path/auth, event/collection/order, nama/jadwal), termasuk milik plugin nonaktif; selalu array. |
+
+`PATCH /api/admin/plugins/{name}` dengan `{ "enabled": true | false }` (hanya field itu; yang lain 400).
+Respons = item di atas + `changed` (status tersimpan berubah) + `impact` (`routes`, `hooks`, `jobs`
+yang mulai atau berhenti berlaku di instance ini; 0 bila tak ada perubahan).
+
+- Tidak ada baris di `_plugins` → 404 `plugin_not_found` (kode terdaftar belum berarti terpasang).
+- Mengaktifkan plugin yang kodenya tidak ada di binary → 409 `plugin_not_loaded`. Menonaktifkannya boleh.
+- Baris `_plugins` dikunci (`FOR UPDATE`) sejak dibaca sampai COMMIT dan registri di memori diubah
+  selagi kunci dipegang, jadi permintaan bersamaan berurutan di keduanya. Bila COMMIT gagal registri dikembalikan.
+- Mengulang permintaan yang sama tidak mengubah `updated_at`, tetapi menyamakan registri instance
+  ini bila tertinggal dari database.
+- Perubahan hanya berlaku di instance yang menerimanya; instance lain memakai status database
+  setelah memuat ulang (belum ada pemuatan otomatis dari `_plugins`, task siklus hidup).
+
 ## Batas saat ini
 
 - Registri hanya di memori. Status aktif dan konfigurasi (`_plugins`) dimuat ke registri oleh task

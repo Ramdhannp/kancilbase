@@ -168,3 +168,30 @@ func TestStartupCheckReportsMissingMigrationFiles(t *testing.T) {
 		t.Errorf("logs:\n%s", logs.String())
 	}
 }
+
+// Server production yang kunci skemanya sedang dibuka diingatkan di tiap startup; terkunci
+// (default) dan dev tidak menghasilkan peringatan itu.
+func TestStartupCheckWarnsWhenProductionSchemaUnlocked(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewDB(t)
+	if _, err := migrate.Up(ctx, pool, migrate.System()); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	svc := &collections.Service{Pool: pool, Env: collections.EnvProduction, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	if rep := svc.StartupCheck(ctx, nil, collections.StartupOptions{}); rep.SchemaUnlocked || len(rep.Warnings) != 0 {
+		t.Fatalf("locked by default: %+v", rep)
+	}
+	if _, err := svc.SetAllowInProduction(ctx, true, collections.Actor{Display: "ops"}); err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
+	rep := svc.StartupCheck(ctx, nil, collections.StartupOptions{})
+	if !rep.SchemaUnlocked || len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "ops") || !strings.Contains(logs.String(), "level=WARN") {
+		t.Fatalf("unlocked: %+v\n%s", rep, logs.String())
+	}
+	dev := &collections.Service{Pool: pool, Env: collections.EnvDev, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	if rep := dev.StartupCheck(ctx, nil, collections.StartupOptions{}); rep.SchemaUnlocked || len(rep.Warnings) != 0 {
+		t.Errorf("dev: %+v", rep)
+	}
+}

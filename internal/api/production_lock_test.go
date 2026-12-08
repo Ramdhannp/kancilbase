@@ -3,6 +3,9 @@ package api_test
 import (
 	"context"
 	"testing"
+	"time"
+
+	"github.com/Ramdhannp/kancilbase/internal/migrate"
 )
 
 func TestProductionSchemaLock(t *testing.T) {
@@ -103,5 +106,157 @@ func TestProductionRuleChangesAreAudited(t *testing.T) {
 	}
 	if code, _ := e.do("GET", "/api/admin/collections/users/rules/history", nil); code != 200 {
 		t.Errorf("per collection history: %d", code)
+	}
+}
+
+// Setiap jalur ubah skema (create, rename, delete, tambah/ubah/hapus field) ditolak di production
+// dengan kode yang bisa dibaca klien, tanpa mengubah apa pun; dry run (pratinjau) tetap jalan.
+func TestProductionLocksEverySchemaChangePath(t *testing.T) {
+	e := newEnv(t)
+	// Siapkan collection lengkap dengan field saat masih dev.
+	if code, _ := e.do("POST", "/api/admin/collections", map[string]any{"name": "posts"}); code != 201 {
+		t.Fatalf("setup create: %d", code)
+	}
+	if code, _ := e.do("POST", "/api/admin/collections/posts/fields", map[string]any{"name": "title", "type": "text"}); code != 201 {
+		t.Fatalf("setup field: %d", code)
+	}
+	e.svc.Env = "production"
+
+	columns := func() string {
+		var cols string
+		_ = e.pool.QueryRow(context.Background(), `SELECT coalesce(string_agg(column_name || ':' || data_type, ',' ORDER BY column_name), '') FROM information_schema.columns WHERE table_name = 'posts'`).Scan(&cols)
+		return cols
+	}
+	before := columns()
+	paths := []struct {
+		name, method, path string
+		body               any
+	}{
+		{"create", "POST", "/api/admin/collections", map[string]any{"name": "baru"}},
+		{"rename", "PATCH", "/api/admin/collections/posts", map[string]any{"name": "artikel"}},
+		{"delete", "DELETE", "/api/admin/collections/posts", nil},
+		{"add field", "POST", "/api/admin/collections/posts/fields", map[string]any{"name": "body", "type": "text"}},
+		{"update field", "PATCH", "/api/admin/collections/posts/fields/title", map[string]any{"name": "title", "type": "text", "required": true}},
+		{"delete field", "DELETE", "/api/admin/collections/posts/fields/title", nil},
+	}
+	for _, p := range paths {
+		code, body := e.do(p.method, p.path, p.body)
+		data, _ := body["data"].(map[string]any)
+		if code != 403 || data["code"] != "schema_locked" {
+			t.Errorf("%s: %d %v", p.name, code, body)
+		}
+		// Sama untuk token superuser berbasis header lain (tanpa sesi) dan tetap tertolak bagi anonim.
+		if code, _ := e.anon(p.method, p.path, p.body); code != 401 {
+			t.Errorf("%s anon: %d", p.name, code)
+		}
+		if code, _ := e.do(p.method, p.path+"?dryRun=true", p.body); code != 200 {
+			t.Errorf("%s dry run: %d", p.name, code)
+		}
+	}
+	if columns() != before || e.tableExists("baru") || e.tableExists("artikel") || !e.tableExists("posts") {
+		t.Errorf("schema changed while locked: %q → %q", before, columns())
+	}
+	// Daftar collection dan metadata ikut tidak berubah.
+	if code, body := e.do("GET", "/api/admin/collections/posts", nil); code != 200 || body["name"] != "posts" {
+		t.Errorf("metadata: %d %v", code, body)
+	}
+	// Data collection tetap bisa dipakai: kunci hanya untuk skema.
+	if code, _ := e.do("POST", "/api/collections/posts/records", map[string]any{"title": "x"}); code != 200 {
+		t.Errorf("records while locked: %d", code)
+	}
+}
+
+// Izin yang dicabut saat request perubahan skema sedang menunggu lock migrasi tetap dihormati:
+// izin dicek ulang setelah lock didapat, bukan hanya di awal.
+func TestProductionLockRecheckedAfterWaitingForMigrationLock(t *testing.T) {
+	e := newEnv(t)
+	e.svc.Env = "production"
+	ctx := context.Background()
+	if code, _ := e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": true}); code != 200 {
+		t.Fatal("unlock")
+	}
+	holder, err := e.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrate.LockKey); err != nil {
+		t.Fatal(err)
+	}
+
+	type reply struct {
+		code int
+		body map[string]any
+	}
+	done := make(chan reply, 1)
+	go func() {
+		code, body := e.do("POST", "/api/admin/collections", map[string]any{"name": "posts"})
+		done <- reply{code, body}
+	}()
+	time.Sleep(300 * time.Millisecond) // request sudah lolos cek awal dan menunggu lock
+	// Dikunci kembali langsung di database (SetAllowInProduction ikut antre di lock yang sama).
+	if _, err := e.pool.Exec(ctx, `UPDATE _settings SET value = '{"allowChangesInProduction": false}' WHERE key = 'schema'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_unlock($1)`, migrate.LockKey); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.code != 403 || e.tableExists("posts") {
+			t.Fatalf("revoked while waiting: %d %v", r.code, r.body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("request never finished")
+	}
+}
+
+// Setting yang rusak atau tidak dikenali dibaca sebagai terkunci (gagal tertutup), dan izin tidak
+// bisa dibuka dari server dev supaya tidak ikut terbawa saat database disalin ke production.
+func TestProductionLockFailsClosedAndCannotBeOpenedFromDev(t *testing.T) {
+	e := newEnv(t)
+	e.svc.Env = "production"
+	ctx := context.Background()
+	for name, raw := range map[string]string{
+		"string":      `"ya"`,
+		"tipe salah":  `{"allowChangesInProduction": "true"}`,
+		"angka":       `1`,
+		"kunci salah": `{"allow": true}`,
+		"null":        `null`,
+	} {
+		if _, err := e.pool.Exec(ctx, `INSERT INTO _settings (key, value) VALUES ('schema', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, raw); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.do("POST", "/api/admin/collections", map[string]any{"name": "posts"}); code != 403 || e.tableExists("posts") {
+			t.Errorf("%s: %d %v", name, code, body)
+		}
+		if code, body := e.do("GET", "/api/admin/settings/schema", nil); code != 200 || body["allowSchemaChanges"] != false {
+			t.Errorf("%s status: %d %v", name, code, body)
+		}
+	}
+
+	// Dari dev: membuka ditolak dan tidak ada yang disimpan; mengunci kembali tetap boleh.
+	if _, err := e.pool.Exec(ctx, `DELETE FROM _settings WHERE key = 'schema'`); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Env = "dev"
+	if code, body := e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": true}); code != 400 {
+		t.Fatalf("open from dev: %d %v", code, body)
+	}
+	var n int
+	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM _settings WHERE key = 'schema'`).Scan(&n)
+	if n != 0 {
+		t.Error("nothing may be stored when opening from dev")
+	}
+	e.svc.Env = "production"
+	if code, body := e.do("POST", "/api/admin/collections", map[string]any{"name": "posts"}); code != 403 {
+		t.Errorf("still locked in production: %d %v", code, body)
+	}
+	if code, _ := e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": true}); code != 200 {
+		t.Fatal("open from production")
+	}
+	e.svc.Env = "dev"
+	if code, body := e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": false}); code != 200 || body["allowSchemaChangesInProduction"] != false {
+		t.Errorf("relock from dev: %d %v", code, body)
 	}
 }

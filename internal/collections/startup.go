@@ -31,6 +31,8 @@ type StartupReport struct {
 	PublicWrites []PublicWriteItem `json:"publicWrites"`
 	Pending      []string          `json:"pending"`
 	Drifted      []string          `json:"drifted"` // file yang sudah dijalankan tetapi isinya berubah
+	// SchemaUnlocked: server production dengan perubahan skema dari admin UI yang sedang diizinkan.
+	SchemaUnlocked bool `json:"schemaUnlocked"`
 	// Missing: file yang tercatat di _migrations tetapi tidak ada di folder (folder tidak ikut ter-deploy).
 	Missing  []string `json:"missing"`
 	Warnings []string `json:"warnings"`
@@ -70,6 +72,21 @@ func (s *Service) StartupCheck(ctx context.Context, migs []migrate.Migration, op
 		}
 		if len(rep.Missing) > 0 {
 			warn(fmt.Sprintf("%d file migrasi tercatat di _migrations tetapi tidak ada di folder migrasi. Pastikan folder migrations/ ikut ter-deploy di instance ini (atau arahkan --migrations-dir).", len(rep.Missing)), "files", rep.Missing)
+		}
+	}
+
+	// Kunci skema di production terbuka: skema bisa berbeda antar-instance. Diingatkan di tiap
+	// startup supaya izin yang lupa dikunci kembali tidak tersembunyi.
+	if s.env() == EnvProduction {
+		if lock, err := s.SchemaLock(ctx); err != nil {
+			warn("Gagal membaca kunci perubahan skema: "+err.Error(), "err", err)
+		} else if lock.Allowed {
+			who := lock.ChangedBy
+			if who == "" {
+				who = "tidak diketahui"
+			}
+			rep.SchemaUnlocked = true
+			warn("Perubahan skema dari admin UI di production sedang DIIZINKAN (dibuka oleh "+who+"). Skema bisa berbeda antar-instance; kunci kembali di Migrasi → Pengaturan mode bila tidak diperlukan.", "changedBy", lock.ChangedBy)
 		}
 	}
 

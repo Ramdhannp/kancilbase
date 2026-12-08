@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/schema"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -92,9 +93,15 @@ func (s *Service) SchemaLock(ctx context.Context) (SchemaLockState, error) {
 }
 
 // SetAllowInProduction menyimpan izin perubahan skema dari admin UI di production dan
-// mencatatnya di _logs (level warn saat dibuka). Di dev setting tetap disimpan tetapi
-// tidak berpengaruh sampai server berjalan sebagai production.
+// mencatatnya di _logs (level warn saat dibuka). Membuka izin hanya bisa dari server yang
+// berjalan sebagai production: izin yang disimpan dari dev akan ikut terbawa ketika database
+// itu dipulihkan atau disalin ke production dan diam-diam membuka kuncinya. Mengunci kembali
+// selalu boleh.
 func (s *Service) SetAllowInProduction(ctx context.Context, allow bool, actor Actor) (SchemaLockState, error) {
+	if allow && s.env() != EnvProduction {
+		return SchemaLockState{}, &schema.ValidationError{Field: "allowSchemaChangesInProduction",
+			Message: "Izin ini hanya bisa dibuka dari server yang berjalan sebagai production (KANCIL_ENV=production). Di dev, skema selalu boleh diubah."}
+	}
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return SchemaLockState{}, err

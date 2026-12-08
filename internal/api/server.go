@@ -379,8 +379,10 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, http.StatusRequestEntityTooLarge, err.Error(), map[string]any{"maxBytes": maxBodyBytes})
 	case errors.Is(err, errRuleDenied):
 		writeError(w, http.StatusForbidden, err.Error(), nil)
-	case errors.Is(err, collections.ErrSchemaLocked), errors.Is(err, collections.ErrMigrationFilesDisabled):
-		writeError(w, http.StatusForbidden, err.Error(), nil)
+	case errors.Is(err, collections.ErrSchemaLocked):
+		writeError(w, http.StatusForbidden, err.Error(), map[string]any{"code": "schema_locked"})
+	case errors.Is(err, collections.ErrMigrationFilesDisabled):
+		writeError(w, http.StatusForbidden, err.Error(), map[string]any{"code": "migration_files_disabled"})
 	default:
 		s.logger().Error("request gagal", "method", r.Method, "path", r.URL.Path, "err", err)
 		writeError(w, http.StatusInternalServerError, "Terjadi kesalahan di server.", nil)

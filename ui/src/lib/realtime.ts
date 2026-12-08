@@ -60,6 +60,52 @@ export function durationSince(iso: string, now: Date): string {
 
 // ---- Panel langganan ----
 
+export type LimitLevel = "ok" | "near" | "full";
+
+/** Mendekati batas mulai 80% dari batas topik per koneksi. */
+export function limitLevel(count: number, max: number): LimitLevel {
+  if (count >= max) return "full";
+  return count >= Math.ceil(max * 0.8) ? "near" : "ok";
+}
+
+export interface AddPlan {
+  next: string[];
+  /** Topik record yang digantikan oleh topik collection yang ditambahkan. */
+  replaced: string[];
+  error?: string;
+}
+
+/**
+ * Menambah satu topik. Topik collection ("posts") sudah mencakup semua topik recordnya
+ * ("posts/<id>"), jadi yang terakhir digantikan: ini membebaskan slot, sehingga penambahan
+ * tetap boleh walau jumlah topik sudah di batas selama hasil akhirnya muat.
+ */
+export function planAddTopic(topics: string[], candidate: string, max: number): AddPlan {
+  if (!candidate) return { next: topics, replaced: [] };
+  if (topics.includes(candidate)) return { next: topics, replaced: [], error: "Topik ini sudah ada." };
+  const replaced = candidate.includes("/") ? [] : topics.filter((t) => t.startsWith(`${candidate}/`));
+  const next = [...topics.filter((t) => !replaced.includes(t)), candidate];
+  if (next.length > max) return { next: topics, replaced: [], error: `Batas ${max} topik per koneksi tercapai; server menolak topik berikutnya.` };
+  return { next, replaced };
+}
+
+/** Menambah banyak collection sekaligus; yang tidak muat dilaporkan, bukan dibuang diam-diam. */
+export function planAddMany(topics: string[], candidates: string[], max: number): { next: string[]; added: string[]; skipped: string[] } {
+  let cur = topics;
+  const added: string[] = [];
+  const skipped: string[] = [];
+  for (const c of candidates) {
+    if (cur.includes(c)) continue;
+    const plan = planAddTopic(cur, c, max);
+    if (plan.error) skipped.push(c);
+    else {
+      cur = plan.next;
+      added.push(c);
+    }
+  }
+  return { next: cur, added, skipped };
+}
+
 
 export type Subscriber = { kind: "anon" } | { kind: "user"; record: CollectionRecord } | { kind: "superuser" };
 

@@ -1,13 +1,13 @@
 import { useMemo, useState } from "react";
 import { lockedSuffix } from "@/lib/lock";
-import { AlertTriangle, CheckCircle2, CircleSlash, Lock, Plus, Plug, PlugZap, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleSlash, Layers, Lock, Plus, Plug, PlugZap, X } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/CopyButton";
 import { BASE_URL } from "@/lib/api";
 import { recordLabel } from "@/lib/records";
-import { subscribeSnippet, topicAccess, type Subscriber, type TopicAccess } from "@/lib/realtime";
+import { limitLevel, planAddMany, planAddTopic, subscribeSnippet, topicAccess, type Subscriber, type TopicAccess } from "@/lib/realtime";
 import { cn } from "@/lib/utils";
 
 const ACCESS_ICON: Record<TopicAccess["kind"], { icon: typeof CheckCircle2; className: string }> = {
@@ -39,6 +39,7 @@ export function SubscriptionPanel({ collections, maxTopics, connectedId, receive
   const [recordId, setRecordId] = useState("");
   const [topics, setTopics] = useState<string[]>(["posts"]);
   const [snippet, setSnippet] = useState<"curl" | "sdk">("sdk");
+  const [notice, setNotice] = useState<string | null>(null);
 
   const subscriber: Subscriber = useMemo(() => {
     if (who === "anon") return { kind: "anon" };
@@ -50,23 +51,36 @@ export function SubscriptionPanel({ collections, maxTopics, connectedId, receive
   const col = targets.find((c) => c.name === colName);
   const records = col?.records ?? [];
   const candidate = scope === "collection" ? colName : recordId ? `${colName}/${recordId}` : "";
-  const full = topics.length >= maxTopics;
-  const duplicate = candidate !== "" && topics.includes(candidate);
+  const level = limitLevel(topics.length, maxTopics);
+  const plan = planAddTopic(topics, candidate, maxTopics);
   const covered = scope === "record" && topics.includes(colName);
-  const addError = !candidate
-    ? scope === "record"
-      ? "Pilih record dulu."
-      : null
-    : duplicate
-      ? "Topik ini sudah ada."
-      : full
-        ? `Batas ${maxTopics} topik per koneksi tercapai; server menolak topik berikutnya.`
-        : null;
+  const addError = !candidate ? (scope === "record" ? "Pilih record dulu." : null) : (plan.error ?? null);
+  // Peringatan sebelum menambah: topik yang tidak akan menerima event bagi pelanggan ini.
+  const candidateAccess = candidate && !plan.error ? topicAccess(collections, candidate, subscriber) : null;
+  const candidateBlocked = candidateAccess !== null && candidateAccess.kind !== "all" && candidateAccess.kind !== "some";
+  const deadTopics = topics.filter((t) => {
+    const k = topicAccess(collections, t, subscriber).kind;
+    return k === "none" || k === "locked" || k === "invalid";
+  });
+  const allDead = topics.length > 0 && deadTopics.length === topics.length;
+  const remaining = maxTopics - topics.length;
 
   function add() {
     if (addError || !candidate) return;
-    // Topik collection mencakup semua record-nya: topik record yang sama jadi berlebihan.
-    setTopics((ts) => (scope === "collection" ? [...ts.filter((t) => t.split("/")[0] !== colName), candidate] : [...ts, candidate]));
+    setTopics(plan.next);
+    setNotice(plan.replaced.length ? `Topik “${candidate}” menggantikan ${plan.replaced.length} topik record (${plan.replaced.join(", ")}) karena sudah mencakupnya.` : null);
+  }
+
+  function addAll() {
+    const res = planAddMany(topics, targets.map((c) => c.name), maxTopics);
+    setTopics(res.next);
+    setNotice(
+      res.skipped.length
+        ? `${res.added.length} collection ditambahkan; ${res.skipped.length} tidak muat di batas ${maxTopics} topik: ${res.skipped.join(", ")}.`
+        : res.added.length
+          ? `${res.added.length} collection ditambahkan.`
+          : "Semua collection sudah ada di daftar topik.",
+    );
   }
 
   const connected = connectedId !== null;
@@ -161,16 +175,56 @@ export function SubscriptionPanel({ collections, maxTopics, connectedId, receive
             {covered && <p className="text-fg-muted">Topik “{colName}” sudah mencakup record ini; topik record tidak menambah event.</p>}
           </fieldset>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" onClick={add} disabled={!!addError || !candidate}>
               <Plus aria-hidden="true" />
               Tambah topik
             </Button>
-            {addError && candidate && <span className="text-danger">{addError}</span>}
-            <span className={cn("ml-auto font-mono", full ? "text-danger" : "text-fg-muted")}>
-              {topics.length}/{maxTopics} topik
-            </span>
+            <Button size="sm" variant="outline" onClick={addAll} disabled={connected}>
+              <Layers aria-hidden="true" />
+              Tambah semua collection
+            </Button>
+            {addError && candidate && !(level === "full" && addError.startsWith("Batas")) && <span className="text-danger">{addError}</span>}
           </div>
+          {candidate && !plan.error && plan.replaced.length > 0 && (
+            <p className="flex items-start gap-1.5 text-fg-muted">
+              <AlertTriangle className="mt-px size-3.5 shrink-0 text-accent" aria-hidden="true" />
+              Menambah “{candidate}” menggantikan {plan.replaced.length} topik record yang sudah tercakup.
+            </p>
+          )}
+          {candidateBlocked && candidateAccess && (
+            <p className="flex items-start gap-1.5 text-accent">
+              <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+              Sebagai pelanggan ini, “{candidate}” tidak akan menerima event: {candidateAccess.text}
+            </p>
+          )}
+          <div>
+            <div className="flex items-center justify-between font-mono">
+              <span className="text-fg-muted">Topik terpasang</span>
+              <span className={cn(level === "full" ? "text-danger" : level === "near" ? "text-accent" : "text-fg-muted")}>
+                {topics.length}/{maxTopics} topik
+              </span>
+            </div>
+            <div role="meter" aria-label="Pemakaian batas topik" aria-valuemin={0} aria-valuemax={maxTopics} aria-valuenow={topics.length} className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-muted">
+              <div className={cn("h-full transition-[width]", level === "full" ? "bg-danger" : level === "near" ? "bg-accent" : "bg-primary")} style={{ width: `${Math.min(100, (topics.length / maxTopics) * 100)}%` }} />
+            </div>
+            {level !== "ok" && (
+              <p role="status" className={cn("mt-1.5 flex items-start gap-1.5", level === "full" ? "text-danger" : "text-accent")}>
+                <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                {level === "full"
+                  ? `Batas ${maxTopics} topik per koneksi tercapai. Hapus topik atau ganti dengan topik collection (yang mencakup semua record-nya).`
+                  : `Mendekati batas: sisa ${remaining} topik. Server menolak topik di atas ${maxTopics}.`}
+              </p>
+            )}
+          </div>
+          {notice && (
+            <p role="status" className="flex items-start gap-1.5 rounded-md bg-surface-muted px-2 py-1.5">
+              <span className="min-w-0 flex-1">{notice}</span>
+              <button type="button" onClick={() => setNotice(null)} className="rounded p-0.5 hover:bg-border" aria-label="Tutup pemberitahuan">
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            </p>
+          )}
 
           <ul className="divide-y divide-border rounded-md border border-border" aria-label="Topik langganan">
             {topics.length === 0 && <li className="px-3 py-4 text-center text-fg-muted">Belum ada topik.</li>}
@@ -207,6 +261,12 @@ export function SubscriptionPanel({ collections, maxTopics, connectedId, receive
               <PlugZap aria-hidden="true" />
               Hubungkan koneksi uji
             </Button>
+          )}
+          {allDead && !connected && (
+            <p className="flex items-start gap-1.5 text-accent">
+              <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+              Tidak ada topik yang akan menerima event untuk pelanggan ini. Koneksi tetap terbuka, tetapi feed akan kosong.
+            </p>
           )}
           {connected && <p className="text-fg-muted">Ubah topik lalu hubungkan ulang: topik dikirim sekali saat koneksi SSE dibuka.</p>}
         </div>

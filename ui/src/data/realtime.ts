@@ -90,6 +90,19 @@ export const realtimeConnections: RealtimeConnection[] = [
     eventsSent: 9,
   },
   {
+    // Heartbeat berhenti >2 interval: koneksi diduga mati di balik proxy dan menunggu dibersihkan.
+    id: "sse_dd91",
+    instance: "kb-1",
+    auth: { kind: "anon" },
+    topics: ["products"],
+    ip: "36.71.4.208",
+    userAgent: "Safari 18 · iOS",
+    connectedAt: "2026-12-07T02:40:10.000Z",
+    lastEventAt: "2026-12-07T04:51:12.000Z",
+    lastHeartbeatAt: "2026-12-07T05:03:20.000Z",
+    eventsSent: 9,
+  },
+  {
     id: "sse_3b6e",
     instance: "kb-1",
     auth: { kind: "record", collection: "users", recordId: "7b1e…c2" },
@@ -209,4 +222,8 @@ export const simulatedEvents: Omit<RealtimeEvent, "outboxId" | "at">[] = [
   { collection: "orders", recordId: "o772…19", action: "update", groups: 2, delivered: 1, filtered: 1, ruleMode: "memory", data: { id: "o772…19", customer: "Marco", total: 89000, status: "dibayar" } },
   { collection: "posts", recordId: "a91f…03", action: "update", groups: 2, delivered: 3, filtered: 0, ruleMode: "public", data: { id: "a91f…03", title: "Halo dunia", status: "published", views: 3 } },
   { collection: "comments", recordId: "c0e2…5b", action: "delete", groups: 3, delivered: 3, filtered: 0, ruleMode: "public", data: { id: "c0e2…5b", post: "5d02…9e", author: "9d40…a1", body: "Mantap, sudah dicoba!" } },
+  // Hapus pada collection dengan rule terbatas: hanya pemilik/superuser yang menerima isinya.
+  { collection: "orders", recordId: "o655…07", action: "delete", groups: 2, delivered: 1, filtered: 1, ruleMode: "memory", data: { id: "o655…07", customer: "Sinta", total: 45000, status: "batal" } },
+  // Hapus akun: field hidden (password_hash) tidak pernah masuk snapshot outbox.
+  { collection: "users", recordId: "4c7e…d8", action: "delete", groups: 1, delivered: 1, filtered: 0, ruleMode: "memory", data: { id: "4c7e…d8", email: "tamu@contoh.id", name: "Tamu", verified: false } },
 ];

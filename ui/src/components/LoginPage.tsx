@@ -74,8 +74,11 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
       setLockedUntil(Date.now() + res.error.retryAfter * 1000);
     }
     if (res.error.fields?.email) emailRef.current?.focus();
-    else {
-      // Password dikosongkan setelah gagal, email dipertahankan.
+    else if (res.error.status === 0 || res.error.status >= 500) {
+      // Bukan salah isian: password dipertahankan supaya tinggal coba lagi.
+      passwordRef.current?.focus();
+    } else {
+      // Password dikosongkan setelah ditolak, email dipertahankan.
       setPassword("");
       passwordRef.current?.focus();
     }
@@ -115,7 +118,14 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
               <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
               <div>
                 <p className="font-semibold">{error.message}</p>
-                {error.status === 429 ? (
+                {error.detail && <p>{error.detail}</p>}
+                {error.status === 403 ? (
+                  <p>
+                    Butuh akses admin? Buat superuser lewat CLI di server: <code className="font-mono">kancil superuser create</code>
+                  </p>
+                ) : error.status === 0 || error.status >= 500 ? (
+                  <p>Isian kamu tidak diubah; tekan Masuk untuk mencoba lagi.</p>
+                ) : error.status === 429 ? (
                   <p>{locked ? `Coba lagi dalam ${lockLeft} detik.` : "Silakan coba lagi."}</p>
                 ) : (
                   left < LOGIN_MAX_FAILS && left > 0 && <p>Sisa {left} percobaan sebelum dibatasi sementara.</p>
@@ -212,6 +222,14 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
           {env === "dev" && (
             <p className="rounded-md border border-dashed border-border px-3 py-2">
               Data tiruan: <span className="font-mono text-fg">{DEMO_CREDENTIALS.email}</span> / <span className="font-mono text-fg">{DEMO_CREDENTIALS.password}</span>
+              {" · "}
+              <a href="?server=error#/login" className="underline underline-offset-2 hover:text-fg">
+                galat server
+              </a>
+              {" · "}
+              <a href="?server=down#/login" className="underline underline-offset-2 hover:text-fg">
+                server mati
+              </a>
               {onSimulateFresh && (
                 <>
                   {" · "}

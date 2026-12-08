@@ -1,4 +1,4 @@
-import { checkPassword, setSuperuserPassword, superuserEmails } from "@/lib/auth";
+import { checkPassword, readUsers, setSuperuserPassword, superuserEmails, USERS_KEY, type MockUser } from "@/lib/auth";
 
 // Alur akun lewat email (FR-20) tiruan: lupa password, reset password, verifikasi email.
 // Nanti diganti endpoint auth-request-password-reset / auth-confirm-password-reset /
@@ -15,25 +15,6 @@ export const TOKEN_TTL_MS: Record<TokenType, number> = {
 export const MAIL_WINDOW_S = 15 * 60;
 export const MAIL_MAX_PER_EMAIL = 3;
 export const MAIL_MAX_PER_IP = 10;
-
-/** Akun collection `users` tiruan (selain superuser di lib/auth); di server: record `users` dengan password_hash argon2id. */
-export interface MockUser {
-  id: string;
-  name: string;
-  email: string;
-  password: string;
-  createdAt: string;
-}
-
-const USERS_KEY = "kb_mock_users";
-const SEED_USERS: MockUser[] = [
-  { id: "usr_rani", name: "Rani Putri", email: "rani@contoh.id", password: "passwordRani1", createdAt: "2026-11-02T08:00:00.000Z" },
-  { id: "usr_marco", name: "Marco Santoso", email: "marco@contoh.id", password: "passwordMarco1", createdAt: "2026-11-05T08:00:00.000Z" },
-];
-
-export function readUsers(): MockUser[] {
-  return read<MockUser[]>(USERS_KEY, SEED_USERS);
-}
 
 interface StoredToken {
   token: string;
@@ -294,6 +275,8 @@ export async function confirmPasswordReset(token: string, password: string, conf
   const used = consume("password_reset", token, now);
   if (!used) return { ok: false, error: { status: 400, code: "invalid_token", message: "Tautan reset tidak berlaku lagi. Minta tautan baru." } };
   setSuperuserPassword(used.email, password);
+  const users = readUsers();
+  if (users.some((u) => u.email === used.email)) write(USERS_KEY, users.map((u) => (u.email === used.email ? { ...u, password } : u)));
   return { ok: true, email: used.email };
 }
 

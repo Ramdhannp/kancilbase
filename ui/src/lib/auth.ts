@@ -27,8 +27,10 @@ export interface AdminSession {
 
 export interface AuthError {
   /** 0 = request tidak sampai ke server (jaringan). */
-  status: 0 | 400 | 401 | 429;
+  status: 0 | 400 | 401 | 403 | 429 | 500;
   message: string;
+  /** Penjelasan tambahan di bawah pesan utama. */
+  detail?: string;
   /** Untuk 429: detik sampai boleh mencoba lagi (header Retry-After). */
   retryAfter?: number;
   /** Error per field untuk validasi (400). */
@@ -36,6 +38,30 @@ export interface AuthError {
 }
 
 export type AuthResult = { ok: true; session: AdminSession } | { ok: false; error: AuthError };
+
+/** Akun collection `users` tiruan (bukan superuser); di server: record `users` dengan password_hash argon2id. */
+export interface MockUser {
+  id: string;
+  name: string;
+  email: string;
+  password: string;
+  createdAt: string;
+}
+
+export const USERS_KEY = "kb_mock_users";
+const SEED_USERS: MockUser[] = [
+  { id: "usr_rani", name: "Rani Putri", email: "rani@contoh.id", password: "passwordRani1", createdAt: "2026-11-02T08:00:00.000Z" },
+  { id: "usr_marco", name: "Marco Santoso", email: "marco@contoh.id", password: "passwordMarco1", createdAt: "2026-11-05T08:00:00.000Z" },
+];
+
+export function readUsers(): MockUser[] {
+  try {
+    const raw = localStorage.getItem(USERS_KEY);
+    return raw ? (JSON.parse(raw) as MockUser[]) : SEED_USERS;
+  } catch {
+    return SEED_USERS;
+  }
+}
 
 interface MockSuperuser {
   id: string;
@@ -109,6 +135,12 @@ function randomToken(prefix: string) {
  */
 export async function authWithPassword(email: string, password: string, now = Date.now()): Promise<AuthResult> {
   await new Promise((r) => setTimeout(r, 500));
+  // Demo galat sisi server: ?server=down (tak terjangkau) atau ?server=error (500).
+  const server = new URLSearchParams(window.location.search).get("server");
+  if (server === "down") throw new Error("network");
+  if (server === "error") {
+    return { ok: false, error: { status: 500, message: "Server sedang bermasalah.", detail: "Bukan salah email atau passwordmu. Coba lagi sebentar; jika berulang, periksa log server." } };
+  }
   const fields = validateLogin(email, password);
   if (fields) return { ok: false, error: { status: 400, message: "Periksa kembali isian form.", fields } };
 
@@ -119,6 +151,14 @@ export async function authWithPassword(email: string, password: string, now = Da
   }
 
   const user = readSuperusers().find((u) => u.email === email.trim().toLowerCase());
+  // Password benar tetapi akun `users`, bukan superuser: pesan khusus (tidak dihitung percobaan gagal).
+  // Hanya pemilik password yang melihat pesan ini, jadi keberadaan akun tidak bisa ditebak.
+  if (!user && readUsers().some((u) => u.email === email.trim().toLowerCase() && u.password === password)) {
+    return {
+      ok: false,
+      error: { status: 403, message: "Akun ini bukan superuser.", detail: "Area admin hanya untuk superuser. Akun pengguna dipakai oleh aplikasi yang memakai KancilBase." },
+    };
+  }
   if (!user || user.password !== password) {
     failures.push(now);
     return { ok: false, error: { status: 400, message: "Email atau password salah." } };

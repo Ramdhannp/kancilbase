@@ -114,9 +114,9 @@ Hook plugin dipanggil oleh `records.Service` pada jalur yang sama dengan hook JS
 
 ## Batas saat ini
 
-- Registri hanya di memori; status aktif dari `_plugins` diterapkan oleh `Loader` (lihat "Memuat plugin"). Belum ada plugin bawaan, jadi registri `serve` kosong.
+- Registri hanya di memori; status aktif dari `_plugins` diterapkan oleh `Loader` (lihat "Memuat plugin"). Plugin bawaan: Midtrans, Xendit, OTP WhatsApp (semua nonaktif sampai diaktifkan); panduan menulis sendiri di `docs/plugin-authoring.md`.
 - Daftar hook tampil di `GET /api/admin/plugins`.
-- Hook record saja; kontribusi route dan pengaturan menyusul.
+- Bagian ini hanya hook record; endpoint dan job dibahas di bagian berikutnya, pengaturan lewat `plugins.Setting` (lihat `docs/plugin-authoring.md`).
 - Hook plugin tidak ikut tercatat di log eksekusi hook JS (`_logs`).
 
 # Endpoint plugin
@@ -194,8 +194,8 @@ tetap bebas).
 
 ## Batas saat ini
 
-- Registri hanya di memori; status aktif dari `_plugins` diterapkan oleh `Loader`. Belum ada plugin
-  bawaan yang mendaftar endpoint.
+- Registri hanya di memori; status aktif dari `_plugins` diterapkan oleh `Loader`. Plugin pembayaran
+  dan OTP bawaan mendaftar endpoint (lihat `docs/plugin-midtrans.md`, `plugin-xendit.md`, `plugin-otp-whatsapp.md`).
 - Daftar endpoint tampil di `GET /api/admin/plugins`; belum ada log per request ke `_logs`.
 - Belum ada pembatasan laju; handler publik (mis. OTP) wajib membatasi sendiri.
 

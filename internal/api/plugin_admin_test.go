@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/Ramdhannp/kancilbase/internal/plugins"
 	"github.com/Ramdhannp/kancilbase/internal/plugins/midtrans"
+	"github.com/Ramdhannp/kancilbase/internal/plugins/otpwhatsapp"
 	"github.com/Ramdhannp/kancilbase/internal/plugins/xendit"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 )
@@ -490,6 +492,71 @@ func TestXenditEndpointsOverHTTP(t *testing.T) {
 	var status string
 	_ = e.pool.QueryRow(context.Background(), `SELECT status FROM _payment_transactions WHERE id=$1::uuid`, id).Scan(&status)
 	if status != "paid" {
+		t.Fatalf("status = %s", status)
+	}
+}
+
+func TestOTPWhatsAppEndpointsOverHTTP(t *testing.T) {
+	e, reg := newPluginEnv(t)
+	var gotAuth, gotMsg string
+	wa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotAuth, gotMsg = r.Header.Get("Authorization"), r.PostForm.Get("message")
+		_, _ = w.Write([]byte(`{"status":true}`))
+	}))
+	defer wa.Close()
+	if err := reg.Load(otpwhatsapp.New(otpwhatsapp.Options{
+		Key:       []byte("0123456789abcdef0123456789abcdef"),
+		Providers: map[string]otpwhatsapp.Provider{"fonnte": otpwhatsapp.Fonnte{BaseURL: wa.URL}},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	const apiKey = "fonnte-key-HTTP-1"
+	t.Setenv(plugins.EnvName("otp-whatsapp", "provider"), "fonnte")
+	t.Setenv(plugins.EnvName("otp-whatsapp", "api_key"), apiKey)
+	e.installPlugin("otp-whatsapp", otpwhatsapp.Version, `{}`, false)
+
+	send := []byte(`{"phone":"0812-3456-7890","purpose":"login"}`)
+	// Plugin baru nonaktif: rute tidak ada.
+	if st, _, _ := e.pluginReq("POST", "/api/plugins/otp-whatsapp/send", send, nil); st != 404 {
+		t.Fatalf("nonaktif = %d", st)
+	}
+	if st, out := e.do("PATCH", "/api/admin/plugins/otp-whatsapp", map[string]any{"enabled": true}); st != 200 {
+		t.Fatalf("aktifkan: %d %v", st, out)
+	}
+	// Rute publik: tanpa login. Pesan sampai ke penyedia, kode tidak ada di respons.
+	st, _, out := e.pluginReq("POST", "/api/plugins/otp-whatsapp/send", send, nil)
+	if st != 201 || !strings.Contains(out, `"phone":"+62812****7890"`) || strings.Contains(out, apiKey) {
+		t.Fatalf("send = %d %s", st, out)
+	}
+	code := regexp.MustCompile(`\b\d{6}\b`).FindString(gotMsg)
+	if gotAuth != apiKey || code == "" || strings.Contains(out, code) {
+		t.Fatalf("pesan penyedia: auth=%q msg=%q resp=%s", gotAuth, gotMsg, out)
+	}
+	var id string
+	if err := e.pool.QueryRow(context.Background(), `SELECT id::text FROM _otp_logs`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	// Jeda 30 detik: permintaan kedua langsung ditolak dengan 429.
+	if st, _, o := e.pluginReq("POST", "/api/plugins/otp-whatsapp/send", send, nil); st != 429 || !strings.Contains(o, "retry_after_seconds") {
+		t.Fatalf("jeda = %d %s", st, o)
+	}
+	bad := "000000"
+	if code == bad {
+		bad = "111111"
+	}
+	vb := func(c string) []byte {
+		return []byte(fmt.Sprintf(`{"request_id":%q,"phone":"081234567890","code":%q}`, id, c))
+	}
+	if st, _, o := e.pluginReq("POST", "/api/plugins/otp-whatsapp/verify", vb(bad), nil); st != 400 || !strings.Contains(o, `"attempts_left":4`) {
+		t.Fatalf("kode salah = %d %s", st, o)
+	}
+	if st, _, o := e.pluginReq("POST", "/api/plugins/otp-whatsapp/verify", vb(code), nil); st != 200 || !strings.Contains(o, `"verified":true`) {
+		t.Fatalf("verify = %d %s", st, o)
+	}
+	var status string
+	_ = e.pool.QueryRow(context.Background(), `SELECT status FROM _otp_logs WHERE id=$1::uuid`, id).Scan(&status)
+	if status != "verified" {
 		t.Fatalf("status = %s", status)
 	}
 }

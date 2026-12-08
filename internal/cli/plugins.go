@@ -9,13 +9,14 @@ import (
 
 	"github.com/Ramdhannp/kancilbase/internal/plugins"
 	"github.com/Ramdhannp/kancilbase/internal/plugins/midtrans"
+	"github.com/Ramdhannp/kancilbase/internal/plugins/otpwhatsapp"
 	"github.com/Ramdhannp/kancilbase/internal/plugins/xendit"
 )
 
 // builtinPlugins plugin yang dikompilasi ke binary. Plugin resmi ditambahkan di sini; semuanya
-// nonaktif sampai admin mengaktifkannya (plugin pembayaran juga butuh kunci API; lihat docs/plugin-midtrans.md dan docs/plugin-xendit.md).
+// nonaktif sampai admin mengaktifkannya (plugin pembayaran juga butuh kunci API; lihat docs/plugin-midtrans.md, docs/plugin-xendit.md, dan docs/plugin-otp-whatsapp.md).
 func builtinPlugins() []plugins.Plugin {
-	return []plugins.Plugin{midtrans.New(midtrans.Options{}), xendit.New(xendit.Options{})}
+	return []plugins.Plugin{midtrans.New(midtrans.Options{}), xendit.New(xendit.Options{}), otpwhatsapp.New(otpwhatsapp.Options{})}
 }
 
 // startPlugins memuat plugin ke registri, menyelaraskannya dengan _plugins (baris baru nonaktif,

@@ -41,6 +41,14 @@ type JobContext struct {
 	out []string
 }
 
+// Key kunci idempotensi satu eksekusi job: sama untuk semua instance dan percobaan ulang pada menit
+// terjadwal yang sama, unik untuk tiap "Jalankan sekarang". Pakai sebagai Idempotency-Key saat
+// memanggil layanan luar (mis. penyedia pembayaran) supaya eksekusi yang di-ROLLBACK lalu diulang
+// tidak menggandakan efek di luar database.
+func (j *JobContext) Key() string {
+	return JobName(j.Plugin, j.Name) + "@" + j.ScheduledAt.UTC().Format("2006-01-02T15:04:05.000000Z")
+}
+
 // Log mencatat satu baris keluaran job (tersamarkan, tampil di riwayat job di admin).
 func (j *JobContext) Log(args ...any) {
 	line := hooks.RedactText(strings.TrimSpace(fmt.Sprintln(args...)))
@@ -182,12 +190,14 @@ type Scheduler struct {
 	Timeout time.Duration
 	// Retention umur riwayat _cron_runs (default 7 hari).
 	Retention time.Duration
-	Logger    *slog.Logger
-	Now       func() time.Time
+	// StaleAfter umur baris "running" yatim sebelum ditandai error (default 5 menit).
+	StaleAfter time.Duration
+	Logger     *slog.Logger
+	Now        func() time.Time
 }
 
 func (s *Scheduler) engine() *hooks.Scheduler {
-	return &hooks.Scheduler{Pool: s.Pool, Instance: s.Instance, Retention: s.Retention, Logger: s.Logger, Now: s.Now}
+	return &hooks.Scheduler{Pool: s.Pool, Instance: s.Instance, Retention: s.Retention, StaleAfter: s.StaleAfter, Logger: s.Logger, Now: s.Now}
 }
 
 func (s *Scheduler) now() time.Time {
@@ -221,6 +231,13 @@ func (s *Scheduler) Tick(ctx context.Context, at time.Time) []hooks.CronResult {
 	at = at.UTC().Truncate(time.Minute)
 	if at.Minute() == 0 {
 		s.engine().Prune(ctx)
+	}
+	if at.Minute()%hooks.ReapEvery == 0 {
+		if n, err := s.engine().ReapStale(ctx); err != nil {
+			s.logger().Warn("job plugin: gagal memeriksa job yatim", "err", err)
+		} else if n > 0 {
+			s.logger().Warn("job plugin: job yatim ditandai error", "jumlah", n)
+		}
 	}
 	var (
 		mu  sync.Mutex

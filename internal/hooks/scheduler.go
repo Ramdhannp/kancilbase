@@ -54,8 +54,11 @@ type Scheduler struct {
 	Timeout time.Duration
 	// Retention umur riwayat _cron_runs (default 7 hari); dibersihkan tiap jam.
 	Retention time.Duration
-	Logger    *slog.Logger
-	Now       func() time.Time
+	// StaleAfter umur baris "running" tanpa pemegang kunci sebelum dianggap yatim dan ditandai
+	// error (default 5 menit); diperiksa tiap 5 menit.
+	StaleAfter time.Duration
+	Logger     *slog.Logger
+	Now        func() time.Time
 }
 
 func (s *Scheduler) now() time.Time {
@@ -126,6 +129,9 @@ func (s *Scheduler) Tick(ctx context.Context, at time.Time) []CronResult {
 	}
 	if at.Minute() == 0 {
 		s.Prune(ctx)
+	}
+	if at.Minute()%ReapEvery == 0 {
+		s.reapLogged(ctx)
 	}
 	var (
 		mu  sync.Mutex
@@ -298,6 +304,59 @@ func (s *Scheduler) runClaimed(ctx context.Context, job claimedJob, at time.Time
 }
 
 var errStillRunning = errors.New("cron: masih berjalan")
+
+// ReapEvery jarak (menit) pemeriksaan baris running yatim oleh penjadwal.
+const ReapEvery = 5
+
+// DefaultStaleAfter umur minimum baris running yatim sebelum ditandai error.
+const DefaultStaleAfter = 5 * time.Minute
+
+// staleReason isi kolom error untuk job yang pemrosesnya mati di tengah jalan.
+const staleReason = "instance berhenti saat job berjalan (tidak ada kunci aktif)"
+
+func (s *Scheduler) reapLogged(ctx context.Context) {
+	n, err := s.ReapStale(ctx)
+	if err != nil {
+		s.logger().Warn("cron: gagal memeriksa job yatim", "err", err)
+		return
+	}
+	if n > 0 {
+		s.logger().Warn("cron: job yatim ditandai error", "jumlah", n)
+	}
+}
+
+// ReapStale menandai error baris _cron_runs berstatus running yang lebih tua dari StaleAfter dan
+// tidak lagi dipegang siapa pun: proses yang menjalankannya mati (crash, OOM, dimatikan) sehingga
+// transaksi dan kunci advisory-nya sudah lepas. Job yang masih benar-benar berjalan memegang kunci,
+// jadi barisnya tidak disentuh. Mengembalikan jumlah baris yang ditandai. Baris yatim tidak pernah
+// menghalangi jadwal berikutnya (kunci ikut lepas bersama transaksi), tetapi riwayatnya akan terus
+// terlihat "berjalan" tanpa ini.
+func (s *Scheduler) ReapStale(ctx context.Context) (int, error) {
+	after := s.StaleAfter
+	if after <= 0 {
+		after = DefaultStaleAfter
+	}
+	var n int
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		// Kunci per job dicoba di dalam transaksi ini dan ditahan sampai COMMIT, jadi job yang baru
+		// saja diklaim tidak bisa mengambilnya di tengah pemeriksaan.
+		rows, err := tx.Query(ctx, `
+			UPDATE _cron_runs r SET status = 'error', finished_at = now(), error = $3
+			WHERE r.status = 'running' AND r.started_at < $1
+			  AND pg_try_advisory_xact_lock($2, hashtext(r.job))
+			RETURNING r.job`,
+			s.now().Add(-after), cronLockClass, staleReason)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			n++
+		}
+		return rows.Err()
+	})
+	return n, err
+}
 
 // Prune menghapus riwayat _cron_runs yang lebih tua dari Retention (default 7 hari).
 func (s *Scheduler) Prune(ctx context.Context) {

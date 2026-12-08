@@ -249,6 +249,50 @@ Memakai mesin yang sama dengan job JS (`hooks.Scheduler.RunExternal`), jadi peri
   (plugin nonaktif tidak bisa dijalankan manual), hasil dicatat sebagai `manual`.
 - `Scheduler` selalu dijalankan oleh `serve` (tidak bergantung pada folder `kb_hooks`).
 
+## Anti-dobel: tiga lapis
+
+Job tidak boleh berjalan dobel, baik antar instance, antar jadwal, maupun setelah crash:
+
+1. **Klaim per jadwal.** Satu jadwal (nama job + menit) diklaim dengan `INSERT … ON CONFLICT DO NOTHING`
+   di `_cron_runs (job, scheduled_at)`. Banyak instance yang berdetak pada menit yang sama: satu
+   menjalankan, sisanya mendapat `claimed`. Restart pada menit yang sama tidak mengulang jadwal yang
+   sudah diklaim. Job yang gagal tidak dicoba ulang otomatis pada menit itu (jadwal berikutnya jalan
+   normal).
+2. **Kunci advisory per job** (kelas `0x6b63`, `hashtext(nama job)`) yang dipegang transaksi job:
+   job yang lambat tidak tumpang tindih dengan jadwal berikutnya (`skipped`), juga untuk
+   "Jalankan sekarang". Kunci lepas otomatis bersama transaksi, jadi proses yang mati tidak
+   meninggalkan kunci.
+3. **Pembersihan baris yatim.** Proses yang mati di tengah job meninggalkan baris `running` di
+   riwayat. Tiap 5 menit (`hooks.ReapEvery`) penjadwal menandai `error` baris `running` yang lebih
+   tua dari `StaleAfter` (default 5 menit) **dan** tidak lagi dipegang siapa pun (kuncinya bisa
+   diambil). Job yang masih berjalan memegang kunci sehingga tidak disentuh. Berlaku untuk job JS
+   dan plugin. Baris yatim tidak pernah menghalangi jadwal berikutnya; ini hanya merapikan riwayat.
+
+### Untuk kode plugin
+
+- **`JobContext.Key()`**: kunci idempotensi satu eksekusi (`plugin:<plugin>/<job>@<menit UTC>`).
+  Sama untuk semua instance dan percobaan ulang pada jadwal yang sama; unik tiap "Jalankan
+  sekarang". Pakai sebagai `Idempotency-Key` ke layanan luar: transaksi job bisa di-ROLLBACK
+  (error, timeout) sementara panggilan luar sudah terjadi.
+- **`plugins.TryLock(ctx, db, nama)` / `plugins.Lock(ctx, db, nama)`**: kunci advisory bernama lintas
+  instance (kelas `0x6b70`, terpisah dari kunci cron) untuk mencegah pekerjaan yang sama diproses
+  dobel dari jalur berbeda, mis. job rekonsiliasi dan callback pembayaran untuk pesanan yang sama:
+
+  ```go
+  ok, err := plugins.TryLock(ctx, j.DB, "midtrans:order:"+orderID)
+  if err != nil || !ok {
+      return err // sedang diproses jalur lain; lewati
+  }
+  ```
+
+  Kunci dipegang sampai transaksi selesai (tidak ada `Unlock`), jadi hanya sah pada `ev.DB`
+  (`before*`), `JobContext.DB`, atau di dalam `plugins.Scope`. Pada pool (`after*`) mengembalikan
+  `ErrLockNeedsTransaction`, karena kunci langsung lepas di akhir perintah. Pakai `TryLock` pada hook
+  `before*` (menunggu menahan transaksi request); `Lock` menunggu sampai kunci lepas atau `ctx`
+  habis. Awali nama kunci dengan nama plugin.
+- Efek di luar database tidak ikut ROLLBACK dan klaim jadwal tidak melindungi dari job yang
+  di-ROLLBACK lalu dijalankan lagi secara manual: buat efek luar idempotent.
+
 ## Batas saat ini
 
 - Registri hanya di memori; belum ada plugin bawaan yang mendaftar job, dan belum ada endpoint admin

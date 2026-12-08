@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus, Trash2 } from "lucide-react";
 import { initialCollections, initialRuleLogs } from "@/data/mock";
 import { migrations as initialMigrations, type Migration } from "@/data/migrations";
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
 import { RulesPage } from "@/components/RulesPage";
+import { PublicBadge } from "@/components/PublicMarker";
 import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
@@ -28,7 +29,7 @@ import { ApiPreview } from "@/components/ApiPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { defaultFields, LOCKED_RULES } from "@/lib/collection";
-import { lockStatus } from "@/lib/lock";
+import { lockStatus, publicAccess } from "@/lib/lock";
 import { defaultSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
 import { cn } from "@/lib/utils";
 
@@ -162,6 +163,7 @@ export default function App() {
 
   const selected = collections.find((c) => c.id === selectedId) ?? collections[0];
   const lock = lockStatus(selected.rules);
+  const publicWrite = publicAccess(selected).write;
 
   // Notifikasi singkat setelah simpan.
   useEffect(() => {
@@ -439,6 +441,7 @@ export default function App() {
                 {lock.level === "partial" ? `${lock.locked.length}/5 terkunci` : lock.label}
               </Badge>
             </button>
+            <PublicBadge collection={selected} onClick={() => setTab("rules")} />
                 <span className="text-xs text-fg-muted">
                   <span className="font-mono">{selected.fields.length}</span> field ·{" "}
                   <span className="font-mono">{selected.records.length}</span> record
@@ -483,6 +486,18 @@ export default function App() {
               </div>
             </header>
 
+            {publicWrite.length > 0 && tab !== "rules" && (
+              <div role="status" className="flex flex-wrap items-center gap-2 border-b border-danger/30 bg-danger-soft px-4 py-2 text-xs text-danger">
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="font-semibold">Siapa pun bisa {publicWrite.join(", ")} record di collection ini.</span> Rule{" "}
+                  <span className="font-mono">@public</span> pada operasi tulis berlaku juga untuk pengunjung tanpa login.
+                </span>
+                <button type="button" onClick={() => setTab("rules")} className="ml-auto font-semibold underline underline-offset-2 hover:no-underline">
+                  Periksa rule
+                </button>
+              </div>
+            )}
             {lock.level === "locked" && tab !== "rules" && (
               <div className="flex flex-wrap items-center gap-2 border-b border-accent/30 bg-accent-soft px-4 py-2 text-xs text-accent">
                 <Lock className="size-3.5 shrink-0" aria-hidden="true" />

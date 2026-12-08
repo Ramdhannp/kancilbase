@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { redactSecrets } from "@/lib/errors";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { explorerHref, parseExplorerHash } from "@/lib/explorerLink";
+import { PublicOpIcon } from "@/components/PublicMarker";
 import { andFilters, searchableFields, searchFilter } from "@/lib/search";
 
 const AUTH_MODES: { id: AuthMode; label: string; hint: string }[] = [
@@ -324,6 +325,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                     >
                       <MethodBadge method={e.method} />
                       <span className="min-w-0 flex-1 truncate">{e.title}</span>
+                      <PublicOpIcon collection={collection} op={e.op} />
                     </button>
                   </li>
                 ))}

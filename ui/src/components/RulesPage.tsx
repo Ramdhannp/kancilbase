@@ -4,7 +4,7 @@ import type { Collection, RuleLogEntry, RuleOperation } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { ruleAccess, type Access } from "@/lib/api";
-import { lockStatus } from "@/lib/lock";
+import { lockStatus, publicAccess } from "@/lib/lock";
 import { cn } from "@/lib/utils";
 
 const OPS: { id: RuleOperation; label: string; write: boolean }[] = [
@@ -27,13 +27,8 @@ const KIND: Record<Kind, { label: string; icon: LucideIcon; cell: string; chip: 
 /** Tautan ke tab Rules milik collection (lihat parse di App). */
 export const rulesHref = (collection: string) => `#/collections/${encodeURIComponent(collection)}/rules`;
 
-/**
- * Operasi tulis yang @public: siapa pun bisa mengubah data. `create` publik di collection auth
- * adalah pendaftaran akun, jadi tidak dianggap berisiko.
- */
-function riskyOps(c: Collection): RuleOperation[] {
-  return OPS.filter((o) => o.write && !(c.type === "auth" && o.id === "create") && ruleAccess(c.rules[o.id]).kind === "public").map((o) => o.id);
-}
+/** Operasi tulis yang @public (tanpa pendaftaran akun di collection auth). */
+const riskyOps = (c: Collection): RuleOperation[] => publicAccess(c).write;
 
 interface RulesPageProps {
   collections: Collection[];

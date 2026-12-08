@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
 import { lockStatus } from "@/lib/lock";
+import { PublicIcon } from "@/components/PublicMarker";
 import { cn } from "@/lib/utils";
 
 interface CollectionListProps {
@@ -64,6 +65,7 @@ export function CollectionList({ collections, selectedId, onSelect, onCreate, cr
               >
                 <CollectionTypeIcon collection={c} className={active ? "text-primary" : "text-fg-muted"} />
                 <span className="min-w-0 flex-1 truncate font-mono">{c.name}</span>
+                <PublicIcon collection={c} />
                 <LockIcon collection={c} />
                 <span className={cn("w-6 text-right font-mono text-xs", active ? "text-primary" : "text-fg-muted")}>{c.records.length}</span>
               </button>

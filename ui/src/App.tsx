@@ -13,6 +13,8 @@ import { PublicBadge } from "@/components/PublicMarker";
 import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
+import { PluginsPage } from "@/components/PluginsPage";
+import { initialPlugins, type Plugin } from "@/data/plugins";
 import { QuickstartPage } from "@/components/QuickstartPage";
 import { OverviewPage } from "@/components/OverviewPage";
 import { LoginPage } from "@/components/LoginPage";
@@ -95,6 +97,7 @@ function pageFromHash(): Page {
   if (h.startsWith("#/migrations")) return "migrations";
   if (h.startsWith("#/hooks")) return "hooks";
   if (h.startsWith("#/realtime")) return "realtime";
+  if (h.startsWith("#/plugins")) return "plugins";
   if (h.startsWith("#/files")) return "files";
   if (h.startsWith("#/quickstart")) return "quickstart";
   if (h.startsWith("#/admins")) return "admins";
@@ -205,6 +208,7 @@ export default function App() {
   collectionsRef.current = collections;
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
+  const [plugins, setPlugins] = useState<Plugin[]>(() => (new URLSearchParams(window.location.search).get("plugins") === "empty" ? [] : initialPlugins));
   const [hookRuns, setHookRuns] = useState<HookExecution[]>(hookExecutions);
   const [reloadLog, setReloadLog] = useState<ReloadEvent[]>(reloadEvents);
   const [migrationItems, setMigrationItems] = useState<Migration[]>(() => (new URLSearchParams(window.location.search).get("migrations") === "empty" ? [] : initialMigrations));
@@ -450,6 +454,16 @@ export default function App() {
             };
             setHookRuns((rs) => [run, ...rs]);
             setNotice(`Job ${job.name} dijalankan.`);
+          }}
+          onOpenMenu={() => setMenuOpen(true)}
+        />
+      ) : page === "plugins" ? (
+        <PluginsPage
+          plugins={plugins}
+          onToggle={(name, enabled) => {
+            // Tiruan: nanti PATCH /api/admin/plugins/{name} { enabled }.
+            setPlugins((ps) => ps.map((p) => (p.name === name ? { ...p, enabled } : p)));
+            setNotice(`Plugin ${name} ${enabled ? "diaktifkan" : "dinonaktifkan"}.`);
           }}
           onOpenMenu={() => setMenuOpen(true)}
         />

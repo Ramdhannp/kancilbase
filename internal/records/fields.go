@@ -100,6 +100,7 @@ func (p *projection) columns(c *schema.Collection) []schema.Field {
 	}
 	for rel := range p.tree {
 		need[rel] = true
+		need["id"] = true // relasi balik dicocokkan lewat id record induk
 	}
 	var out []schema.Field
 	for _, f := range visibleFields(c) {
@@ -129,20 +130,27 @@ func (p *projection) apply(rec Record) Record {
 		return out
 	}
 	kept := map[string]any{}
-	for rel, set := range p.expand {
-		r, ok := exp[rel].(Record)
-		if !ok {
-			continue
-		}
+	pick := func(r Record, set map[string]bool) Record {
 		if set == nil {
-			kept[rel] = r
-			continue
+			return r
 		}
 		sub := Record{}
 		for f := range set {
 			sub[f] = r[f]
 		}
-		kept[rel] = sub
+		return sub
+	}
+	for rel, set := range p.expand {
+		switch v := exp[rel].(type) {
+		case Record: // relasi maju
+			kept[rel] = pick(v, set)
+		case []Record: // relasi balik
+			list := make([]Record, len(v))
+			for i, r := range v {
+				list[i] = pick(r, set)
+			}
+			kept[rel] = list
+		}
 	}
 	if len(kept) > 0 {
 		out["expand"] = kept

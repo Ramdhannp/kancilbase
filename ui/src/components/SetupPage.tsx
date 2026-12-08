@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { CopyButton } from "@/components/CopyButton";
-import { checkPassword, createFirstSuperuser, fetchSetupStatus, MIN_PASSWORD, type AdminSession } from "@/lib/auth";
+import { checkPassword, createFirstSuperuser, fetchSetupStatus, MIN_PASSWORD, needsSetup, type AdminSession } from "@/lib/auth";
 import { POSTGRES_SOURCE_LABEL, RUNNER_LABEL, superuserCommand, type InstanceInfo } from "@/data/instance";
 import { cn } from "@/lib/utils";
 
@@ -122,8 +122,15 @@ export function SetupPage({ env, onDone, onAlreadySetUp }: SetupPageProps) {
       if (!st.needsSetup) alreadyRef.current("Setup sudah selesai: superuser pertama sudah ada. Silakan masuk.");
       else if (st.instance) setInstance(st.instance);
     });
+    // Superuser dibuat dari tab lain: halaman setup mati tanpa menunggu kirim form.
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== null && e.key !== "kb_mock_superusers") return;
+      if (!needsSetup()) alreadyRef.current("Setup sudah selesai: superuser pertama sudah ada. Silakan masuk.");
+    };
+    window.addEventListener("storage", onStorage);
     return () => {
       alive = false;
+      window.removeEventListener("storage", onStorage);
     };
   }, []);
 

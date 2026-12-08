@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { AdminSession } from "@/lib/auth";
-import { oauthProviders, signInWithProvider, type OAuthError, type OAuthProviderId } from "@/lib/oauth";
+import { OAUTH_EVENT, readProviders, setProviderConfigured, signInWithProvider, type OAuthError, type OAuthProviderId } from "@/lib/oauth";
 
 function GoogleMark() {
   return (
@@ -26,22 +26,70 @@ function GitHubMark() {
 const MARK: Record<OAuthProviderId, () => React.JSX.Element> = { google: GoogleMark, github: GitHubMark };
 
 interface OAuthButtonsProps {
+  env?: "dev" | "production";
   disabled?: boolean;
   onLogin: (session: AdminSession) => void;
   onError: (error: OAuthError | null) => void;
 }
 
-export function OAuthButtons({ disabled, onLogin, onError }: OAuthButtonsProps) {
+export function OAuthButtons({ env, disabled, onLogin, onError }: OAuthButtonsProps) {
   const [pending, setPending] = useState<OAuthProviderId | null>(null);
+  const [providers, setProviders] = useState(readProviders);
+
+  useEffect(() => {
+    const sync = () => setProviders(readProviders());
+    window.addEventListener(OAUTH_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(OAUTH_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
 
   async function start(id: OAuthProviderId) {
-    const provider = oauthProviders.find((p) => p.id === id)!;
+    const provider = providers.find((p) => p.id === id)!;
     setPending(id);
     onError(null);
     const res = await signInWithProvider(provider);
     setPending(null);
     if (res.ok) onLogin(res.session);
     else onError(res.error);
+  }
+
+  // Seperti auth-methods: hanya provider yang aktif ditampilkan.
+  const active = providers.filter((p) => p.configured);
+  const devToggle =
+    env === "dev" ? (
+      <p className="text-center text-[11px] text-fg-muted">
+        Data tiruan:{" "}
+        {providers.map((p, i) => (
+          <span key={p.id}>
+            {i > 0 && " · "}
+            <button type="button" onClick={() => setProviderConfigured(p.id, !p.configured)} className="underline underline-offset-2 hover:text-fg">
+              {p.configured ? `matikan ${p.label}` : `aktifkan ${p.label}`}
+            </button>
+          </span>
+        ))}
+        {" · "}
+        <a href="?oauth=denied#/login" className="underline underline-offset-2 hover:text-fg">
+          dibatalkan
+        </a>
+        {" · "}
+        <a href="?oauth=unverified#/login" className="underline underline-offset-2 hover:text-fg">
+          email belum terverifikasi
+        </a>
+      </p>
+    ) : null;
+
+  if (active.length === 0) {
+    return (
+      <div className="space-y-2">
+        <p className="rounded-md bg-surface-muted px-3 py-2 text-center text-[11px] text-fg-muted">
+          Masuk dengan Google atau GitHub belum diaktifkan. Superuser bisa mengisi client ID &amp; secret di Settings → Auth providers.
+        </p>
+        {devToggle}
+      </div>
+    );
   }
 
   return (
@@ -51,24 +99,22 @@ export function OAuthButtons({ disabled, onLogin, onError }: OAuthButtonsProps) 
         atau
         <span className="h-px flex-1 bg-border" />
       </div>
-      <div className="grid grid-cols-2 gap-2">
-        {oauthProviders.map((p) => {
+      <div className={active.length > 1 ? "grid grid-cols-2 gap-2" : "grid grid-cols-1 gap-2"}>
+        {active.map((p) => {
           const Mark = MARK[p.id];
           return (
-            <Button
-              key={p.id}
-              size="md"
-              onClick={() => start(p.id)}
-              disabled={disabled || pending !== null || !p.configured}
-              title={p.configured ? `Masuk dengan ${p.label}` : `${p.label} belum dikonfigurasi di Settings`}
-            >
+            <Button key={p.id} size="md" onClick={() => start(p.id)} disabled={disabled || pending !== null} aria-busy={pending === p.id} title={`Masuk dengan ${p.label}`}>
               {pending === p.id ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Mark />}
               {pending === p.id ? "Mengalihkan…" : p.label}
             </Button>
           );
         })}
       </div>
+      <p role="status" className="sr-only">
+        {pending ? `Mengalihkan ke ${providers.find((p) => p.id === pending)?.label}` : ""}
+      </p>
       <p className="text-center text-[11px] text-fg-muted">Email terverifikasi dari provider harus sama dengan email superuser.</p>
+      {devToggle}
     </div>
   );
 }

@@ -3,6 +3,7 @@
 import type { Collection, CollectionRecord, Field, RecordValue, RuleOperation } from "@/data/types";
 import { ruleAccess, type HttpMethod } from "@/lib/api";
 import { findReferences } from "@/lib/records";
+import { evalRule, parseRule, RuleSyntaxError, type Node } from "@/lib/ruleEval";
 
 /** Identitas pemanggil yang disimulasikan. */
 export type AuthMode = "superuser" | "user" | "anon";
@@ -92,31 +93,34 @@ function intParam(q: URLSearchParams, name: string, def: number): number {
   return n;
 }
 
-// --- filter sederhana: a = 'x' && b >= 3 || c ~ 'kata' -------------------------------
+// --- filter: sintaks rule PRD 2.3 (kurung, &&, ||, relasi a.b) -------------------------
 
-type Cond = { field: string; op: string; value: RecordValue };
-
-function parseValue(raw: string): RecordValue {
-  const s = raw.trim();
-  if (/^'.*'$|^".*"$/.test(s)) return s.slice(1, -1);
-  if (s === "true" || s === "false") return s === "true";
-  if (s === "null") return null;
-  if (s !== "" && Number.isFinite(Number(s))) return Number(s);
-  throw new Error(`nilai “${s}” harus diberi tanda kutip`);
-}
-
-function parseFilter(c: Collection, filter: string): Cond[][] {
-  const known = new Set(visible(c).map((f) => f.name));
-  let s = filter.trim();
-  while (s.startsWith("(") && s.endsWith(")")) s = s.slice(1, -1).trim();
-  return s.split("||").map((group) =>
-    group.split("&&").map((part) => {
-      const m = part.trim().replace(/^\(|\)$/g, "").match(/^([a-zA-Z_][\w]*)\s*(!=|>=|<=|!~|=|>|<|~)\s*(.+)$/);
-      if (!m) throw new Error(`tidak bisa membaca “${part.trim()}”`);
-      if (!known.has(m[1])) throw new Error(`field “${m[1]}” tidak ada`);
-      return { field: m[1], op: m[2], value: parseValue(m[3]) };
-    }),
-  );
+/** Mengurai filter list; field tersembunyi dan variabel @ tidak boleh dipakai. */
+function parseFilter(c: Collection, filter: string): Node {
+  let node: Node;
+  try {
+    node = parseRule(filter);
+  } catch (e) {
+    throw new Error(e instanceof RuleSyntaxError ? `${e.message} (karakter ${e.pos + 1})` : (e as Error).message);
+  }
+  const visibleNames = new Set(visible(c).map((f) => f.name));
+  const walk = (n: Node): void => {
+    if (n.k === "public") throw new Error("@public hanya untuk rule, bukan filter");
+    if (n.k === "and" || n.k === "or") {
+      walk(n.a);
+      walk(n.b);
+      return;
+    }
+    for (const o of [n.a, n.b]) {
+      if (o.k !== "ref") continue;
+      const head = o.path.split(".")[0];
+      if (head === "@request") throw new Error("@request belum didukung di filter data tiruan");
+      if (head.startsWith("@")) continue; // @now, @todayStart, ...
+      if (!visibleNames.has(head)) throw new Error(`field “${head}” tidak ada`);
+    }
+  };
+  walk(node);
+  return node;
 }
 
 function compare(a: unknown, b: RecordValue): number {
@@ -124,32 +128,6 @@ function compare(a: unknown, b: RecordValue): number {
   return String(a ?? "").localeCompare(String(b ?? ""));
 }
 
-function matches(r: CollectionRecord, groups: Cond[][]): boolean {
-  return groups.some((g) =>
-    g.every(({ field, op, value }) => {
-      const v = r[field] ?? null;
-      switch (op) {
-        case "=":
-          return v === value || (v !== null && value !== null && String(v) === String(value));
-        case "!=":
-          return !(v === value || (v !== null && value !== null && String(v) === String(value)));
-        case ">":
-          return v !== null && compare(v, value) > 0;
-        case ">=":
-          return v !== null && compare(v, value) >= 0;
-        case "<":
-          return v !== null && compare(v, value) < 0;
-        case "<=":
-          return v !== null && compare(v, value) <= 0;
-        case "~":
-          return String(v ?? "").toLowerCase().includes(String(value ?? "").toLowerCase());
-        case "!~":
-          return !String(v ?? "").toLowerCase().includes(String(value ?? "").toLowerCase());
-      }
-      return false;
-    }),
-  );
-}
 
 // --- validasi body --------------------------------------------------------------------
 
@@ -325,8 +303,8 @@ function handle(collections: Collection[], req: MockRequest): { status: number; 
       const filter = q.get("filter");
       if (filter?.trim()) {
         try {
-          const groups = parseFilter(c, filter);
-          rows = rows.filter((r) => matches(r, groups));
+          const node = parseFilter(c, filter);
+          rows = rows.filter((r) => evalRule(node, { collections, collection: c, record: r, auth: null }));
         } catch (e) {
           throw new HttpError(400, `Filter tidak valid: ${(e as Error).message}.`, { filter });
         }

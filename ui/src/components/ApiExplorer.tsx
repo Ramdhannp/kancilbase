@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Clock, EyeOff, FlaskConical, History, Loader2, Menu, Send, Trash2 } from "lucide-react";
+import { Clock, EyeOff, FlaskConical, History, Loader2, Menu, Search, Send, Trash2 } from "lucide-react";
 import type { Collection, RecordValue } from "@/data/types";
 import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/ApiParts";
 import { CopyButton } from "@/components/CopyButton";
@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { redactSecrets } from "@/lib/errors";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { explorerHref, parseExplorerHash } from "@/lib/explorerLink";
+import { andFilters, searchableFields, searchFilter } from "@/lib/search";
 
 const AUTH_MODES: { id: AuthMode; label: string; hint: string }[] = [
   { id: "superuser", label: "Superuser", hint: "Melewati semua rule" },
@@ -95,7 +96,8 @@ function readableUrl(url: string): string {
   }
 }
 
-const DEFAULT_QUERY: Record<string, string> = { page: "1", perPage: "30", filter: "", sort: "-created_at", expand: "", fields: "" };
+// `q` = pencarian cepat; tidak dikirim apa adanya, tapi digabung ke `filter` (lihat lib/search).
+const DEFAULT_QUERY: Record<string, string> = { q: "", page: "1", perPage: "30", filter: "", sort: "-created_at", expand: "", fields: "" };
 
 interface ApiExplorerProps {
   collections: Collection[];
@@ -164,7 +166,8 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
     let path = endpoint.path.replace("{id}", encodeURIComponent(recordId || "{id}"));
     if (endpoint.id === "list" || endpoint.id === "view") {
       const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(q)) if (v.trim() && (endpoint.id === "list" || k === "expand")) qs.set(k, v.trim());
+      const params = endpoint.id === "list" ? { ...q, filter: andFilters(q.filter ?? "", searchFilter(collection, q.q ?? "")) } : q;
+      for (const [k, v] of Object.entries(params)) if (k !== "q" && v.trim() && (endpoint.id === "list" || k === "expand")) qs.set(k, v.trim());
       const s = qs.toString();
       if (s) path += `?${s}`;
     }
@@ -357,6 +360,28 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
 
               {endpoint.id === "list" && (
                 <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="explorer-search" className="block text-xs font-medium text-fg-muted">
+                      Cari
+                    </label>
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-muted" aria-hidden="true" />
+                      <input
+                        id="explorer-search"
+                        type="search"
+                        value={query.q}
+                        onChange={(e) => setQuery((q) => ({ ...q, q: e.target.value, page: "1" }))}
+                        placeholder={searchableFields(collection).length ? `Kata kunci di ${searchableFields(collection).join(", ")}` : "Collection ini tidak punya field teks"}
+                        disabled={searchableFields(collection).length === 0}
+                        aria-describedby="explorer-search-hint"
+                        className="h-8 w-full rounded-md border border-border bg-surface pr-2 pl-8 text-[13px] disabled:opacity-60"
+                      />
+                    </div>
+                    <p id="explorer-search-hint" className="text-xs text-fg-muted">
+                      Dikirim sebagai bagian <span className="font-mono">filter</span> (operator <span className="font-mono">~</span>), digabung dengan filter di bawah memakai{" "}
+                      <span className="font-mono">&amp;&amp;</span>. Halaman kembali ke 1.
+                    </p>
+                  </div>
                   <FilterSortControls
                     key={resetKey}
                     collection={collection}

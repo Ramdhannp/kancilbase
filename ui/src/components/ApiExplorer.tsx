@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Clock, EyeOff, FlaskConical, History, Inbox, Loader2, Menu, Search, Send, Trash2 } from "lucide-react";
+import { Clock, EyeOff, FlaskConical, History, Inbox, Loader2, Lock, Menu, Search, Send, Trash2 } from "lucide-react";
 import type { Collection, RecordValue } from "@/data/types";
 import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/ApiParts";
 import { CopyButton } from "@/components/CopyButton";
@@ -16,6 +16,8 @@ import { cn } from "@/lib/utils";
 import { redactSecrets } from "@/lib/errors";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { explorerHref, parseExplorerHash } from "@/lib/explorerLink";
+import { PublicOpIcon } from "@/components/PublicMarker";
+import { lockedSuffix } from "@/lib/lock";
 import { andFilters, searchableFields, searchFilter } from "@/lib/search";
 
 const AUTH_MODES: { id: AuthMode; label: string; hint: string }[] = [
@@ -304,7 +306,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
               >
                 {collections.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({c.records.length})
+                    {c.name} ({c.records.length}){lockedSuffix(c)}
                   </option>
                 ))}
               </select>
@@ -324,6 +326,8 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                     >
                       <MethodBadge method={e.method} />
                       <span className="min-w-0 flex-1 truncate">{e.title}</span>
+                      {e.op && collection.rules[e.op] === null && <Lock className="size-3.5 shrink-0 text-accent" aria-label="Hanya superuser" />}
+                      <PublicOpIcon collection={collection} op={e.op} />
                     </button>
                   </li>
                 ))}

@@ -1,4 +1,4 @@
-import { CornerDownRight, GitFork } from "lucide-react";
+import { CornerDownRight, GitFork, Lock } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { cn } from "@/lib/utils";
 
@@ -61,6 +61,12 @@ export function ExpandPicker({ collection, collections, value, onChange }: Expan
                 {depth > 0 && <CornerDownRight className="size-3 opacity-60" aria-hidden="true" />}
                 {f.name}
                 <span className="opacity-60">→ {f.relationTo}</span>
+                {target?.rules.view === null && (
+                  <span title={`Rule view ${target.name} kosong: relasi ini dilewati untuk pemanggil selain superuser`}>
+                    <Lock className="size-3 text-accent" aria-hidden="true" />
+                    <span className="sr-only">(view {target.name} terkunci)</span>
+                  </span>
+                )}
               </label>
               {on && target && depth + 1 < UI_DEPTH && level(target, path, depth + 1)}
             </li>

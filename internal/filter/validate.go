@@ -119,6 +119,9 @@ func ValidateRule(src string, c *schema.Collection, resolve Resolver, opt RuleOp
 	})
 
 	_, isPublic := n.(Public)
+	if results[0] == "TRUE" && c.Type == schema.TypeAuth && (opt.Op == "update" || opt.Op == "delete") {
+		warn(-1, "Rule ini meloloskan siapa pun, termasuk yang belum login, untuk %s akun di %s: email dan password siapa pun bisa diganti atau akunnya dihapus.", opt.Op, c.Name)
+	}
 	switch {
 	case results[0] == "FALSE" && results[1] == "FALSE":
 		warn(-1, "Rule ini tidak pernah lolos untuk siapa pun; hanya superuser yang bisa mengakses (sama dengan rule kosong).")

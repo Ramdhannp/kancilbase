@@ -1,5 +1,6 @@
 import { useId, useState, type FormEvent } from "react";
-import { AlertTriangle, ArrowRight, EyeOff, Info } from "lucide-react";
+import { lockedSuffix } from "@/lib/lock";
+import { AlertTriangle, ArrowRight, EyeOff, Info, Lock } from "lucide-react";
 import type { Collection, Field, FieldType } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -287,12 +288,22 @@ function FieldForm({ mode, collection, collections, onCancel, onSubmit }: FieldF
               {relationTargets.map((c) => (
                 <option key={c.id} value={c.name}>
                   {c.name}
+                  {lockedSuffix(c, "view")}
                 </option>
               ))}
             </select>
             <p className={cn("text-xs", submitted && errors.relation ? "text-danger" : "text-fg-muted")}>
               {submitted && errors.relation ? errors.relation : "Disimpan sebagai uuid dengan foreign key Postgres asli."}
             </p>
+            {relationTo && collections.find((c) => c.name === relationTo)?.rules.view === null && (
+              <p className="flex gap-1.5 rounded-sm bg-accent-soft px-2 py-1 text-xs text-accent">
+                <Lock className="mt-px size-3 shrink-0" aria-hidden="true" />
+                <span>
+                  Rule view <span className="font-mono">{relationTo}</span> masih kosong, jadi <span className="font-mono">expand</span> relasi ini hanya terisi untuk
+                  superuser. Untuk pemanggil lain relasinya dilewati diam-diam.
+                </span>
+              </p>
+            )}
           </div>
         )}
 

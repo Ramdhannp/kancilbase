@@ -32,3 +32,29 @@ export function lockStatus(rules: Rules): LockStatus {
   }
   return { level: "partial", label: "Sebagian", locked, publicOps, description: `Masih khusus superuser: ${locked.join(", ")}.` };
 }
+
+export interface PublicAccess {
+  /** Operasi baca yang @public (list/view). */
+  read: RuleOperation[];
+  /** Operasi tulis yang @public: siapa pun bisa mengubah data. */
+  write: RuleOperation[];
+  /** `create` publik di collection auth = pendaftaran akun (wajar, bukan risiko). */
+  signup: boolean;
+}
+
+/** Ringkasan operasi yang terbuka untuk siapa pun (`@public`), dipisah baca vs tulis. */
+export function publicAccess(c: { type: string; rules: Rules }): PublicAccess {
+  const pub = (op: RuleOperation) => c.rules[op]?.trim() === "@public";
+  const signup = c.type === "auth" && pub("create");
+  return {
+    read: (["list", "view"] as const).filter(pub),
+    write: (["create", "update", "delete"] as const).filter((op) => pub(op) && !(op === "create" && signup)),
+    signup,
+  };
+}
+
+/** Akhiran teks untuk <option>: <select> tidak bisa memuat ikon, jadi status kunci ditulis. */
+export function lockedSuffix(c: { rules: Rules }, op: RuleOperation | "all" = "all"): string {
+  if (op === "all") return lockStatus(c.rules).level === "locked" ? " · terkunci" : "";
+  return c.rules[op] === null ? ` · ${op} terkunci` : "";
+}

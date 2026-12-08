@@ -116,10 +116,23 @@ func TestCompileAnonymousAuth(t *testing.T) {
 	if err != nil || sql != "FALSE" {
 		t.Fatalf("anon: %s %v", sql, err)
 	}
-	// owner = "" saat anonim → hanya baris tanpa owner.
-	sql, _, err = compileStr(t, "owner = @request.auth.id", Context{}, Options{})
-	if err != nil || sql != `(t."owner" IS NULL)` {
-		t.Fatalf("anon owner: %s %v", sql, err)
+	// Anonim tidak pernah cocok dengan field lewat @request.auth.* (bukan "baris tanpa owner").
+	for src, want := range map[string]string{
+		"owner = @request.auth.id":            "FALSE",
+		"@request.auth.id = owner":            "FALSE",
+		"owner.id = @request.auth.id":         "FALSE",
+		"title ~ @request.auth.name":          "FALSE",
+		"owner != @request.auth.id":           "TRUE",
+		"title !~ @request.auth.name":         "TRUE",
+		"@request.auth.id = @request.body.x":  "FALSE",
+		"@request.auth.id = @request.auth.id": "TRUE",  // sesama auth: konstanta
+		"@request.auth.role = 'admin'":        "FALSE", // literal: konstanta ("" = 'admin')
+		"@request.auth.id = ''":               "TRUE",
+	} {
+		sql, _, err := compileStr(t, src, Context{}, Options{})
+		if err != nil || sql != want {
+			t.Errorf("anon %s: %s %v, want %s", src, sql, err, want)
+		}
 	}
 }
 

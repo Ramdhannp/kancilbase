@@ -64,3 +64,79 @@ func TestStartupCheckWarnsAboutRuleDiffAndPendingFiles(t *testing.T) {
 		t.Errorf("drifted file: %+v", rep)
 	}
 }
+
+// Rule tulis yang terbuka untuk anonim dilaporkan saat startup (dan jadi peringatan di production);
+// pendaftaran di collection auth tidak dianggap. Drift tetap menyebut pelaku walau collection
+// di-rename setelah rule diubah.
+func TestStartupCheckPublicWritesAndRenamedDrift(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewDB(t)
+	if _, err := migrate.Up(ctx, pool, migrate.System()); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	svc := &collections.Service{Pool: pool, Env: collections.EnvProduction, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	dev := &collections.Service{Pool: pool, Env: collections.EnvDev, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	for _, name := range []string{"posts", "notes"} {
+		if _, err := dev.Create(ctx, name, "base", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func(name string, r schema.Rules) {
+		t.Helper()
+		if _, _, err := svc.UpdateRules(ctx, name, r, collections.Actor{Display: "ops"}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open("posts", schema.Rules{List: ptr("@public"), Create: ptr("@public"), Update: ptr("@public")})
+	open("notes", schema.Rules{List: ptr("@public"), View: ptr("@public")})
+	open("users", schema.Rules{Create: ptr("@public")})
+
+	logs.Reset()
+	rep := svc.StartupCheck(ctx, nil, collections.StartupOptions{})
+	if len(rep.PublicWrites) != 1 || rep.PublicWrites[0].Collection != "posts" ||
+		strings.Join(rep.PublicWrites[0].Ops, ",") != "create,update" {
+		t.Fatalf("publicWrites: %+v", rep.PublicWrites)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "collection=posts") || len(rep.Warnings) < 1 {
+		t.Errorf("production harus memperingatkan:\n%s", logs.String())
+	}
+	open("users", schema.Rules{Update: ptr("@public")})
+	if rep := svc.StartupCheck(ctx, nil, collections.StartupOptions{}); len(rep.PublicWrites) != 2 {
+		t.Errorf("update users publik harus dilaporkan: %+v", rep.PublicWrites)
+	}
+
+	// Di dev dilaporkan tetapi tidak jadi peringatan log.
+	logs.Reset()
+	if rep := dev.StartupCheck(ctx, nil, collections.StartupOptions{}); len(rep.PublicWrites) != 2 || len(rep.Warnings) != 0 || strings.Contains(logs.String(), "terbuka untuk siapa pun") {
+		t.Errorf("dev: %+v\n%s", rep, logs.String())
+	}
+
+	// Drift: pelaku dicari lewat id collection, jadi tetap ketemu setelah rename. Baseline cukup
+	// dibaca dari file (tidak perlu dijalankan).
+	if _, err := dev.Create(ctx, "items", "base", false); err != nil {
+		t.Fatal(err)
+	}
+	open("items", schema.Rules{List: ptr("@public")})
+	open("items", schema.Rules{List: nil})
+	if _, err := dev.Rename(ctx, "items", "barang", false); err != nil {
+		t.Fatal(err)
+	}
+	file := migrate.NewFile([]string{"SELECT 1;"}, []migrate.MetaChange{{
+		Collection: "barang", Op: migrate.OpCreate,
+		After: &migrate.CollectionState{Name: "barang", Type: "base", Fields: schema.DefaultFields("base"), Rules: &schema.Rules{List: ptr("@public")}},
+	}})
+	drift, err := svc.RuleDrift(ctx, []migrate.Migration{{Name: "0001_barang.sql", SQL: file.Render()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *collections.RuleDriftItem
+	for i := range drift {
+		if drift[i].Collection == "barang" {
+			got = &drift[i]
+		}
+	}
+	if got == nil || got.Op != "list" || got.ChangedBy != "ops" || got.ChangedAt == nil {
+		t.Fatalf("drift setelah rename: %+v", drift)
+	}
+}

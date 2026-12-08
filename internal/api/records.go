@@ -251,6 +251,10 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, errRuleDenied)
 		return
 	}
+	if err := s.checkRelationTargets(r, c, body); err != nil {
+		s.handleError(w, r, err)
+		return
+	}
 	check := records.Cond{SQL: res.SQL, Args: args.Values}
 	rec, err := s.Records.Create(s.hookCtx(r), c, body, s.superuser(r), check)
 	if err != nil {
@@ -311,6 +315,10 @@ func (s *Server) updateRecord(w http.ResponseWriter, r *http.Request) {
 	check := records.Cond{SQL: res.SQL, Args: args.Values}
 	if res.SQL == "FALSE" {
 		s.denyWrite(w, r, c, c.Rules.Update, body)
+		return
+	}
+	if err := s.checkRelationTargets(r, c, body); err != nil {
+		s.handleError(w, r, err)
 		return
 	}
 	rec, err := s.Records.Update(s.hookCtx(r), c, r.PathValue("id"), body, s.superuser(r), check)
@@ -378,4 +386,56 @@ func (s *Server) actorLabel(r *http.Request) string {
 		return col + ":" + id
 	}
 	return "anon"
+}
+
+// checkRelationTargets: pemanggil non-superuser hanya boleh mengisi field relation dengan record
+// yang boleh ia lihat (rule view collection tujuan). Record yang tidak terlihat dibalas persis
+// seperti record yang tidak ada, supaya keberadaannya tidak bisa ditebak dan data tidak bisa
+// ditempelkan ke record milik orang lain. Menunjuk record auth sendiri selalu boleh. Hook (kode
+// server) tidak dibatasi.
+func (s *Server) checkRelationTargets(r *http.Request, c *schema.Collection, body map[string]any) error {
+	if s.superuser(r) {
+		return nil
+	}
+	return s.relationTargetErrors(r.Context(), c, body, s.authRecord(r), s.expander(r))
+}
+
+// relationTargetErrors inti checkRelationTargets dengan identitas eksplisit (dipakai juga
+// simulasi akses, yang menilai atas nama pemanggil lain).
+func (s *Server) relationTargetErrors(ctx context.Context, c *schema.Collection, body map[string]any, me map[string]any, allow records.Expander) error {
+	errs := records.FieldErrors{}
+	for _, f := range c.Fields {
+		if f.Type != schema.FieldRelation || f.Hidden {
+			continue
+		}
+		id, ok := body[f.Name].(string)
+		if !ok || !records.IsUUID(id) {
+			continue // kosong atau format salah: divalidasi service seperti biasa
+		}
+		if myID, _ := me["id"].(string); myID != "" && strings.EqualFold(myID, id) {
+			if name, _ := me["collectionName"].(string); name == "" || name == f.RelationTo {
+				continue
+			}
+		}
+		target, cond, ok := allow(ctx, f.RelationTo)
+		visible := false
+		if target != nil && ok && strings.TrimSpace(cond.SQL) != "FALSE" {
+			where := cond.SQL
+			if strings.TrimSpace(where) == "" {
+				where = "TRUE"
+			}
+			q := `SELECT EXISTS (SELECT 1 FROM ` + schema.Ident(target.Name) + ` ` + records.Alias +
+				` WHERE ` + records.Alias + `.id = $` + strconv.Itoa(len(cond.Args)+1) + `::uuid AND (` + where + `))`
+			if err := s.Pool.QueryRow(ctx, q, append(append([]any{}, cond.Args...), id)...).Scan(&visible); err != nil {
+				return err
+			}
+		}
+		if !visible {
+			errs[f.Name] = "Record tujuan tidak ditemukan."
+		}
+	}
+	if len(errs) > 0 {
+		return errs
+	}
+	return nil
 }

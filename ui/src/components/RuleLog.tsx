@@ -24,10 +24,12 @@ const INITIAL = 5;
 interface RuleLogProps {
   entries: RuleLogEntry[];
   onRestore: (op: RuleOperation, rule: string | null) => void;
+  /** Tautan ke halaman riwayat lengkap (Aturan Akses → Riwayat). */
+  historyHref?: string;
 }
 
 /** Riwayat perubahan rule collection ini (dari `_logs`), terbaru dulu. */
-export function RuleLog({ entries, onRestore }: RuleLogProps) {
+export function RuleLog({ entries, onRestore, historyHref }: RuleLogProps) {
   const [opFilter, setOpFilter] = useState<RuleOperation | "all">("all");
   const [showAll, setShowAll] = useState(false);
   const filtered = entries.filter((e) => opFilter === "all" || e.op === opFilter);
@@ -43,6 +45,11 @@ export function RuleLog({ entries, onRestore }: RuleLogProps) {
         <span className="text-xs text-fg-muted">
           tercatat di <span className="font-mono">_logs</span>
         </span>
+        {historyHref && (
+          <a href={historyHref} className="text-xs font-medium text-primary hover:underline">
+            Lihat semua
+          </a>
+        )}
         <label htmlFor="rule-log-op" className="sr-only">
           Saring operasi
         </label>

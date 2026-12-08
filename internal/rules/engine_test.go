@@ -52,7 +52,7 @@ func TestCompileVerdicts(t *testing.T) {
 		{"login required user", str(`@request.auth.id != ""`), user, Allow, "TRUE", nil},
 		{"anon only rule, logged in", str(`@request.auth.id = ""`), user, Deny, "FALSE", nil},
 		{"owner user", str(`owner = @request.auth.id`), user, Conditional, `(t."owner" = $1::uuid)`, []any{alice}},
-		{"owner anon", str(`owner = @request.auth.id`), anon, Conditional, `(t."owner" IS NULL)`, nil},
+		{"owner anon", str(`owner = @request.auth.id`), anon, NeedsLogin, "FALSE", nil},
 		{"mixed anon", str(`@request.auth.id != "" && status = "published"`), anon, NeedsLogin, "FALSE", nil},
 		{"mixed user", str(`@request.auth.verified = true && status = "published"`), user, Conditional, `(t."status" IS NULL OR t."status" <> $1::text)`, nil},
 		{"invalid rule denies", str(`nope = 1`), user, Deny, "FALSE", nil},

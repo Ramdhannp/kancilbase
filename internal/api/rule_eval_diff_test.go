@@ -89,6 +89,8 @@ func TestRuleEvalMatchesSQL(t *testing.T) {
 		`title = "HALO" || n > 5`, `(n > 0 && flag = true) || owner = @request.auth.id`, `note = @request.auth.name`,
 		`note ~ @request.auth.name`, `@request.auth.name ~ "ali"`, `@public`, `title = "x" && n > 1000`,
 		`@request.auth.email != "" && (title ~ "halo" || n >= 10)`,
+		// Anonim: field vs @request.auth.* tidak pernah cocok (negatif selalu benar); sesama auth konstanta.
+		`note !~ @request.auth.name`, `@request.auth.id = owner || flag = true`, `@request.auth.id = @request.auth.id`,
 	}
 	fallback := []string{`owner.name = "Alice"`, `data ~ "x"`, `data ?= "x"`, `secret = "s"`, `title > "m"`, `title ~ note`, `n > 1 && owner.email ~ "contoh"`}
 

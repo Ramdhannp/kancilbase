@@ -6,6 +6,7 @@ import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/A
 import { BASE_URL, buildEndpoints, LIST_PARAMS, ruleAccess, type Endpoint } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { explorerHref } from "@/lib/explorerLink";
+import { PublicOpIcon } from "@/components/PublicMarker";
 
 type SnippetLang = "curl" | "fetch" | "sdk";
 
@@ -57,6 +58,7 @@ export function ApiPreview({ collection }: { collection: Collection }) {
                     <MethodBadge method={e.method} />
                     <span className="min-w-0 flex-1 truncate">{e.title}</span>
                     {e.op && collection.rules[e.op] === null && <Lock className="size-3.5 shrink-0 text-accent" aria-label="Hanya superuser" />}
+                    <PublicOpIcon collection={collection} op={e.op} />
                   </button>
                 </li>
               );

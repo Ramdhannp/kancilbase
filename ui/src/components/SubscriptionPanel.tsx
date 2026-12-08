@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { lockedSuffix } from "@/lib/lock";
 import { AlertTriangle, CheckCircle2, CircleSlash, Lock, Plus, Plug, PlugZap, X } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
@@ -120,6 +121,7 @@ export function SubscriptionPanel({ collections, maxTopics, connectedId, receive
                 {targets.map((c) => (
                   <option key={c.id} value={c.name}>
                     {c.name}
+                    {lockedSuffix(c, "view")}
                   </option>
                 ))}
               </select>

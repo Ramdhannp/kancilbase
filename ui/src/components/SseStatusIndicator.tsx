@@ -75,7 +75,7 @@ export function SseStatusIndicator({ sse, clockMs, lastEventId, buffered, onNetw
       </button>
 
       {open && (
-        <div role="dialog" aria-label="Status koneksi realtime" className="absolute top-full left-0 z-30 mt-2 w-[23rem] rounded-lg border border-border bg-surface text-xs shadow-lg">
+        <div role="dialog" aria-label="Status koneksi realtime" className="fixed inset-x-4 z-30 mt-2 rounded-lg border border-border bg-surface text-xs shadow-lg sm:absolute sm:inset-x-auto sm:top-full sm:left-0 sm:w-[23rem]">
           <div className="space-y-2 border-b border-border p-3">
             <p className="text-sm font-semibold">{meta.label}</p>
             <p className="text-fg-muted">

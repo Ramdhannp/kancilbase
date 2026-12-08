@@ -152,6 +152,7 @@ type Broker struct {
 	Authorize        Authorizer
 	Instance         string
 	MaxTopics        int
+	MaxReplay        int // event maksimum per sambung ulang; 0 = DefaultMaxReplay
 	Heartbeat        time.Duration
 	Buffer           int
 	Logger           *slog.Logger
@@ -424,12 +425,20 @@ func eventMessage(ev *Event, replay bool) Message {
 	return Message{ID: ev.ID, Event: ev.Collection, Data: payload}
 }
 
-// MaxReplay jumlah event maksimum yang dikirim ulang; lebih dari itu klien diminta reset.
-const MaxReplay = 1000
+// DefaultMaxReplay jumlah event maksimum yang dikirim ulang bila Broker.MaxReplay kosong; lebih dari
+// itu klien diminta reset.
+const DefaultMaxReplay = 1000
+
+func (b *Broker) maxReplay() int {
+	if b.MaxReplay > 0 {
+		return b.MaxReplay
+	}
+	return DefaultMaxReplay
+}
 
 // Replay event outbox setelah lastID yang cocok dengan topik klien dan lolos rule untuk konteks
 // auth-nya, terurut. complete=false bila sebagian mungkin sudah hilang (baris lastID sudah
-// dibersihkan karena TTL, atau lebih dari MaxReplay event) — klien sebaiknya memuat ulang data.
+// dibersihkan karena TTL, atau lebih dari maxReplay event) — klien sebaiknya memuat ulang data.
 // Panggil setelah Subscribe agar event live yang datang selama replay tidak terlewat; buang
 // event live dengan id <= id replay terakhir untuk menghindari duplikat.
 func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Message, complete bool, err error) {
@@ -449,7 +458,7 @@ func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Me
 	b.mu.RUnlock()
 	rows, err := b.Pool.Query(ctx, `SELECT `+outboxCols+` FROM _realtime_outbox
 		WHERE id > $1 AND (collection = ANY($2) OR collection || '/' || record_id::text = ANY($3))
-		ORDER BY id LIMIT $4`, lastID, cols, recs, MaxReplay+1)
+		ORDER BY id LIMIT $4`, lastID, cols, recs, b.maxReplay()+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -464,8 +473,8 @@ func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Me
 	}
 	rows.Close()
 	complete = exists
-	if len(evs) > MaxReplay {
-		evs, complete = evs[:MaxReplay], false
+	if max := b.maxReplay(); len(evs) > max {
+		evs, complete = evs[:max], false
 	}
 	authorize := b.Authorize
 	if authorize == nil {
@@ -700,7 +709,8 @@ func (b *Broker) dispatchID(ctx context.Context, id int64) {
 	}
 	ev, err := scanEvent(b.Pool.QueryRow(ctx, `SELECT `+outboxCols+` FROM _realtime_outbox WHERE id = $1`, id))
 	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) { // sudah dibersihkan/collection dihapus: abaikan
+		// Sudah dibersihkan/collection dihapus, atau broker sedang berhenti: abaikan.
+		if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
 			b.logger().Error("realtime: gagal membaca outbox", "id", id, "err", err)
 		}
 		return

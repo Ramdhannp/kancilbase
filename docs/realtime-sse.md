@@ -71,6 +71,39 @@ semacam itu hanya bisa disiarkan ke superuser: langganan pengguna lain ditolak `
 apa pun setelah rule diganti. Field hidden yang dipakai lewat relasi (`owner.secret`) dinilai dari
 database, bukan snapshot, jadi tidak terpengaruh.
 
+## Sambung ulang dan pemulihan langganan
+
+Server tidak menyimpan langganan: topik ada di URL (`?topics=`), jadi menyambung ulang ke URL yang
+sama memulihkan langganan tanpa langkah tambahan. Yang membuatnya mulus:
+
+- **`retry:`** di awal stream memberi tahu `EventSource` berapa lama menunggu. Nilainya acak 1,5–4,5 dtk
+  per koneksi (tengah 3 dtk) supaya ribuan klien yang putus bersamaan (server restart) tidak kembali
+  serentak.
+- **`Last-Event-ID`** dikirim `EventSource` otomatis (atau `?lastEventId=`). Server memutar ulang event
+  yang terlewat dari `_realtime_outbox`, urut id, hanya yang cocok dengan topik dan lolos rule `view`
+  **saat ini** (bukan saat event terjadi), bertanda `"replay": true`, lalu lanjut live tanpa duplikat.
+  Outbox ada di Postgres, jadi replay tetap bekerja setelah server restart atau pindah instance.
+- **`reset`** (`reason: replay_incomplete`) bila replay tidak bisa lengkap: baris `Last-Event-ID` sudah
+  dibersihkan (TTL), id-nya tidak dikenal server (mis. outbox dipulihkan dari cadangan), atau yang
+  terlewat lebih dari 1000 event (batas replay; 1000 pertama tetap dikirim). Klien memuat ulang datanya.
+  Setelah batas terlewati, menyambung lagi dari id terakhir yang diterima mengantar sisanya.
+- **`disconnect`** memberi alasan sebelum stream ditutup (`shutdown` saat server berhenti, `slow`,
+  `token_expired`, `session_revoked`, `record_deleted`).
+
+Hal yang harus diurus klien:
+
+- `EventSource` hanya menyambung ulang otomatis bila koneksi terputus. Respons **bukan 200** (401 token
+  habis, 403, 429 batas koneksi anonim) mengakhiri `EventSource` untuk selamanya: klien harus membuka
+  koneksi baru sendiri, dengan token baru dan jeda yang memakai `Retry-After`. Hal yang sama berlaku
+  setelah `disconnect` dengan `token_expired` atau `session_revoked`.
+- `Last-Event-ID` hanya maju saat klien menerima event. Langganan sepi (atau yang eventnya banyak
+  tersaring rule) bisa menyambung ulang dengan id yang barisnya sudah dibersihkan: hasilnya `reset`,
+  bukan kehilangan data diam-diam.
+- Event yang COMMIT terlambat dengan id lebih kecil dari yang sudah diterima klien dan terjadi tepat
+  saat koneksi putus tidak ikut di-replay (replay memakai `id > Last-Event-ID`); jendela ini sempit dan
+  `reset` tidak mencakupnya. Aplikasi yang tidak boleh melewatkan satu event pun sebaiknya memuat ulang
+  datanya setelah tiap sambung ulang.
+
 ## Batas topik per koneksi
 
 Satu koneksi boleh berlangganan paling banyak **25 topik** (bawaan). Topik yang sama ditulis dua kali

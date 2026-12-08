@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -86,7 +87,7 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 
 	hello, _ := json.Marshal(map[string]any{"clientId": client.ID, "topics": topics, "heartbeatMs": s.Realtime.HeartbeatInterval().Milliseconds()})
 	// retry: jeda sambung ulang otomatis EventSource bila koneksi putus.
-	if _, err := fmt.Fprintf(w, "retry: %d\n", reconnectDelay.Milliseconds()); err != nil {
+	if _, err := fmt.Fprintf(w, "retry: %d\n", retryHint().Milliseconds()); err != nil {
 		return
 	}
 	if writeSSE(w, realtime.Message{Event: "connect", Data: hello}) != nil || rc.Flush() != nil {
@@ -244,8 +245,15 @@ func firstNonEmpty(xs ...string) string {
 	return ""
 }
 
-// reconnectDelay jeda sambung ulang yang disarankan ke EventSource.
+// reconnectDelay jeda sambung ulang yang disarankan ke EventSource (nilai tengah).
 const reconnectDelay = 3 * time.Second
+
+// retryHint jeda sambung ulang untuk satu koneksi: reconnectDelay ±50% acak. Setelah server
+// restart ribuan klien putus bersamaan; jeda yang sama membuat mereka kembali bersamaan juga
+// (dan bisa menabrak batas koneksi anonim). Sebaran acak meratakan lonjakan itu.
+func retryHint() time.Duration {
+	return reconnectDelay/2 + time.Duration(rand.Int64N(int64(reconnectDelay)))
+}
 
 // precheckTopics menolak langganan yang pasti tidak pernah menerima event: rule view collection
 // menolak tanpa syarat data (rule kosong → 403) atau butuh login (→ 401). Rule bersyarat

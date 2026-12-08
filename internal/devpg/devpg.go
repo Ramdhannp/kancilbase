@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -53,6 +54,29 @@ var (
 // Supported true bila goos/goarch punya binary Postgres.
 func Supported(goos, goarch string) bool { return supported[goos+"/"+goarch] }
 
+// Platforms mengembalikan platform yang didukung, terurut ("linux/amd64", …).
+func Platforms() []string {
+	out := make([]string, 0, len(supported))
+	for p := range supported {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// currentPlatform dipisah supaya bisa diganti di tes.
+var currentPlatform = func() (string, string) { return runtime.GOOS, runtime.GOARCH }
+
+// CheckPlatform mengembalikan ErrUnsupported (dibungkus, memuat platform ini dan daftar yang
+// didukung) bila goos/goarch tidak punya binary Postgres. Dicek paling awal di Start, sebelum
+// ada folder atau file yang dibuat.
+func CheckPlatform(goos, goarch string) error {
+	if Supported(goos, goarch) {
+		return nil
+	}
+	return fmt.Errorf("%w (%s/%s; didukung: %s)", ErrUnsupported, goos, goarch, strings.Join(Platforms(), ", "))
+}
+
 // Options mengatur Start.
 type Options struct {
 	// DataDir folder data proyek (mis. ./kb_data); Postgres memakai DataDir/postgres.
@@ -91,8 +115,8 @@ func Start(opts Options) (*Instance, error) {
 	if out == nil {
 		out = io.Discard
 	}
-	if !Supported(runtime.GOOS, runtime.GOARCH) {
-		return nil, fmt.Errorf("%w (%s/%s)", ErrUnsupported, runtime.GOOS, runtime.GOARCH)
+	if err := CheckPlatform(currentPlatform()); err != nil {
+		return nil, err
 	}
 	if isRoot() {
 		return nil, ErrRoot

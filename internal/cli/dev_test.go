@@ -24,7 +24,7 @@ func TestDevPostgresFailuresPointToAWayOut(t *testing.T) {
 		want      []string
 		wantNoAlt bool
 	}{
-		{"platform tidak didukung", fmt.Errorf("%w (plan9/mips)", devpg.ErrUnsupported), []string{"plan9/mips", "DATABASE_URL", "docker compose up"}, false},
+		{"platform tidak didukung", fmt.Errorf("%w (plan9/mips)", devpg.ErrUnsupported), []string{"plan9/mips", "DATABASE_URL", "docker compose up", "docs/docker.md"}, false},
 		{"dijalankan sebagai root", devpg.ErrRoot, []string{"user biasa", "docker compose up"}, false},
 		{"folder data dipakai", fmt.Errorf("%w: Postgres untuk kb_data masih berjalan (PID 42)", devpg.ErrInUse), []string{"PID 42"}, true},
 		{"folder data tidak bisa dipakai", fmt.Errorf("%w: berisi file lain", devpg.ErrDataDir), []string{"berisi file lain"}, true},
@@ -173,4 +173,14 @@ func waitHealthy(t *testing.T, addr string) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("server tidak sehat: %v", err)
+}
+
+// --help menyebut platform yang didukung dan jalan keluarnya.
+func TestDevHelpMentionsPlatformsAndFallback(t *testing.T) {
+	r := run(t, nil, "", "dev", "--help")
+	for _, w := range []string{"Platform yang didukung", "windows/amd64", "docker compose up", "DATABASE_URL"} {
+		if r.code != 0 || !strings.Contains(r.stdout, w) {
+			t.Errorf("--help tidak memuat %q: %+v", w, r)
+		}
+	}
 }

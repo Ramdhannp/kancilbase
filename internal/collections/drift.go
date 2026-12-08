@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// RuleDriftItem adalah drift rule beserta perubahan terakhir yang tercatat di _logs.
+// RuleDriftItem adalah drift rule beserta perubahan terakhir yang tercatat di _rule_changes (dicari lewat id collection, jadi tahan rename).
 type RuleDriftItem struct {
 	migrate.RuleDrift
 	ChangedBy string     `json:"changedBy,omitempty"`
@@ -31,6 +31,10 @@ func (s *Service) RuleDrift(ctx context.Context, migs []migrate.Migration) ([]Ru
 	if err != nil {
 		return nil, err
 	}
+	ids := map[string]string{}
+	for _, c := range current {
+		ids[c.Name] = c.ID
+	}
 	out := []RuleDriftItem{}
 	for _, d := range migrate.RuleDrifts(base, current) {
 		item := RuleDriftItem{RuleDrift: d}
@@ -38,8 +42,8 @@ func (s *Service) RuleDrift(ctx context.Context, migs []migrate.Migration) ([]Ru
 		var at time.Time
 		err := s.Pool.QueryRow(ctx, `
 			SELECT actor, env, reason, created_at FROM _rule_changes
-			WHERE collection = $1 AND op = $2
-			ORDER BY created_at DESC, id DESC LIMIT 1`, d.Collection, d.Op).Scan(&actor, &env, &reason, &at)
+			WHERE collection_id = $1::uuid AND op = $2
+			ORDER BY created_at DESC, id DESC LIMIT 1`, ids[d.Collection], d.Op).Scan(&actor, &env, &reason, &at)
 		switch {
 		case err == nil:
 			item.ChangedBy, item.Env, item.Reason, item.ChangedAt = actor, env, reason, &at

@@ -3,9 +3,11 @@ package collections
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
 // StartupOptions mengatur pemeriksaan saat server dijalankan.
@@ -23,9 +25,19 @@ type StartupReport struct {
 	RuleDriftChecked bool            `json:"ruleDriftChecked"`
 	RuleDrift        []RuleDriftItem `json:"ruleDrift"`
 	// Pending: file migrasi di folder yang belum dijalankan di database ini.
-	Pending  []string `json:"pending"`
-	Drifted  []string `json:"drifted"` // file yang sudah dijalankan tetapi isinya berubah
-	Warnings []string `json:"warnings"`
+	// PublicWrites: collection yang operasi tulisnya (create/update/delete) terbuka untuk siapa
+	// pun, termasuk anonim. create di collection auth (pendaftaran) tidak dihitung. Di production
+	// setiap temuan juga masuk Warnings dan log.
+	PublicWrites []PublicWriteItem `json:"publicWrites"`
+	Pending      []string          `json:"pending"`
+	Drifted      []string          `json:"drifted"` // file yang sudah dijalankan tetapi isinya berubah
+	Warnings     []string          `json:"warnings"`
+}
+
+// PublicWriteItem adalah collection dengan operasi tulis publik.
+type PublicWriteItem struct {
+	Collection string   `json:"collection"`
+	Ops        []string `json:"ops"`
 }
 
 // StartupCheck memeriksa folder migrasi terhadap database: file yang belum dijalankan,
@@ -33,7 +45,7 @@ type StartupReport struct {
 // migrasi. Setiap temuan ditulis ke log sebagai warn. Error membaca folder atau database
 // tidak menghentikan startup; ditulis sebagai peringatan di laporan.
 func (s *Service) StartupCheck(ctx context.Context, migs []migrate.Migration, opts StartupOptions) *StartupReport {
-	rep := &StartupReport{At: time.Now().UTC(), Env: s.env(), RuleDrift: []RuleDriftItem{}, Pending: []string{}, Drifted: []string{}, Warnings: []string{}}
+	rep := &StartupReport{At: time.Now().UTC(), Env: s.env(), RuleDrift: []RuleDriftItem{}, PublicWrites: []PublicWriteItem{}, Pending: []string{}, Drifted: []string{}, Warnings: []string{}}
 	warn := func(msg string, attrs ...any) {
 		rep.Warnings = append(rep.Warnings, msg)
 		s.logger().Warn(msg, attrs...)
@@ -57,6 +69,28 @@ func (s *Service) StartupCheck(ctx context.Context, migs []migrate.Migration, op
 		}
 		if len(rep.Drifted) > 0 {
 			warn("File migrasi yang sudah dijalankan isinya berubah. Kembalikan isinya dan buat file migrasi baru.", "files", rep.Drifted)
+		}
+	}
+
+	if cols, err := list(ctx, s.Pool); err != nil {
+		warn("Gagal membaca collection untuk memeriksa rule publik: "+err.Error(), "err", err)
+	} else {
+		for _, c := range cols {
+			var ops []string
+			for _, op := range LockStatus(c, nil).Public {
+				if op == "list" || op == "view" || (op == "create" && c.Type == schema.TypeAuth) {
+					continue
+				}
+				ops = append(ops, op)
+			}
+			if len(ops) == 0 {
+				continue
+			}
+			rep.PublicWrites = append(rep.PublicWrites, PublicWriteItem{Collection: c.Name, Ops: ops})
+			if s.env() == EnvProduction {
+				warn(fmt.Sprintf("Collection %s terbuka untuk siapa pun (termasuk anonim) pada operasi tulis: %s.", c.Name, strings.Join(ops, ", ")),
+					"collection", c.Name, "ops", ops)
+			}
 		}
 	}
 

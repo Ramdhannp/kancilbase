@@ -49,6 +49,8 @@ function SummaryCard({ label, value, tone, onClick, active }: { label: string; v
 }
 
 interface MigrationsPageProps {
+  /** Email superuser yang sedang masuk (jejak audit pengaturan). */
+  actor: string;
   collections: Collection[];
   settings: SchemaSettings;
   onSettingsChange: (s: SchemaSettings) => void;
@@ -60,7 +62,7 @@ interface MigrationsPageProps {
   onOpenMenu: () => void;
 }
 
-export function MigrationsPage({ collections, settings, onSettingsChange, view, items, onItemsChange, baseline, onBaselineChange, onOpenMenu }: MigrationsPageProps) {
+export function MigrationsPage({ actor, collections, settings, onSettingsChange, view, items, onItemsChange, baseline, onBaselineChange, onOpenMenu }: MigrationsPageProps) {
   const env = settings.env;
   const [preview, setPreview] = useState<Migration[] | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -156,7 +158,7 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
         </div>
       ) : view === "settings" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
-          <SchemaModeSettings settings={settings} onChange={onSettingsChange} />
+          <SchemaModeSettings settings={settings} onChange={onSettingsChange} actor={actor} />
         </div>
       ) : load === "loading" ? (
         <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4" role="status" aria-label="Memuat daftar migrasi" aria-busy="true">

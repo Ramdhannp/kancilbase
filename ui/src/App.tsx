@@ -40,7 +40,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { defaultFields, LOCKED_RULES } from "@/lib/collection";
 import { lockStatus, publicAccess } from "@/lib/lock";
-import { defaultSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
+import { loadSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
 import { cn } from "@/lib/utils";
 
 type Tab = "records" | "fields" | "rules" | "api";
@@ -207,7 +207,7 @@ export default function App() {
   const [migrationItems, setMigrationItems] = useState<Migration[]>(() => (new URLSearchParams(window.location.search).get("migrations") === "empty" ? [] : initialMigrations));
   // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
   const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>(initialCollections);
-  const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(defaultSchemaSettings);
+  const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(loadSchemaSettings);
   const canEditSchema = schemaEditable(schemaSettings);
 
   useEffect(() => {
@@ -451,6 +451,7 @@ export default function App() {
         />
       ) : page === "migrations" ? (
         <MigrationsPage
+          actor={session.record.email}
           collections={collections}
           settings={schemaSettings}
           onSettingsChange={setSchemaSettings}

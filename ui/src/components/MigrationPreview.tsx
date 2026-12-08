@@ -2,10 +2,13 @@ import { useState } from "react";
 import { AlertTriangle, CheckCircle2, Play, Columns3, Database, Info, KeyRound, ShieldCheck, Table2, Trash2 } from "lucide-react";
 import type { Collection } from "@/data/types";
 import type { Migration } from "@/data/migrations";
+import { CopyButton } from "@/components/CopyButton";
+import { Badge } from "@/components/ui/badge";
 import { MigrationStatusBadge, STATUS_META } from "@/components/MigrationStatus";
 import { Button } from "@/components/ui/button";
 import { RiskyChangeDialog, type RiskyChange } from "@/components/RiskyChangeDialog";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { checksumInfo } from "@/lib/migrationChecksum";
 import { analyzeMigration, type Impact, type ImpactKind } from "@/lib/migrationImpact";
 import { cn } from "@/lib/utils";
 
@@ -25,6 +28,63 @@ const SEVERITY = {
   warn: "border-accent/40 bg-accent-soft/40",
   danger: "border-danger/40 bg-danger-soft/40",
 };
+
+const fmtRun = new Intl.DateTimeFormat("id-ID", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
+
+function HashRow({ label, hash, tone }: { label: string; hash: string | null; tone?: string }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <dt className="w-44 shrink-0 text-xs text-fg-muted">{label}</dt>
+      <dd className="flex min-w-0 flex-1 items-center gap-1">
+        {hash ? (
+          <>
+            <code className={cn("min-w-0 flex-1 font-mono text-[11px] break-all", tone)}>{hash}</code>
+            <CopyButton text={hash} className="shrink-0 text-fg-muted hover:bg-surface-muted hover:text-fg" checkClass="text-primary" />
+          </>
+        ) : (
+          <span className="text-xs text-fg-muted">—</span>
+        )}
+      </dd>
+    </div>
+  );
+}
+
+/** Riwayat eksekusi + perbandingan checksum untuk satu migrasi. */
+function HistoryPanel({ m }: { m: Migration }) {
+  const info = checksumInfo(m);
+  const bad = info.verdict === "mismatch" || info.verdict === "file-missing";
+  return (
+    <section aria-labelledby="history-title" className="space-y-3 rounded-md border border-border p-3">
+      <h3 id="history-title" className="text-[13px] font-medium">
+        Riwayat dan checksum
+      </h3>
+      <dl className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <dt className="w-44 shrink-0 text-xs text-fg-muted">Dijalankan</dt>
+          <dd className="text-xs">
+            {m.appliedAt ? (
+              <>
+                <time dateTime={m.appliedAt}>{fmtRun.format(new Date(m.appliedAt))} UTC</time>
+                {m.appliedVia && <> · lewat {m.appliedVia === "cli" ? "CLI (kancil migrate up)" : "admin UI"}</>}
+                {m.durationMs != null && <span className="font-mono"> · {m.durationMs} ms</span>}
+              </>
+            ) : (
+              "Belum pernah"
+            )}
+          </dd>
+        </div>
+        <HashRow label="Isi file sekarang (sha256)" hash={m.checksum} tone={info.verdict === "mismatch" ? "text-danger" : undefined} />
+        <HashRow label="Tercatat di _migrations" hash={m.appliedChecksum} />
+      </dl>
+      <p className={cn("flex gap-2 rounded-md px-3 py-2 text-xs", info.verdict === "match" ? "bg-primary-soft text-primary" : bad ? "bg-danger-soft text-danger" : "bg-surface-muted text-fg-muted")}>
+        {info.verdict === "match" ? <CheckCircle2 className="mt-px size-3.5 shrink-0" aria-hidden="true" /> : <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />}
+        <span>
+          <span className="font-semibold">Checksum {info.label.toLowerCase()}.</span> {info.hint}
+        </span>
+      </p>
+    </section>
+  );
+}
 
 function ImpactRow({ impact }: { impact: Impact }) {
   const Icon = KIND_ICON[impact.kind];
@@ -58,11 +118,13 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
   const [risky, setRisky] = useState<RiskyChange | null>(null);
   const open = !!migrations && migrations.length > 0;
   const single = migrations?.length === 1 ? migrations[0] : null;
-  const groups = (migrations ?? []).map((m) => ({ m, impacts: analyzeMigration(m.sql, collections) }));
+  // Urutan eksekusi = urutan nama file (awalan timestamp).
+  const ordered = [...(migrations ?? [])].sort((a, b) => a.file.localeCompare(b.file));
+  const groups = ordered.map((m) => ({ m, impacts: analyzeMigration(m.sql, collections) }));
   const all = groups.flatMap((g) => g.impacts);
   const danger = all.filter((i) => i.severity === "danger");
   const warn = all.filter((i) => i.severity === "warn");
-  const runnable = (migrations ?? []).filter((m) => m.status === "pending");
+  const runnable = ordered.filter((m) => m.status === "pending");
   const runImpacts = groups.filter((g) => g.m.status === "pending").flatMap((g) => g.impacts);
   const conflicts = runImpacts.filter((i) => i.kind === "rule" && i.severity === "warn");
 
@@ -82,7 +144,8 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
     });
   }
 
-  const sql = (migrations ?? []).map((m) => `-- ${m.file}\n${m.sql || "-- (file tidak ada di folder)"}`).join("\n\n");
+  const attention = [...danger, ...warn];
+  const sql = ordered.map((m) => `-- ${m.file}\n${m.sql || "-- (file tidak ada di folder)"}`).join("\n\n");
 
   return (
     <Dialog open={open} onClose={onClose} labelledBy="migration-preview-title" variant="sheet" className="max-w-2xl">
@@ -102,6 +165,8 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
               </div>
             )}
 
+            {single && <HistoryPanel m={single} />}
+
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="rounded-md border border-border p-2">
                 <p className="font-mono text-lg font-semibold">{all.length}</p>
@@ -118,7 +183,7 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
             </div>
 
             {danger.length > 0 ? (
-              <p className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger">
+              <p role="alert" className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger">
                 <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
                 <span>
                   <span className="font-semibold">Migrasi ini menghapus data.</span> Struktur bisa dikembalikan dengan migrasi baru, tapi data yang sudah terhapus tidak. Backup
@@ -134,6 +199,23 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
               )
             )}
 
+            {attention.length > 0 && (
+              <section aria-labelledby="attention-title" className="space-y-1.5">
+                <h3 id="attention-title" className="text-[13px] font-medium">
+                  Perlu perhatian <span className="font-mono text-xs font-normal text-fg-muted">{attention.length}</span>
+                </h3>
+                <ul className="divide-y divide-border rounded-md border border-border text-xs">
+                  {attention.map((i, idx) => (
+                    <li key={idx} className="flex items-center gap-2 px-3 py-1.5">
+                      <Badge tone={i.severity === "danger" ? "danger" : "accent"}>{i.severity === "danger" ? "Hapus data" : "Cek dulu"}</Badge>
+                      <span className="min-w-0 flex-1 break-words">{i.kind === "rule" ? `Rule ${i.table}.${i.column}` : i.title}</span>
+                      {i.rows !== undefined && <span className="shrink-0 font-mono text-fg-muted">{i.rows} baris</span>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
             {single?.status === "missing" && (
               <p className="flex gap-2 rounded-md border border-accent/30 bg-accent-soft px-3 py-2.5 text-xs text-accent">
                 <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
@@ -141,9 +223,18 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
               </p>
             )}
 
-            {groups.map(({ m, impacts }) => (
+            {groups.map(({ m, impacts }, n) => (
               <section key={m.file} aria-label={`Dampak ${m.file}`} className="space-y-2">
-                {!single && <h3 className="font-mono text-xs font-semibold break-all">{m.file}</h3>}
+                {!single && (
+                  <h3 className="flex flex-wrap items-center gap-2 font-mono text-xs font-semibold break-all">
+                    <span className="grid size-5 shrink-0 place-items-center rounded-full bg-surface-muted text-[11px] text-fg-muted" aria-label={`Langkah ${n + 1} dari ${groups.length}`}>
+                      {n + 1}
+                    </span>
+                    {m.file}
+                    {impacts.some((i) => i.severity === "danger") && <Badge tone="danger">destruktif</Badge>}
+                    {!impacts.some((i) => i.severity === "danger") && impacts.some((i) => i.severity === "warn") && <Badge tone="accent">perlu dicek</Badge>}
+                  </h3>
+                )}
                 {impacts.length > 0 ? (
                   <ul className="space-y-2">
                     {impacts.map((i, idx) => (
@@ -158,7 +249,10 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
 
             {sql.trim() && (
               <div className="space-y-1.5">
-                <p className="text-[13px] font-medium">Isi file (DDL + metadata)</p>
+                <div className="flex items-center gap-2">
+                  <p className="text-[13px] font-medium">Isi file (DDL + metadata)</p>
+                  <CopyButton text={sql} label="Salin SQL" className="ml-auto bg-sidebar" />
+                </div>
                 <pre className="max-h-72 overflow-auto rounded-md bg-sidebar px-3 py-2.5 font-mono text-xs leading-relaxed text-sidebar-text">
                   <code>{sql}</code>
                 </pre>

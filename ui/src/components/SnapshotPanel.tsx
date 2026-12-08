@@ -155,7 +155,10 @@ export function SnapshotPanel({ baseline, collections, settings, onSave }: Snaps
         <p className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary-soft px-3 py-2.5 text-xs text-primary" role="status">
           <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
           <span>
-            <span className="font-mono">{saved}</span> disimpan. Commit file ini supaya instance lain ikut sinkron.
+            <span className="font-mono">{saved}</span> disimpan. Commit file ini supaya instance lain ikut sinkron.{" "}
+            <a href="#/migrations/audit" className="font-medium underline underline-offset-2">
+              Lihat di log audit
+            </a>
           </span>
         </p>
       )}

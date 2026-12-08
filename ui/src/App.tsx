@@ -24,6 +24,8 @@ import { VerifyEmailPage } from "@/components/VerifyEmailPage";
 import { authRouteFromHash, type AuthRoute } from "@/lib/accountAuth";
 import { isPublicHash, peekReturnTo, rememberReturnTo, returnLabel, takeReturnTo } from "@/lib/sessionRoute";
 import { loadSession, logout, restoreSession, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, SESSION_KEY, SUPERUSERS_KEY, superuserEmails, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
+import { MigrationBanner } from "@/components/MigrationBanner";
+import { migrationWarnings } from "@/lib/migrationWarnings";
 import { AdminAccessPage } from "@/components/AdminAccessPage";
 import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
 import { AdminLayout } from "@/components/AdminLayout";
@@ -40,7 +42,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { defaultFields, LOCKED_RULES } from "@/lib/collection";
 import { lockStatus, publicAccess } from "@/lib/lock";
-import { defaultSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
+import { loadSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
 import { cn } from "@/lib/utils";
 
 type Tab = "records" | "fields" | "rules" | "api";
@@ -56,12 +58,13 @@ const typeLabel = { base: "base", auth: "auth", view: "view" } as const;
 
 let nextId = 1;
 
-type MigrationsView = "files" | "settings" | "snapshot";
+type MigrationsView = "files" | "settings" | "snapshot" | "audit";
 
 function viewFromHash(): MigrationsView {
   const h = window.location.hash;
   if (h.startsWith("#/migrations/settings")) return "settings";
   if (h.startsWith("#/migrations/snapshot")) return "snapshot";
+  if (h.startsWith("#/migrations/audit")) return "audit";
   return "files";
 }
 
@@ -204,10 +207,10 @@ export default function App() {
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
   const [hookRuns, setHookRuns] = useState<HookExecution[]>(hookExecutions);
   const [reloadLog, setReloadLog] = useState<ReloadEvent[]>(reloadEvents);
-  const [migrationItems, setMigrationItems] = useState<Migration[]>(initialMigrations);
+  const [migrationItems, setMigrationItems] = useState<Migration[]>(() => (new URLSearchParams(window.location.search).get("migrations") === "empty" ? [] : initialMigrations));
   // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
   const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>(initialCollections);
-  const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(defaultSchemaSettings);
+  const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(loadSchemaSettings);
   const canEditSchema = schemaEditable(schemaSettings);
 
   useEffect(() => {
@@ -360,6 +363,7 @@ export default function App() {
     <AdminLayout
       session={session}
       onLogout={signOut}
+      banner={page === "migrations" || page === "overview" ? null : <MigrationBanner warnings={migrationWarnings({ migrations: migrationItems, baseline: snapshotBaseline, collections, settings: schemaSettings })} />}
       sidebar={
       <AppSidebar
         page={page}
@@ -451,6 +455,8 @@ export default function App() {
         />
       ) : page === "migrations" ? (
         <MigrationsPage
+          actor={session.record.email}
+          ruleLogs={ruleLogs}
           collections={collections}
           settings={schemaSettings}
           onSettingsChange={setSchemaSettings}
@@ -464,7 +470,7 @@ export default function App() {
       ) : page === "admins" ? (
         <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => endSession("removed")} />
       ) : page === "quickstart" ? (
-        <QuickstartPage onOpenMenu={() => setMenuOpen(true)} />
+        <QuickstartPage onOpenMenu={() => setMenuOpen(true)} collections={collections} migrations={migrationItems} />
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "files" ? (

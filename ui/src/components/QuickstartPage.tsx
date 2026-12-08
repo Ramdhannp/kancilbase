@@ -1,5 +1,10 @@
-import { useState } from "react";
-import { ArrowRight, Container, Menu, Rocket, Server, Terminal, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Circle, Container, Loader2, Menu, RefreshCw, Rocket, Server, ServerCrash, Terminal, TriangleAlert } from "lucide-react";
+import type { Collection } from "@/data/types";
+import type { Migration } from "@/data/migrations";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { fetchInstanceStatus, type StatusResult } from "@/lib/instanceStatus";
 import { CopyButton } from "@/components/CopyButton";
 import { CLI_COMMANDS, COMMON_STEPS, COMPOSE_FILE, ENV_VARS, PATHS, PRODUCTION_STEPS, type QuickstartPath, type QuickstartStep } from "@/data/quickstart";
 import { cn } from "@/lib/utils";
@@ -50,7 +55,99 @@ function Section({ title, icon: Icon, children, id }: { title: string; icon: typ
   );
 }
 
-export function QuickstartPage({ onOpenMenu }: { onOpenMenu: () => void }) {
+function StatusSection({ collections, migrations }: { collections: Collection[]; migrations: Migration[] }) {
+  const [result, setResult] = useState<StatusResult | "loading">("loading");
+  const [attempt, setAttempt] = useState(0);
+  const latest = useRef({ collections, migrations });
+  latest.current = { collections, migrations };
+
+  useEffect(() => {
+    let alive = true;
+    setResult("loading");
+    fetchInstanceStatus(latest.current)
+      .catch((): StatusResult => ({ ok: false, message: "Server tidak terjangkau.", detail: "Status instance tidak bisa dimuat. Periksa koneksimu, lalu coba lagi." }))
+      .then((r) => alive && setResult(r));
+    return () => {
+      alive = false;
+    };
+  }, [attempt]);
+
+  const checks = result !== "loading" && result.ok ? result.status.checks : [];
+  const done = checks.filter((c) => c.state === "ok").length;
+  const next = checks.find((c) => c.state === "todo")?.id;
+
+  return (
+    <section aria-labelledby="qs-status" className="space-y-4 rounded-lg border border-border bg-surface p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="qs-status" className="flex items-center gap-2 text-base font-semibold">
+          <CheckCircle2 className="size-4 text-primary" aria-hidden="true" />
+          Status instance
+        </h2>
+        {checks.length > 0 && (
+          <span className="font-mono text-xs text-fg-muted" role="status">
+            {done}/{checks.length} langkah selesai
+          </span>
+        )}
+        <Button size="sm" className="ml-auto" onClick={() => setAttempt((n) => n + 1)} disabled={result === "loading"}>
+          {result === "loading" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+          Periksa ulang
+        </Button>
+      </div>
+
+      {result === "loading" ? (
+        <div role="status" aria-busy="true" aria-label="Memeriksa status instance" className="space-y-2">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="h-10 animate-pulse rounded-md bg-surface-muted" />
+          ))}
+        </div>
+      ) : !result.ok ? (
+        <div role="alert" className="flex gap-3 rounded-md border border-danger/30 bg-danger-soft px-3 py-3 text-xs text-danger">
+          <ServerCrash className="mt-px size-4 shrink-0" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="font-semibold">{result.message}</p>
+            <p>{result.detail}</p>
+            <p className="text-fg-muted">Langkah-langkah di bawah tetap bisa diikuti.</p>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="h-1.5 overflow-hidden rounded-full bg-surface-muted" role="progressbar" aria-label="Kemajuan" aria-valuemin={0} aria-valuemax={checks.length} aria-valuenow={done}>
+            <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${(done / checks.length) * 100}%` }} />
+          </div>
+          <ul className="divide-y divide-border">
+            {checks.map((c) => (
+              <li key={c.id} className="flex items-start gap-3 py-2.5" data-state={c.state}>
+                {c.state === "ok" ? (
+                  <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" aria-label="Selesai" />
+                ) : c.state === "problem" ? (
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-danger" aria-label="Bermasalah" />
+                ) : (
+                  <Circle className="mt-0.5 size-4 shrink-0 text-fg-muted" aria-label="Belum" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="flex flex-wrap items-center gap-2 text-[13px] font-medium">
+                    {c.label}
+                    {c.state === "problem" && <Badge tone="danger">Perlu dicek</Badge>}
+                    {c.id === next && c.state === "todo" && <Badge tone="primary">Berikutnya</Badge>}
+                  </p>
+                  <p className={cn("text-xs", c.state === "problem" ? "text-danger" : "text-fg-muted")}>{c.detail}</p>
+                </div>
+                {c.action && (
+                  <a href={c.action.href} className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline">
+                    {c.action.label}
+                    <ArrowRight className="size-3" aria-hidden="true" />
+                  </a>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+export function QuickstartPage({ onOpenMenu, collections, migrations }: { onOpenMenu: () => void; collections: Collection[]; migrations: Migration[] }) {
   const [path, setPath] = useState<QuickstartPath>("docker");
   const current = PATHS[path];
 
@@ -68,6 +165,7 @@ export function QuickstartPage({ onOpenMenu }: { onOpenMenu: () => void }) {
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-5 px-4 py-6">
+          <StatusSection collections={collections} migrations={migrations} />
           <Section title="Jalankan KancilBase" icon={Rocket} id="qs-run">
             <div role="tablist" aria-label="Pilih jalur" className="inline-flex rounded-md border border-border bg-surface-muted p-0.5">
               {(Object.keys(PATHS) as QuickstartPath[]).map((p) => (

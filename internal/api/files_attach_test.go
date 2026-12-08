@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -375,4 +376,56 @@ func TestAttachSameFileConcurrently(t *testing.T) {
 		t.Fatalf("record: %d", n)
 	}
 	e.wantState(id, "attached")
+}
+
+// PRD 4.4 langkah 10: event realtime hanya membawa id berkas, tidak pernah URL atau token bertanda tangan,
+// untuk create, update (ganti berkas), dan delete.
+func TestRealtimeSnapshotCarriesOnlyFileID(t *testing.T) {
+	e := newAttachEnv(t)
+	first := e.uploadAs(asUser(userA))
+	code, rec := e.as(userA, "POST", "/api/collections/products/records", map[string]any{"title": "Kopi", "foto": first})
+	if code != 200 {
+		t.Fatalf("buat: %d %v", code, rec)
+	}
+	recID := rec["id"].(string)
+	// Mintakan URL bertanda tangan: tokennya tidak boleh bocor ke snapshot yang dibuat sesudahnya.
+	code, signed := e.do("GET", "/api/files/"+first+"/url", nil)
+	if code != 200 {
+		t.Fatalf("url: %d %v", code, signed)
+	}
+	second := e.uploadAs(asUser(userA))
+	if code, out := e.as(userA, "PATCH", "/api/collections/products/records/"+recID, map[string]any{"foto": second}); code != 200 {
+		t.Fatalf("ganti berkas: %d %v", code, out)
+	}
+	if code, out := e.as(userA, "DELETE", "/api/collections/products/records/"+recID, nil); code != 204 && code != 200 {
+		t.Fatalf("hapus: %d %v", code, out)
+	}
+
+	rows, err := e.pool.Query(context.Background(),
+		`SELECT action, data::text, data->>'foto' FROM _realtime_outbox WHERE collection = 'products' AND record_id = $1 ORDER BY id`, recID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	want := []struct{ action, foto string }{{"create", first}, {"update", second}, {"delete", second}}
+	i := 0
+	for rows.Next() {
+		var action, data string
+		var foto *string
+		if err := rows.Scan(&action, &data, &foto); err != nil {
+			t.Fatal(err)
+		}
+		if i >= len(want) || action != want[i].action || foto == nil || *foto != want[i].foto {
+			t.Fatalf("event %d: %s foto=%v data=%s", i, action, foto, data)
+		}
+		for _, banned := range []string{"/api/files", "token=", "http", "expires"} {
+			if strings.Contains(data, banned) {
+				t.Fatalf("snapshot %s memuat %q: %s", action, banned, data)
+			}
+		}
+		i++
+	}
+	if i != len(want) {
+		t.Fatalf("jumlah event: %d", i)
+	}
 }

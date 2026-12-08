@@ -5,6 +5,9 @@ import { migrations as initialMigrations, type Migration } from "@/data/migratio
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
+import { FilesPage, filesViewFromHash } from "@/components/FilesPage";
+import { initialStorage } from "@/data/storage";
+import { initialFiles } from "@/data/files";
 import { RulesPage, rulesViewFromHash } from "@/components/RulesPage";
 import { PublicBadge } from "@/components/PublicMarker";
 import { MigrationsPage } from "@/components/MigrationsPage";
@@ -82,6 +85,7 @@ function pageFromHash(): Page {
   if (h.startsWith("#/migrations")) return "migrations";
   if (h.startsWith("#/hooks")) return "hooks";
   if (h.startsWith("#/realtime")) return "realtime";
+  if (h.startsWith("#/files")) return "files";
   if (h.startsWith("#/quickstart")) return "quickstart";
   if (h.startsWith("#/collections")) return "collections";
   // Hash kosong / tak dikenal → halaman utama panel (Beranda).
@@ -90,6 +94,9 @@ function pageFromHash(): Page {
 
 export default function App() {
   const [collections, setCollections] = useState<Collection[]>(initialCollections);
+  const [files, setFiles] = useState(initialFiles);
+  const [storage, setStorage] = useState(initialStorage);
+  const [filesView, setFilesView] = useState(() => filesViewFromHash(window.location.hash));
   const [ruleLogs, setRuleLogs] = useState<RuleLogEntry[]>(initialRuleLogs);
   const [selectedId, setSelectedId] = useState(
     () => initialCollections.find((c) => c.name === collectionLinkFromHash().name)?.id ?? initialCollections[1].id,
@@ -150,6 +157,7 @@ export default function App() {
       setMigrationsView(viewFromHash());
       setHooksView(hooksViewFromHash());
       setRulesView(rulesViewFromHash(window.location.hash));
+      setFilesView(filesViewFromHash(window.location.hash));
       const link = collectionLinkFromHash();
       if (link.name) {
         const c = collectionsRef.current.find((x) => x.name === link.name);
@@ -382,6 +390,8 @@ export default function App() {
         <QuickstartPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
+      ) : page === "files" ? (
+        <FilesPage view={filesView} storage={storage} onStorageChange={setStorage} files={files} onFilesChange={setFiles} uploader={session?.record.email ?? "admin"} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "rules" ? (
         <RulesPage
           collections={collections}

@@ -182,7 +182,7 @@ func TestStartupCheckWarnsWhenProductionSchemaUnlocked(t *testing.T) {
 	if rep := svc.StartupCheck(ctx, nil, collections.StartupOptions{}); rep.SchemaUnlocked || len(rep.Warnings) != 0 {
 		t.Fatalf("locked by default: %+v", rep)
 	}
-	if _, err := svc.SetAllowInProduction(ctx, true, collections.Actor{Display: "ops"}); err != nil {
+	if _, err := svc.SetAllowInProduction(ctx, true, true, collections.Actor{Display: "ops"}); err != nil {
 		t.Fatal(err)
 	}
 	logs.Reset()

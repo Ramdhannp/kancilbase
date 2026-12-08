@@ -40,7 +40,7 @@ func TestProductionSchemaLock(t *testing.T) {
 		t.Errorf("guard: %d", code)
 	}
 
-	code, body = e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": true})
+	code, body = e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": true, "confirm": true})
 	if code != 200 || body["allowSchemaChanges"] != true || body["changedBy"] != "superuser" {
 		t.Fatalf("unlock: %d %v", code, body)
 	}
@@ -172,7 +172,7 @@ func TestProductionLockRecheckedAfterWaitingForMigrationLock(t *testing.T) {
 	e := newEnv(t)
 	e.svc.Env = "production"
 	ctx := context.Background()
-	if code, _ := e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": true}); code != 200 {
+	if code, _ := e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": true, "confirm": true}); code != 200 {
 		t.Fatal("unlock")
 	}
 	holder, err := e.pool.Acquire(ctx)
@@ -252,11 +252,92 @@ func TestProductionLockFailsClosedAndCannotBeOpenedFromDev(t *testing.T) {
 	if code, body := e.do("POST", "/api/admin/collections", map[string]any{"name": "posts"}); code != 403 {
 		t.Errorf("still locked in production: %d %v", code, body)
 	}
-	if code, _ := e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": true}); code != 200 {
+	if code, _ := e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": true, "confirm": true}); code != 200 {
 		t.Fatal("open from production")
 	}
 	e.svc.Env = "dev"
 	if code, body := e.do("PATCH", "/api/admin/settings/schema", map[string]any{"allowSchemaChangesInProduction": false}); code != 200 || body["allowSchemaChangesInProduction"] != false {
 		t.Errorf("relock from dev: %d %v", code, body)
+	}
+}
+
+// Pengaturan izin ubah skema di production bersifat eksplisit: membuka harus diakui (confirm) setelah
+// server menyodorkan peringatannya, alasan opsional ikut tercatat, dan jejak audit memuat siapa,
+// dari mana, dan kapan. Mengunci kembali tidak butuh pengakuan.
+func TestProductionUnlockSettingIsExplicitAndAudited(t *testing.T) {
+	e := newEnv(t)
+	e.svc.Env = "production"
+	ctx := context.Background()
+	const path = "/api/admin/settings/schema"
+
+	// Status memuat peringatan dari server, bahkan saat masih terkunci.
+	code, body := e.do("GET", path, nil)
+	warns, _ := body["unlockWarnings"].([]any)
+	if code != 200 || len(warns) < 3 {
+		t.Fatalf("status: %d %v", code, body)
+	}
+
+	// Tanpa pengakuan: 409 berisi peringatan, tidak ada yang berubah atau tercatat.
+	for name, b := range map[string]map[string]any{
+		"tanpa confirm": {"allowSchemaChangesInProduction": true},
+		"confirm false": {"allowSchemaChangesInProduction": true, "confirm": false},
+		"dengan alasan": {"allowSchemaChangesInProduction": true, "reason": "migrasi darurat"},
+	} {
+		code, body := e.do("PATCH", path, b)
+		data, _ := body["data"].(map[string]any)
+		if code != 409 || data["code"] != "confirmation_required" || len(data["warnings"].([]any)) != len(warns) {
+			t.Errorf("%s: %d %v", name, code, body)
+		}
+	}
+	if _, body := e.do("GET", path, nil); body["allowSchemaChanges"] != false || body["changedBy"] != nil {
+		t.Fatalf("changed without confirmation: %v", body)
+	}
+	var n int
+	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM _logs WHERE data->>'kind' = 'schema_lock_change'`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("audit rows without confirmation: %d", n)
+	}
+
+	// Tipe yang salah ditolak.
+	for name, b := range map[string]map[string]any{
+		"confirm bukan bool": {"allowSchemaChangesInProduction": true, "confirm": "ya"},
+		"reason bukan teks":  {"allowSchemaChangesInProduction": true, "confirm": true, "reason": 5},
+		"kunci asing":        {"allowSchemaChangesInProduction": true, "confirm": true, "env": "dev"},
+	} {
+		if code, _ := e.do("PATCH", path, b); code != 400 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+
+	// Dibuka dengan pengakuan dan alasan (alasan terlalu panjang dipotong).
+	long := make([]rune, 600)
+	for i := range long {
+		long[i] = 'a'
+	}
+	code, body = e.send("PATCH", path, map[string]any{"allowSchemaChangesInProduction": true, "confirm": true, "reason": "  " + string(long)},
+		map[string]string{superuserHeader: "1", "User-Agent": "uji-admin/1.0"})
+	if code != 200 || body["allowSchemaChanges"] != true || body["changedBy"] != "superuser" || len([]rune(body["reason"].(string))) != 500 {
+		t.Fatalf("open: %d %v", code, body)
+	}
+	var level, method, p, ip, actor, reason, ua string
+	err := e.pool.QueryRow(ctx, `SELECT level, method, path, coalesce(ip, ''), data->>'actor', data->>'reason', data->>'userAgent'
+		FROM _logs WHERE data->>'kind' = 'schema_lock_change' AND (data->>'allow')::boolean`).Scan(&level, &method, &p, &ip, &actor, &reason, &ua)
+	if err != nil || level != "warn" || method != "PATCH" || p != path || ip == "" || actor != "superuser" || len([]rune(reason)) != 500 || ua != "uji-admin/1.0" {
+		t.Fatalf("audit: %v %s %s %s ip=%q %s %d %q", err, level, method, p, ip, actor, len(reason), ua)
+	}
+
+	// Membuka lagi yang sudah terbuka tidak menambah jejak; mengunci kembali tanpa confirm dan
+	// membawa alasannya.
+	if code, _ := e.do("PATCH", path, map[string]any{"allowSchemaChangesInProduction": true, "confirm": true}); code != 200 {
+		t.Fatal("reopen")
+	}
+	code, body = e.do("PATCH", path, map[string]any{"allowSchemaChangesInProduction": false, "reason": "selesai"})
+	if code != 200 || body["allowSchemaChanges"] != false || body["reason"] != "selesai" {
+		t.Fatalf("relock: %d %v", code, body)
+	}
+	var levels string
+	_ = e.pool.QueryRow(ctx, `SELECT string_agg(level, ',' ORDER BY id) FROM _logs WHERE data->>'kind' = 'schema_lock_change'`).Scan(&levels)
+	if levels != "warn,info" {
+		t.Errorf("audit levels: %q", levels)
 	}
 }

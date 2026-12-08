@@ -38,6 +38,8 @@ type schemaSettings struct {
 	AllowSchemaChangesInProduction bool       `json:"allowSchemaChangesInProduction"`
 	ChangedAt                      *time.Time `json:"changedAt,omitempty"`
 	ChangedBy                      string     `json:"changedBy,omitempty"`
+	Reason                         string     `json:"reason,omitempty"`
+	UnlockWarnings                 []string   `json:"unlockWarnings"`
 	WriteMigrationFiles            bool       `json:"writeMigrationFiles"`
 	MigrationsDir                  string     `json:"migrationsDir"`
 	MigrationsDirSource            string     `json:"migrationsDirSource"`
@@ -57,6 +59,8 @@ func (s *Server) schemaSettings(r *http.Request) (schemaSettings, error) {
 		AllowSchemaChangesInProduction: lock.AllowInProduction,
 		ChangedAt:                      lock.ChangedAt,
 		ChangedBy:                      lock.ChangedBy,
+		Reason:                         lock.Reason,
+		UnlockWarnings:                 lock.UnlockWarnings,
 		WriteMigrationFiles:            s.Collections.Migrations != nil,
 		MigrationsDir:                  s.migrationsDir(),
 		MigrationsDirSource:            "default",
@@ -87,28 +91,43 @@ func (s *Server) getSchemaSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// PATCH /api/admin/settings/schema  body: { "allowSchemaChangesInProduction": true }
-// Membuka/mengunci perubahan skema dari admin UI di production (dicatat di _logs). Setting
-// lain dibaca dari konfigurasi server dan ditolak di sini.
+// PATCH /api/admin/settings/schema
+// body: { "allowSchemaChangesInProduction": true, "confirm": true, "reason": "…" }
+// Membuka/mengunci perubahan skema dari admin UI di production (dicatat di _logs beserta
+// pelaku, IP, dan alasan). Membuka butuh confirm: true; tanpa itu dijawab 409
+// confirmation_required berisi daftar peringatan yang harus diakui. Mengunci kembali tidak
+// butuh confirm. Setting lain dibaca dari konfigurasi server dan ditolak di sini.
 func (s *Server) updateSchemaSettings(w http.ResponseWriter, r *http.Request) {
 	var body map[string]json.RawMessage
 	if err := decodeJSON(w, r, &body); err != nil {
 		s.handleError(w, r, err)
 		return
 	}
-	raw, ok := body["allowSchemaChangesInProduction"]
 	for k := range body {
-		if k != "allowSchemaChangesInProduction" {
+		switch k {
+		case "allowSchemaChangesInProduction", "confirm", "reason":
+		default:
 			s.handleError(w, r, &schema.ValidationError{Field: k, Message: "“" + k + "” diatur lewat flag, variabel lingkungan, atau kancil.json, bukan dari admin UI."})
 			return
 		}
 	}
-	var allow bool
-	if !ok || json.Unmarshal(raw, &allow) != nil {
+	var allow, confirm bool
+	if raw, ok := body["allowSchemaChangesInProduction"]; !ok || json.Unmarshal(raw, &allow) != nil {
 		s.handleError(w, r, &schema.ValidationError{Field: "allowSchemaChangesInProduction", Message: "Wajib diisi true atau false."})
 		return
 	}
-	if _, err := s.Collections.SetAllowInProduction(r.Context(), allow, s.actor(r)); err != nil {
+	if raw, ok := body["confirm"]; ok && json.Unmarshal(raw, &confirm) != nil {
+		s.handleError(w, r, &schema.ValidationError{Field: "confirm", Message: "confirm harus true atau false."})
+		return
+	}
+	actor := s.actor(r)
+	if raw, ok := body["reason"]; ok && string(raw) != "null" {
+		if json.Unmarshal(raw, &actor.Reason) != nil {
+			s.handleError(w, r, &schema.ValidationError{Field: "reason", Message: "reason harus berupa teks."})
+			return
+		}
+	}
+	if _, err := s.Collections.SetAllowInProduction(r.Context(), allow, confirm, actor); err != nil {
 		s.handleError(w, r, err)
 		return
 	}

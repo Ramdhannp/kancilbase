@@ -50,9 +50,29 @@ func TestAPIPreview(t *testing.T) {
 	if !strings.Contains(eps["create"]["curl"].(string), "Authorization") || !strings.Contains(eps["create"]["curl"].(string), `"title"`) {
 		t.Errorf("create curl: %s", eps["create"]["curl"])
 	}
+	// fetch & JS SDK: login mengikuti rule (publik → tanpa token, login → users, kosong → superuser).
+	str := func(id, key string) string { return eps[id][key].(string) }
+	if strings.Contains(str("list", "fetch"), "Authorization") || strings.Contains(str("list", "sdk"), "authWithPassword") {
+		t.Errorf("public list snippets need no login: %s\n%s", str("list", "fetch"), str("list", "sdk"))
+	}
+	if !strings.Contains(str("view", "sdk"), `kb.collection("users").authWithPassword`) || !strings.Contains(str("view", "sdk"), `kb.collection("posts").getOne(`) {
+		t.Errorf("view sdk: %s", str("view", "sdk"))
+	}
+	if !strings.Contains(str("create", "sdk"), "kb.admins.authWithPassword") || !strings.Contains(str("create", "sdk"), `"title"`) {
+		t.Errorf("locked create sdk: %s", str("create", "sdk"))
+	}
+	if f := str("create", "fetch"); !strings.Contains(f, `method: "POST"`) || !strings.Contains(f, "Bearer ${token}") || !strings.Contains(f, "JSON.stringify({") {
+		t.Errorf("create fetch: %s", f)
+	}
+	if f := str("delete", "fetch"); strings.Contains(f, "const data") {
+		t.Errorf("delete fetch reads a body: %s", f)
+	}
 	view := eps["view"]["response"].(map[string]any)
 	if _, ok := view["secret"]; ok {
 		t.Error("hidden field leaked in sample")
+	}
+	if strings.Contains(str("create", "sdk"), "secret") || strings.Contains(str("create", "fetch"), "secret") {
+		t.Error("hidden field leaked in snippets")
 	}
 	if view["status"] != "draft" {
 		t.Errorf("select sample %v", view["status"])

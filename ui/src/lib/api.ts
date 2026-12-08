@@ -218,6 +218,7 @@ export function buildEndpoints(c: Collection): Endpoint[] {
         UNAUTHORIZED,
         { code: 403, text: "Boleh dilihat, tapi rule delete menolak" },
         { code: 404, text: "Tidak ada, atau tidak lolos rule view" },
+        { code: 409, text: "Masih dirujuk record lain" },
       ],
     },
   ];

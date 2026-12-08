@@ -24,6 +24,8 @@ import { VerifyEmailPage } from "@/components/VerifyEmailPage";
 import { authRouteFromHash, type AuthRoute } from "@/lib/accountAuth";
 import { isPublicHash, peekReturnTo, rememberReturnTo, returnLabel, takeReturnTo } from "@/lib/sessionRoute";
 import { loadSession, logout, restoreSession, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, SESSION_KEY, SUPERUSERS_KEY, superuserEmails, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
+import { MigrationBanner } from "@/components/MigrationBanner";
+import { migrationWarnings } from "@/lib/migrationWarnings";
 import { AdminAccessPage } from "@/components/AdminAccessPage";
 import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
 import { AdminLayout } from "@/components/AdminLayout";
@@ -361,6 +363,7 @@ export default function App() {
     <AdminLayout
       session={session}
       onLogout={signOut}
+      banner={page === "migrations" || page === "overview" ? null : <MigrationBanner warnings={migrationWarnings({ migrations: migrationItems, baseline: snapshotBaseline, collections, settings: schemaSettings })} />}
       sidebar={
       <AppSidebar
         page={page}

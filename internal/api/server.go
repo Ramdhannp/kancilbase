@@ -24,6 +24,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/mailer"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/plugins"
 	"github.com/Ramdhannp/kancilbase/internal/realtime"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/rules"
@@ -64,6 +65,8 @@ type Server struct {
 	PublicURL string
 	// Hooks memegang registry JS hooks dari folder kb_hooks/ (nil = hooks tidak aktif).
 	Hooks *hooks.Store
+	// Plugins memegang endpoint milik plugin di /api/plugins/<plugin>/… (nil = tidak ada plugin).
+	Plugins *plugins.Registry
 	// HookTimeout batas waktu handler endpoint kustom (0 = hooks.DefaultTimeout).
 	HookTimeout time.Duration
 	// Realtime broker SSE (nil = /api/realtime tidak aktif). Buat dengan NewRealtimeBroker.
@@ -198,6 +201,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/sessions", s.adminListSessions)
 	admin.HandleFunc("DELETE /api/admin/sessions/{id}", s.adminRevokeSession)
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
+	admin.HandleFunc("GET /api/admin/plugins", s.listPlugins)
+	admin.HandleFunc("PATCH /api/admin/plugins/{name}", s.updatePlugin)
 	admin.HandleFunc("POST /api/admin/hooks/reload", s.reloadHooks)
 	admin.HandleFunc("GET /api/admin/hooks/logs", s.hookLogs)
 	admin.HandleFunc("GET /api/admin/hooks/cron/{name}/runs", s.cronRuns)
@@ -231,6 +236,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /_", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, webui.Prefix, http.StatusMovedPermanently)
 	})
+	// Namespace plugin: bukan milik route kustom JS (prefix ini dicadangkan di hooks.ReservedPrefixes).
+	mux.HandleFunc("/api/plugins", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
+	})
+	mux.HandleFunc(plugins.PathPrefix, s.pluginRoutes)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { s.customRoutes(w, r, mux) })
 	return withSecurityHeaders(withRequestID(s.withRecover(withIdentityCache(mux))))
 }

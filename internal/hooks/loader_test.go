@@ -265,3 +265,30 @@ onRecordAfterCreate((e) => {});
 		t.Fatalf("b.js: %+v", f.Error)
 	}
 }
+
+// Nama job JS berawalan "plugin:" dicadangkan untuk job plugin: diabaikan dan dilaporkan.
+func TestReservedPluginCronNames(t *testing.T) {
+	dir := writeHooks(t, map[string]string{
+		"jobs.js": `cronAdd("plugin:midtrans/cek", "* * * * *", () => {}); cronAdd("pluginku", "* * * * *", () => {}); cronAdd("plugin:", "* * * * *", () => {})`,
+	})
+	r, _ := Load(Options{Dir: dir})
+	var reserved []string
+	for _, c := range r.Conflicts {
+		if c.Kind == "reserved_cron" {
+			reserved = append(reserved, c.Key)
+			if len(c.Files) != 1 || c.Files[0] != "jobs.js" || !strings.Contains(c.Message, "dicadangkan") {
+				t.Errorf("konflik: %+v", c)
+			}
+		}
+	}
+	if strings.Join(reserved, ",") != "plugin:midtrans/cek,plugin:" {
+		t.Errorf("reserved_cron = %v", reserved)
+	}
+	jobs := r.CronJobs()
+	if len(jobs) != 1 || jobs[0].Name != "pluginku" {
+		t.Errorf("hanya job biasa yang aktif: %+v", jobs)
+	}
+	if PluginJobPrefix != "plugin:" {
+		t.Errorf("PluginJobPrefix = %q", PluginJobPrefix)
+	}
+}

@@ -25,6 +25,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/mailer"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/plugins"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/storage"
 )
@@ -189,6 +190,13 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	}
 	rec.Files = srv.Files
 
+	// Hook milik plugin (kode Go di dalam binary) berjalan sebelum JS hooks. Registri kosong dan
+	// plugin baru nonaktif, jadi tanpa plugin aktif tidak ada hook yang berjalan.
+	pluginHooks := plugins.NewRegistry()
+	pluginHooks.Logger = log
+	rec.Hooks = pluginHooks
+	srv.Plugins = pluginHooks
+
 	hooksDir := f.hooksDir
 	if !filepath.IsAbs(hooksDir) {
 		hooksDir = filepath.Join(a.WorkDir, hooksDir)
@@ -197,6 +205,10 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	defer cancel()
 	// Pembersihan berkas berkala (isi pending_delete, upload yatim, purge). Aman di banyak instance: kunci advisory.
 	go (&files.Cleaner{Service: srv.Files, Logger: log}).Run(runCtx)
+	// Job terjadwal milik plugin berjalan walau folder kb_hooks tidak ada; tanpa plugin aktif yang
+	// punya job, tiap menit hanya memeriksa registri.
+	startPlugins(runCtx, pluginHooks, pool, builtinPlugins(), log)
+	go (&plugins.Scheduler{Registry: pluginHooks, Pool: pool, Logger: log}).Run(runCtx)
 	var store *hooks.Store
 	hooksActive := false
 	if st, err := os.Stat(hooksDir); err == nil && st.IsDir() {
@@ -206,7 +218,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 		}
 		store.Executions().SetSink(hooks.LogsSink(pool, log))
 		srv.Hooks = store
-		rec.Hooks = &hooks.Runtime{Store: store, Logger: log}
+		rec.Hooks = plugins.Chain(pluginHooks, &hooks.Runtime{Store: store, Logger: log})
 		if cfg.Env == config.EnvDev {
 			go store.Watch(runCtx, hooks.WatchOptions{})
 		}

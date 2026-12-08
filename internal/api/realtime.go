@@ -59,7 +59,17 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 
 	// Stream terikat ke sesi pemanggilnya: berakhir saat access token habis atau sesi dicabut.
 	bound := s.bindStream(r)
-	client := s.Realtime.Subscribe(r.Context(), auth, topics, clientIP(r), r.UserAgent())
+	client, err := s.Realtime.Subscribe(r.Context(), auth, topics, clientIP(r), r.UserAgent())
+	if err != nil {
+		var lim *realtime.ErrAnonLimit
+		if errors.As(err, &lim) {
+			w.Header().Set("Retry-After", "30")
+			writeError(w, http.StatusTooManyRequests, lim.Error(), map[string]any{"code": "realtime_anon_limit", "perIp": lim.PerIP, "limit": lim.Limit})
+			return
+		}
+		s.handleError(w, r, err)
+		return
+	}
 	defer s.Realtime.Unsubscribe(client)
 
 	h := w.Header()

@@ -32,7 +32,30 @@ const (
 	DefaultHeartbeat = 25 * time.Second
 	// DefaultBuffer event yang boleh antre per klien; klien yang lebih lambat diputus.
 	DefaultBuffer = 64
+	// DefaultAnonMax koneksi anonim (tanpa login) bersamaan per instance, dan DefaultAnonMaxPerIP per alamat.
+	// Koneksi anonim tidak punya identitas yang bisa dicabut, jadi tanpa batas satu sumber bisa menghabiskan
+	// goroutine, antrean, dan tulisan heartbeat ke _realtime_connections. Pengguna login dan superuser
+	// tidak dihitung.
+	DefaultAnonMax      = 1000
+	DefaultAnonMaxPerIP = 20
 )
+
+// ErrAnonLimit batas koneksi anonim terlampaui (→ HTTP 429).
+type ErrAnonLimit struct {
+	// PerIP true bila batas per alamat yang terlampaui, false bila batas total instance.
+	PerIP bool
+	Limit int
+}
+
+func (e *ErrAnonLimit) Error() string {
+	if e.PerIP {
+		return fmt.Sprintf("Terlalu banyak koneksi realtime tanpa login dari alamat ini (maksimal %d). Login, atau tutup koneksi yang tidak dipakai.", e.Limit)
+	}
+	return fmt.Sprintf("Server sedang penuh untuk koneksi realtime tanpa login (maksimal %d). Coba lagi nanti atau login.", e.Limit)
+}
+
+// anonymous: koneksi tanpa login (bukan superuser dan tanpa record auth).
+func (a Auth) anonymous() bool { return !a.Superuser && a.Record == nil }
 
 // Event satu baris _realtime_outbox.
 type Event struct {
@@ -95,6 +118,7 @@ type Client struct {
 	UserAgent   string
 	ConnectedAt time.Time
 
+	anon       bool // dihitung ke batas koneksi anonim
 	ch         chan Message
 	done       chan struct{}
 	closeOnce  sync.Once
@@ -135,8 +159,15 @@ type Broker struct {
 	// StaleAfter: baris _realtime_connections (instance mana pun) yang heartbeat-nya lebih tua dari
 	// ini dianggap milik instance mati dan dihapus. Default max(4×Heartbeat, 2 menit).
 	StaleAfter time.Duration
+	// AnonMax dan AnonMaxPerIP membatasi koneksi anonim bersamaan per instance dan per alamat
+	// (0 = bawaan, negatif = tanpa batas). Batas per alamat memakai alamat koneksi langsung; di belakang
+	// proxy yang tidak meneruskan alamat klien, semua klien tampak satu alamat, jadi naikkan batas itu.
+	AnonMax      int
+	AnonMaxPerIP int
 
 	mu         sync.RWMutex
+	anonTotal  int
+	anonByIP   map[string]int
 	clients    map[string]*Client
 	byTopic    map[string]map[string]*Client // topik → id klien → klien
 	lastSeen   atomic.Int64
@@ -159,6 +190,16 @@ func (b *Broker) logger() *slog.Logger {
 		return b.Logger
 	}
 	return slog.Default()
+}
+
+func limitOf(v, def int) int {
+	switch {
+	case v == 0:
+		return def
+	case v < 0:
+		return 0 // tanpa batas
+	}
+	return v
 }
 
 func (b *Broker) maxTopics() int {
@@ -213,7 +254,8 @@ func (b *Broker) ParseTopics(ctx context.Context, raw string) ([]string, error) 
 }
 
 // Subscribe mendaftarkan klien baru. Panggil Unsubscribe saat koneksi ditutup.
-func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, userAgent string) *Client {
+// Koneksi anonim yang melampaui batas ditolak dengan *ErrAnonLimit.
+func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, userAgent string) (*Client, error) {
 	buf := b.Buffer
 	if buf <= 0 {
 		buf = DefaultBuffer
@@ -228,6 +270,22 @@ func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, 
 		b.clients = map[string]*Client{}
 		b.byTopic = map[string]map[string]*Client{}
 	}
+	if auth.anonymous() {
+		if max := limitOf(b.AnonMax, DefaultAnonMax); max > 0 && b.anonTotal >= max {
+			b.mu.Unlock()
+			return nil, &ErrAnonLimit{Limit: max}
+		}
+		if max := limitOf(b.AnonMaxPerIP, DefaultAnonMaxPerIP); max > 0 && ip != "" && b.anonByIP[ip] >= max {
+			b.mu.Unlock()
+			return nil, &ErrAnonLimit{PerIP: true, Limit: max}
+		}
+		if b.anonByIP == nil {
+			b.anonByIP = map[string]int{}
+		}
+		b.anonTotal++
+		b.anonByIP[ip]++
+		c.anon = true
+	}
 	b.clients[c.ID] = c
 	for _, t := range topics {
 		if b.byTopic[t] == nil {
@@ -238,7 +296,7 @@ func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, 
 	topicsCopy := append([]string(nil), topics...)
 	b.mu.Unlock()
 	b.mirrorConnect(ctx, c, topicsCopy)
-	return c
+	return c, nil
 }
 
 // newClientID id koneksi yang unik di semua instance (baris _realtime_connections dipakai bersama).
@@ -251,6 +309,12 @@ func newClientID() string {
 // Unsubscribe melepas klien dari registry.
 func (b *Broker) Unsubscribe(c *Client) {
 	b.mu.Lock()
+	if _, ok := b.clients[c.ID]; ok && c.anon {
+		b.anonTotal--
+		if b.anonByIP[c.IP]--; b.anonByIP[c.IP] <= 0 {
+			delete(b.anonByIP, c.IP)
+		}
+	}
 	delete(b.clients, c.ID)
 	for _, t := range c.Topics {
 		delete(b.byTopic[t], c.ID)

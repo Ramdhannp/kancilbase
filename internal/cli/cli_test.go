@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Ramdhannp/kancilbase/internal/cli"
 	"github.com/Ramdhannp/kancilbase/internal/devpg"
 	"github.com/Ramdhannp/kancilbase/internal/testutil"
@@ -335,5 +337,64 @@ func TestDevStartsLocalPostgres(t *testing.T) {
 	stderr.Reset()
 	if code := app.Run(context.Background(), []string{"dev"}); code != 1 || !strings.Contains(stderr.String(), "docker compose up") {
 		t.Errorf("root: code=%d %s", code, stderr.String())
+	}
+}
+
+// KANCIL_REALTIME_ANON_PER_IP dan --realtime-anon-per-ip membatasi koneksi realtime tanpa login.
+func TestServeRealtimeAnonymousLimit(t *testing.T) {
+	for _, mode := range []string{"env", "flag"} {
+		t.Run(mode, func(t *testing.T) {
+			env := dbEnv(t)
+			args := []string{"serve", "--http", ""}
+			addr := freeAddr(t)
+			args[2] = addr
+			if mode == "env" {
+				env["KANCIL_REALTIME_ANON_PER_IP"] = "1"
+			} else {
+				args = append(args, "--realtime-anon-per-ip", "1")
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan result, 1)
+			go func() { done <- runCtx(t, ctx, env, "", args...) }()
+			t.Cleanup(func() { cancel(); <-done })
+
+			var err error
+			for i := 0; i < 100; i++ {
+				var resp *http.Response
+				if resp, err = http.Get("http://" + addr + "/api/health"); err == nil {
+					resp.Body.Close()
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if err != nil {
+				t.Fatalf("server tidak menyala: %v", err)
+			}
+			conn, err := pgx.Connect(context.Background(), env["DATABASE_URL"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(context.Background())
+			if _, err := conn.Exec(context.Background(), `UPDATE _collections SET rules = jsonb_set(rules, '{view}', '"@public"') WHERE name = 'users'`); err != nil {
+				t.Fatal(err)
+			}
+
+			open := func() (*http.Response, error) {
+				return http.Get("http://" + addr + "/api/realtime?topics=users")
+			}
+			first, err := open()
+			if err != nil || first.StatusCode != 200 {
+				t.Fatalf("koneksi pertama: %v %v", err, first)
+			}
+			defer first.Body.Close()
+			second, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer second.Body.Close()
+			if second.StatusCode != 429 || second.Header.Get("Retry-After") != "30" {
+				t.Fatalf("koneksi kedua: %d %v", second.StatusCode, second.Header)
+			}
+		})
 	}
 }

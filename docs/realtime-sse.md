@@ -60,3 +60,18 @@ semacam itu hanya bisa disiarkan ke superuser: langganan pengguna lain ditolak `
 (`code: realtime_hidden_rule`, `fields` berisi nama field), dan stream yang sudah terbuka tidak menerima
 apa pun setelah rule diganti. Field hidden yang dipakai lewat relasi (`owner.secret`) dinilai dari
 database, bukan snapshot, jadi tidak terpengaruh.
+
+## Batas koneksi anonim
+
+Koneksi tanpa login tidak punya identitas yang bisa dicabut, tetapi memakai goroutine, antrean, dan
+tulisan heartbeat ke `_realtime_connections` seperti koneksi lain. Karena itu dibatasi per instance
+(bawaan 1000) dan per alamat (bawaan 20). Melebihinya dijawab `429` (`Retry-After: 30`,
+`data.code = realtime_anon_limit`, `data.perIp`, `data.limit`) sebelum apa pun dicatat; menutup
+koneksi membebaskan tempatnya. Pengguna login dan superuser tidak dihitung dan tidak dibatasi.
+
+Atur dengan `--realtime-anon-max` / `KANCIL_REALTIME_ANON_MAX` dan `--realtime-anon-per-ip` /
+`KANCIL_REALTIME_ANON_PER_IP` (0 = bawaan, negatif = tanpa batas). Alamat yang dipakai adalah alamat
+koneksi langsung (`X-Forwarded-For` tidak dipercaya, karena bisa diisi klien). **Di belakang proxy/load
+balancer yang tidak meneruskan alamat klien, semua klien tampak satu alamat: naikkan batas per alamat
+(atau `-1`) dan andalkan batas total.** Batas dihitung per instance, bukan global. Uji beban V03-10
+(1.000 koneksi dari satu mesin) perlu menaikkan keduanya.

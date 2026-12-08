@@ -2,6 +2,7 @@ package realtime
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -39,11 +40,11 @@ func TestDispatchGroupsAndSlowClients(t *testing.T) {
 	}}
 	ctx := context.Background()
 	rid := "0b9f3f86-5a52-4a63-9c43-2a7f3b0e9a11"
-	u1a := b.Subscribe(ctx, Auth{Collection: "users", Record: map[string]any{"id": "u1"}}, []string{"posts"}, "", "")
-	u1b := b.Subscribe(ctx, Auth{Collection: "users", Record: map[string]any{"id": "u1"}}, []string{"posts/" + rid}, "", "")
-	anon := b.Subscribe(ctx, Auth{}, []string{"posts"}, "", "")
-	su := b.Subscribe(ctx, Auth{Superuser: true}, []string{"posts", "posts/" + rid}, "", "")
-	other := b.Subscribe(ctx, Auth{Superuser: true}, []string{"users"}, "", "")
+	u1a := sub(t, b, ctx, Auth{Collection: "users", Record: map[string]any{"id": "u1"}}, []string{"posts"})
+	u1b := sub(t, b, ctx, Auth{Collection: "users", Record: map[string]any{"id": "u1"}}, []string{"posts/" + rid})
+	anon := sub(t, b, ctx, Auth{}, []string{"posts"})
+	su := sub(t, b, ctx, Auth{Superuser: true}, []string{"posts", "posts/" + rid})
+	other := sub(t, b, ctx, Auth{Superuser: true}, []string{"users"})
 
 	b.Dispatch(ctx, &Event{ID: 7, Collection: "posts", RecordID: rid, Action: "create", Data: map[string]any{"id": rid}})
 	if calls != 1 {
@@ -100,9 +101,9 @@ func TestDeleteEndsRecordTopic(t *testing.T) {
 	}}
 	ctx := context.Background()
 	rid := "0b9f3f86-5a52-4a63-9c43-2a7f3b0e9a11"
-	only := b.Subscribe(ctx, Auth{}, []string{"posts/" + rid}, "", "")
-	mixed := b.Subscribe(ctx, Auth{}, []string{"posts/" + rid, "users"}, "", "")
-	whole := b.Subscribe(ctx, Auth{}, []string{"posts"}, "", "")
+	only := sub(t, b, ctx, Auth{}, []string{"posts/" + rid})
+	mixed := sub(t, b, ctx, Auth{}, []string{"posts/" + rid, "users"})
+	whole := sub(t, b, ctx, Auth{}, []string{"posts"})
 
 	b.Dispatch(ctx, &Event{ID: 1, Collection: "posts", RecordID: rid, Action: "delete"})
 	for name, c := range map[string]*Client{"only": only, "mixed": mixed, "whole": whole} {
@@ -133,4 +134,91 @@ func TestDeleteEndsRecordTopic(t *testing.T) {
 	if len(mixed.Messages()) != 0 || len(whole.Messages()) != 1 {
 		t.Fatal("topik record harus sudah dilepas")
 	}
+}
+
+func sub(t *testing.T, b *Broker, ctx context.Context, a Auth, topics []string) *Client {
+	t.Helper()
+	c, err := b.Subscribe(ctx, a, topics, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func subIP(b *Broker, a Auth, ip string) (*Client, error) {
+	return b.Subscribe(context.Background(), a, []string{"posts"}, ip, "")
+}
+
+func wantLimit(t *testing.T, err error, perIP bool, limit int) {
+	t.Helper()
+	var lim *ErrAnonLimit
+	if !errors.As(err, &lim) || lim.PerIP != perIP || lim.Limit != limit {
+		t.Fatalf("err = %v, mau ErrAnonLimit{PerIP:%v, Limit:%d}", err, perIP, limit)
+	}
+}
+
+// Koneksi anonim dibatasi per alamat dan per instance; pengguna login dan superuser tidak dihitung.
+func TestAnonymousConnectionLimits(t *testing.T) {
+	b := &Broker{AnonMaxPerIP: 2, AnonMax: 3}
+	a1, err := subIP(b, Auth{}, "10.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := subIP(b, Auth{}, "10.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = subIP(b, Auth{}, "10.0.0.1")
+	wantLimit(t, err, true, 2)
+	if _, err := subIP(b, Auth{}, "10.0.0.2"); err != nil { // alamat lain: masih ada tempat
+		t.Fatal(err)
+	}
+	_, err = subIP(b, Auth{}, "10.0.0.3") // total 3 tercapai
+	wantLimit(t, err, false, 3)
+
+	// Login dan superuser tidak dihitung dan tidak dibatasi, bahkan dari alamat yang penuh.
+	for range 10 {
+		if _, err := subIP(b, Auth{Collection: "users", Record: map[string]any{"id": "u1"}}, "10.0.0.1"); err != nil {
+			t.Fatalf("pengguna login: %v", err)
+		}
+		if _, err := subIP(b, Auth{Superuser: true}, "10.0.0.1"); err != nil {
+			t.Fatalf("superuser: %v", err)
+		}
+	}
+
+	// Menutup satu koneksi membebaskan tempat; Unsubscribe ganda tidak membebaskan dua kali.
+	b.Unsubscribe(a1)
+	b.Unsubscribe(a1)
+	if _, err := subIP(b, Auth{}, "10.0.0.1"); err != nil {
+		t.Fatalf("setelah bebas: %v", err)
+	}
+	// Tempat tersisa tepat nol lagi (total 3): bila Unsubscribe ganda membebaskan dua kali, ini lolos.
+	_, err = subIP(b, Auth{}, "10.0.0.1")
+	wantLimit(t, err, false, 3)
+}
+
+func TestAnonymousLimitDefaultsAndUnlimited(t *testing.T) {
+	b := &Broker{} // bawaan
+	for range DefaultAnonMaxPerIP {
+		if _, err := subIP(b, Auth{}, "10.0.0.9"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := subIP(b, Auth{}, "10.0.0.9")
+	wantLimit(t, err, true, DefaultAnonMaxPerIP)
+
+	free := &Broker{AnonMax: -1, AnonMaxPerIP: -1} // negatif = tanpa batas
+	for range DefaultAnonMax + 50 {
+		if _, err := subIP(free, Auth{}, "10.0.0.9"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Tanpa alamat (mis. uji), batas per alamat tidak berlaku, batas total tetap.
+	noIP := &Broker{AnonMax: 2}
+	for range 2 {
+		if _, err := subIP(noIP, Auth{}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = subIP(noIP, Auth{}, "")
+	wantLimit(t, err, false, 2)
 }

@@ -464,7 +464,7 @@ export default function App() {
       ) : page === "admins" ? (
         <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => endSession("removed")} />
       ) : page === "quickstart" ? (
-        <QuickstartPage onOpenMenu={() => setMenuOpen(true)} />
+        <QuickstartPage onOpenMenu={() => setMenuOpen(true)} collections={collections} migrations={migrationItems} />
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "files" ? (

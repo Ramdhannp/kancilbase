@@ -1,3 +1,4 @@
+import { markApiTried } from "@/lib/instanceStatus";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Clock, EyeOff, FlaskConical, History, Inbox, Loader2, Lock, Menu, Search, Send, Trash2 } from "lucide-react";
 import type { Collection, RecordValue } from "@/data/types";
@@ -199,6 +200,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
     setLastSent({ query: sentQuery, auth: sentAuth });
     const res = await sendMock(collections, { method: endpoint.method, url, auth: sentAuth, body: hasBody ? JSON.parse(body) : undefined });
     setPending(false);
+    markApiTried();
     setResponse(res);
     setHistory((h) => [{ id: Date.now(), method: endpoint.method, url, auth: sentAuth, status: res.status, durationMs: res.durationMs }, ...h].slice(0, 8));
     if (res.collections !== collections) onCollectionsChange(res.collections);

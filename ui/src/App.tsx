@@ -56,12 +56,13 @@ const typeLabel = { base: "base", auth: "auth", view: "view" } as const;
 
 let nextId = 1;
 
-type MigrationsView = "files" | "settings" | "snapshot";
+type MigrationsView = "files" | "settings" | "snapshot" | "audit";
 
 function viewFromHash(): MigrationsView {
   const h = window.location.hash;
   if (h.startsWith("#/migrations/settings")) return "settings";
   if (h.startsWith("#/migrations/snapshot")) return "snapshot";
+  if (h.startsWith("#/migrations/audit")) return "audit";
   return "files";
 }
 
@@ -452,6 +453,7 @@ export default function App() {
       ) : page === "migrations" ? (
         <MigrationsPage
           actor={session.record.email}
+          ruleLogs={ruleLogs}
           collections={collections}
           settings={schemaSettings}
           onSettingsChange={setSchemaSettings}

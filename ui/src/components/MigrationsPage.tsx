@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, ArrowDownUp, CheckCircle2, CircleDashed, Eye, FileQuestion, FileStack, Loader2, Menu, RefreshCw, Search, ServerCrash, ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
-import type { Collection } from "@/data/types";
+import type { Collection, RuleLogEntry } from "@/data/types";
 import { MigrationPreview } from "@/components/MigrationPreview";
 import { MigrationStatusBadge } from "@/components/MigrationStatus";
 import { SchemaModeSettings } from "@/components/SchemaModeSettings";
 import { SnapshotPanel } from "@/components/SnapshotPanel";
+import { AuditLogPanel } from "@/components/AuditLogPanel";
+import { buildAuditLog } from "@/lib/auditLog";
 import type { SchemaSettings } from "@/lib/schemaMode";
 import { checksumInfo, type ChecksumVerdict } from "@/lib/migrationChecksum";
 import { fetchMigrationsStatus, migrationsLoaded, type MigrationsLoad } from "@/lib/migrationsApi";
@@ -54,7 +56,8 @@ interface MigrationsPageProps {
   collections: Collection[];
   settings: SchemaSettings;
   onSettingsChange: (s: SchemaSettings) => void;
-  view: "files" | "settings" | "snapshot";
+  view: "files" | "settings" | "snapshot" | "audit";
+  ruleLogs: RuleLogEntry[];
   items: Migration[];
   onItemsChange: (items: Migration[]) => void;
   baseline: Collection[];
@@ -62,7 +65,7 @@ interface MigrationsPageProps {
   onOpenMenu: () => void;
 }
 
-export function MigrationsPage({ actor, collections, settings, onSettingsChange, view, items, onItemsChange, baseline, onBaselineChange, onOpenMenu }: MigrationsPageProps) {
+export function MigrationsPage({ actor, collections, settings, onSettingsChange, view, ruleLogs, items, onItemsChange, baseline, onBaselineChange, onOpenMenu }: MigrationsPageProps) {
   const env = settings.env;
   const [preview, setPreview] = useState<Migration[] | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -121,6 +124,7 @@ export function MigrationsPage({ actor, collections, settings, onSettingsChange,
             [
               ["files", "File migrasi", "#/migrations"],
               ["snapshot", "Snapshot", "#/migrations/snapshot"],
+              ["audit", "Log audit", "#/migrations/audit"],
               ["settings", "Pengaturan mode", "#/migrations/settings"],
             ] as const
           ).map(([id, label, href]) => (
@@ -150,11 +154,15 @@ export function MigrationsPage({ actor, collections, settings, onSettingsChange,
               const checksum = Array.from({ length: 64 }, (_, i) => ((file.charCodeAt(i % file.length) + i * 7) % 16).toString(16)).join("");
               onItemsChange([
                 ...items,
-                { file, status: "applied", checksum, appliedChecksum: checksum, appliedAt: at, summary: "Snapshot metadata", collections: touched, destructive: false, sql },
+                { file, status: "applied", checksum, appliedChecksum: checksum, appliedAt: at, appliedVia: "ui", durationMs: 12, summary: "Snapshot metadata", collections: touched, destructive: false, sql },
               ]);
               onBaselineChange(collections);
             }}
           />
+        </div>
+      ) : view === "audit" ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <AuditLogPanel events={buildAuditLog({ ruleLogs, migrations: items, collections, settings })} />
         </div>
       ) : view === "settings" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">

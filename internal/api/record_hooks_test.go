@@ -200,6 +200,8 @@ onRecordAfterUpdate((e) => {
 		t.Fatalf("anon: %d", code)
 	}
 	// Rule create gagal setelah hook (owner bukan pemanggil) → 403, insert & log hook di-rollback.
+	// bob harus terlihat dulu: relasi ke user yang tidak boleh dilihat sudah ditolak 400.
+	e.setRule("users", "view", `@request.auth.id != ""`)
 	if code, body := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "nyamar", "owner": bob}); code != 403 {
 		t.Fatalf("rule: %d %v", code, body)
 	}

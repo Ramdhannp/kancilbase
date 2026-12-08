@@ -167,7 +167,9 @@ func TestCreateRule(t *testing.T) {
 	if exp, _ := rec["expand"].(map[string]any); exp == nil || exp["owner"] == nil {
 		t.Errorf("expand= not applied: %v", rec)
 	}
-	// Baris baru melanggar rule → 403 dan tidak ada yang tersimpan (rollback).
+	// Baris baru melanggar rule → 403 dan tidak ada yang tersimpan (rollback). bob harus terlihat
+	// dulu: relasi ke user yang tidak boleh dilihat sudah ditolak 400 sebelum rule create.
+	e.setRule("users", "view", `@request.auth.id != ""`)
 	if code, body := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "Go Bob", "owner": bob}); code != 403 {
 		t.Fatalf("owner mismatch: %d %v", code, body)
 	}

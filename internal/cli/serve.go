@@ -195,6 +195,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	pluginHooks := plugins.NewRegistry()
 	pluginHooks.Logger = log
 	rec.Hooks = pluginHooks
+	srv.Plugins = pluginHooks
 
 	hooksDir := f.hooksDir
 	if !filepath.IsAbs(hooksDir) {

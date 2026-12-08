@@ -76,6 +76,7 @@ type Registry struct {
 	mu      sync.RWMutex
 	plugins map[string]*plugin
 	hooks   []entry
+	routes  []routeEntry
 	seq     uint64
 }
 
@@ -142,7 +143,7 @@ func (r *Registry) Register(name string, hooks ...Hook) error {
 	return nil
 }
 
-// Unregister mencopot plugin beserta semua hook-nya. Tidak ada plugin dengan nama itu = no-op.
+// Unregister mencopot plugin beserta semua hook dan endpoint-nya. Tidak ada plugin dengan nama itu = no-op.
 func (r *Registry) Unregister(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -154,6 +155,13 @@ func (r *Registry) Unregister(name string) {
 		}
 	}
 	r.hooks = kept
+	keptRoutes := r.routes[:0]
+	for _, e := range r.routes {
+		if e.plugin != name {
+			keptRoutes = append(keptRoutes, e)
+		}
+	}
+	r.routes = keptRoutes
 }
 
 // SetEnabled mengaktifkan atau menonaktifkan plugin terdaftar; false bila plugin tidak dikenal.

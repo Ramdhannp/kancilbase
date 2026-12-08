@@ -1,4 +1,4 @@
-# Registri hook plugin
+# Registri hook dan endpoint plugin
 
 Paket `internal/plugins` (`hooks.go`) adalah registri tempat plugin mendaftarkan hook record
 `before*` dan `after*`. Hook plugin adalah kode Go di dalam binary; hook JS di `kb_hooks/` tidak
@@ -119,3 +119,83 @@ Hook plugin dipanggil oleh `records.Service` pada jalur yang sama dengan hook JS
 - Belum ada API admin yang menampilkan `List()`.
 - Hook record saja; kontribusi route dan pengaturan menyusul.
 - Hook plugin tidak ikut tercatat di log eksekusi hook JS (`_logs`).
+
+# Endpoint plugin
+
+`Registry.RegisterRoutes(name, routes...)` mendaftarkan endpoint di
+`/api/plugins/<nama-plugin>/<path>` (PRD 4.6, mis. `/api/plugins/midtrans/checkout`). Dilayani oleh
+`api.Server.Plugins` (di `serve` registri yang sama dengan hook).
+
+```go
+reg.RegisterRoutes("midtrans",
+    plugins.Route{Method: "POST", Path: "checkout", Auth: plugins.AuthUser, Run: checkout},
+    plugins.Route{Method: "POST", Path: "callback", Auth: plugins.AuthPublic, Run: callback},
+    plugins.Route{Method: "GET", Path: "orders/:id", Auth: plugins.AuthSuperuser, Run: order},
+)
+
+func callback(ctx context.Context, r *plugins.Request) (*plugins.Response, error) {
+    // r.Body = byte asli (verifikasi tanda tangan terhadap ini, bukan hasil decode ulang)
+    if !validSignature(r.Body, r.Header.Get("X-Signature")) {
+        return nil, &plugins.Error{Status: 403, Message: "Tanda tangan tidak valid."}
+    }
+    return plugins.JSONResponse(200, map[string]any{"ok": true}), nil
+}
+```
+
+## Pendaftaran
+
+- `Method`: GET, POST, PUT, PATCH, DELETE (huruf besar). `Auth` **wajib** diisi eksplisit:
+  `AuthPublic` (siapa saja, mis. callback penyedia pembayaran), `AuthUser` (harus login),
+  `AuthSuperuser`. Tidak ada default supaya tidak ada endpoint terbuka tanpa disengaja.
+- `Path` relatif, tanpa `/` di ujung, maks. 200 karakter; segmen literal `[A-Za-z0-9][A-Za-z0-9._~-]*`
+  (tanpa `.`/`..`, spasi, `%`, `?`); parameter `:id` atau `{id}` (nama `[A-Za-z][A-Za-z0-9_]*`,
+  unik di satu path).
+- Semua-atau-tidak. Method + path yang sama (parameter dianggap setara: `o/:id` = `o/{nama}`) di
+  plugin yang sama ditolak, juga antar pemanggilan. Plugin berbeda boleh memakai path yang sama.
+- Plugin baru nonaktif. `Unregister` mencopot hook dan endpoint-nya. `Routes()` mengembalikan
+  daftar untuk admin UI (plugin, method, path lengkap, auth, aktif).
+
+## Pencocokan
+
+- Segmen literal diutamakan daripada parameter (`orders/export` mengalahkan `orders/:id`);
+  sama kuat = urutan pendaftaran. `HEAD` dilayani route GET.
+- Parameter diambil dari path ter-escape, jadi `%2F` tetap berada di dalam satu parameter
+  (`orders/A%2FB` → `id = "A/B"`).
+- **Plugin tidak ada, nonaktif, atau path tidak cocok → 404 yang sama persis**, supaya orang luar
+  tidak bisa mengetahui plugin apa yang terpasang. Path cocok tapi method salah → 405 JSON dengan
+  header `Allow` (hanya untuk plugin aktif).
+- `/api/plugins`, `/api/plugins/`, dan `/api/plugins/<nama>` tanpa path → 404 JSON.
+
+## Akses dan request
+
+- Sesi dibaca sekali: token tidak sah/kedaluwarsa selalu 401, juga di endpoint publik. `AuthUser`:
+  anonim 401. `AuthSuperuser`: anonim 401, pengguna biasa 403. Logika sama dengan route JS
+  (`requireRouteAuth`).
+- `Request`: `Method`, `Path` (relatif, ter-decode), `Params`, `Query`, `Header`, `Body` (mentah,
+  maks. 1 MiB, lebih → 413 sebelum handler), `Auth`, `Superuser`, `DB` (pool aplikasi).
+  `hooks.MetaFrom(ctx)` memberi id request dan pelaku.
+
+## Respons dan error
+
+- `JSONResponse(status, v)`, `TextResponse(status, s)`, atau `&Response{Raw: …}` (default
+  `application/octet-stream`). Status 0 = 200, atau 204 bila tanpa isi (`nil` juga 204).
+- Respons JSON disaring dari kolom internal (`password_hash`, `*_token_hash`, `code_verifier`),
+  sama dengan route JS. Header `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`
+  dari plugin diabaikan.
+- `*plugins.Error{Status 4xx, Message, Data}` (boleh dibungkus) sampai ke klien (data disaring).
+  Error lain, status 5xx, panic, dan melewati batas waktu (`Registry.Timeout`, default 5 detik;
+  handler wajib menghormati `ctx`) menjadi 500 generik `Terjadi kesalahan di plugin <nama>.`;
+  detailnya hanya di log, tersamarkan lewat `hooks.RedactText`.
+
+## Namespace dicadangkan
+
+`/api/plugins` ditambahkan ke `hooks.ReservedPrefixes`: `routerAdd` JS di bawah prefix itu diabaikan
+dan muncul sebagai konflik `reserved_route` di admin UI (prefix lain seperti `/api/plugins-lain`
+tetap bebas).
+
+## Batas saat ini
+
+- Registri hanya di memori; status aktif dari `_plugins` dimuat task lifecycle. Belum ada plugin
+  bawaan yang mendaftar endpoint.
+- Belum ada API admin yang menampilkan `Routes()`, dan belum ada log per request ke `_logs`.
+- Belum ada pembatasan laju; handler publik (mis. OTP) wajib membatasi sendiri.

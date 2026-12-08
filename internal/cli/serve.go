@@ -207,6 +207,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	go (&files.Cleaner{Service: srv.Files, Logger: log}).Run(runCtx)
 	// Job terjadwal milik plugin berjalan walau folder kb_hooks tidak ada; tanpa plugin aktif yang
 	// punya job, tiap menit hanya memeriksa registri.
+	startPlugins(runCtx, pluginHooks, pool, builtinPlugins(), log)
 	go (&plugins.Scheduler{Registry: pluginHooks, Pool: pool, Logger: log}).Run(runCtx)
 	var store *hooks.Store
 	hooksActive := false

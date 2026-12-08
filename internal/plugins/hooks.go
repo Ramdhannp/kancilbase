@@ -64,6 +64,8 @@ type entry struct {
 type plugin struct {
 	enabled bool
 	meta    Meta
+	// version diisi Load; kosong = didaftarkan langsung dan tidak dikelola Loader.
+	version string
 }
 
 // Registry mencatat plugin dan hook yang mereka daftarkan. Aman dipakai bersamaan. Memenuhi

@@ -345,3 +345,23 @@ func TestPluginDescribe(t *testing.T) {
 		t.Fatal("meta plugin tak dikenal")
 	}
 }
+
+type apiPlugin struct{}
+
+func (apiPlugin) Manifest() plugins.Manifest {
+	return plugins.Manifest{Name: "baru", Version: "2.1.0", Meta: plugins.Meta{Title: "Baru"}}
+}
+func (apiPlugin) Register(*plugins.Registry) error { return nil }
+
+// Plugin yang dimuat lewat Load tapi belum punya baris menampilkan versi kodenya.
+func TestAdminPluginListShowsCodeVersionBeforeInstall(t *testing.T) {
+	e, reg := newPluginEnv(t)
+	if err := reg.Load(apiPlugin{}); err != nil {
+		t.Fatal(err)
+	}
+	_, body := e.do("GET", "/api/admin/plugins", nil)
+	m := body["items"].([]any)[0].(map[string]any)
+	if m["version"] != "2.1.0" || m["installed"] != false {
+		t.Fatalf("%v", m)
+	}
+}

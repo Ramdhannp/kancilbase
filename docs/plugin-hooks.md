@@ -112,40 +112,10 @@ Hook plugin dipanggil oleh `records.Service` pada jalur yang sama dengan hook JS
 | Pembaruan internal akun: verifikasi email, reset/upgrade hash password, tandai OAuth terverifikasi | **Tidak** (SQL langsung; sama seperti hook JS) |
 | SQL langsung (`$app.db()`, migrasi) | **Tidak** |
 
-## API admin: daftar dan toggle
-
-Khusus superuser (di bawah `/api/admin/`; tanpa sesi 401, pengguna biasa 401/403).
-
-`GET /api/admin/plugins` → `{ "items": [...] }` terurut nama. Satu item menggabungkan baris
-`_plugins` dengan kode yang terdaftar di binary ini:
-
-| Field | Isi |
-| --- | --- |
-| `name`, `version`, `installedAt`, `updatedAt` | Dari `_plugins` (`version` kosong dan waktu `null` bila belum ada barisnya). |
-| `title`, `description`, `author`, `official` | Dari `Registry.Describe(name, plugins.Meta{…})`; `title` jatuh ke `name` bila belum dideskripsikan. |
-| `installed` / `loaded` | Ada baris di `_plugins` / kodenya terdaftar di binary ini. |
-| `enabled` / `active` | Status tersimpan di database / status di instance ini. Berbeda sesaat bila instance lain yang mengubahnya. |
-| `config` | `{ "nama_pengaturan": true\|false }` = terisi atau belum. **Nilainya tidak pernah dikirim.** Teks kosong/spasi dan `null` = belum terisi; `false` dan `0` = terisi. |
-| `routes`, `hooks`, `jobs` | Kontribusi plugin (method/path/auth, event/collection/order, nama/jadwal), termasuk milik plugin nonaktif; selalu array. |
-
-`PATCH /api/admin/plugins/{name}` dengan `{ "enabled": true | false }` (hanya field itu; yang lain 400).
-Respons = item di atas + `changed` (status tersimpan berubah) + `impact` (`routes`, `hooks`, `jobs`
-yang mulai atau berhenti berlaku di instance ini; 0 bila tak ada perubahan).
-
-- Tidak ada baris di `_plugins` → 404 `plugin_not_found` (kode terdaftar belum berarti terpasang).
-- Mengaktifkan plugin yang kodenya tidak ada di binary → 409 `plugin_not_loaded`. Menonaktifkannya boleh.
-- Baris `_plugins` dikunci (`FOR UPDATE`) sejak dibaca sampai COMMIT dan registri di memori diubah
-  selagi kunci dipegang, jadi permintaan bersamaan berurutan di keduanya. Bila COMMIT gagal registri dikembalikan.
-- Mengulang permintaan yang sama tidak mengubah `updated_at`, tetapi menyamakan registri instance
-  ini bila tertinggal dari database.
-- Perubahan hanya berlaku di instance yang menerimanya; instance lain memakai status database
-  setelah memuat ulang (belum ada pemuatan otomatis dari `_plugins`, task siklus hidup).
-
 ## Batas saat ini
 
-- Registri hanya di memori. Status aktif dan konfigurasi (`_plugins`) dimuat ke registri oleh task
-  lifecycle plugin; belum ada plugin bawaan yang mendaftar, jadi registri `serve` kosong.
-- Belum ada API admin yang menampilkan `List()`.
+- Registri hanya di memori; status aktif dari `_plugins` diterapkan oleh `Loader` (lihat "Memuat plugin"). Belum ada plugin bawaan, jadi registri `serve` kosong.
+- Daftar hook tampil di `GET /api/admin/plugins`.
 - Hook record saja; kontribusi route dan pengaturan menyusul.
 - Hook plugin tidak ikut tercatat di log eksekusi hook JS (`_logs`).
 
@@ -224,9 +194,9 @@ tetap bebas).
 
 ## Batas saat ini
 
-- Registri hanya di memori; status aktif dari `_plugins` dimuat task lifecycle. Belum ada plugin
+- Registri hanya di memori; status aktif dari `_plugins` diterapkan oleh `Loader`. Belum ada plugin
   bawaan yang mendaftar endpoint.
-- Belum ada API admin yang menampilkan `Routes()`, dan belum ada log per request ke `_logs`.
+- Daftar endpoint tampil di `GET /api/admin/plugins`; belum ada log per request ke `_logs`.
 - Belum ada pembatasan laju; handler publik (mis. OTP) wajib membatasi sendiri.
 
 # Job terjadwal plugin
@@ -322,8 +292,76 @@ Job tidak boleh berjalan dobel, baik antar instance, antar jadwal, maupun setela
 - Efek di luar database tidak ikut ROLLBACK dan klaim jadwal tidak melindungi dari job yang
   di-ROLLBACK lalu dijalankan lagi secara manual: buat efek luar idempotent.
 
+## API admin: daftar dan toggle
+
+Khusus superuser (di bawah `/api/admin/`; tanpa sesi 401, pengguna biasa 401/403).
+
+`GET /api/admin/plugins` → `{ "items": [...] }` terurut nama. Satu item menggabungkan baris
+`_plugins` dengan kode yang terdaftar di binary ini:
+
+| Field | Isi |
+| --- | --- |
+| `name`, `version`, `installedAt`, `updatedAt` | Dari `_plugins` (`version` kosong dan waktu `null` bila belum ada barisnya). |
+| `title`, `description`, `author`, `official` | Dari `Registry.Describe(name, plugins.Meta{…})`; `title` jatuh ke `name` bila belum dideskripsikan. |
+| `installed` / `loaded` | Ada baris di `_plugins` / kodenya terdaftar di binary ini. |
+| `enabled` / `active` | Status tersimpan di database / status di instance ini. Berbeda sesaat bila instance lain yang mengubahnya. |
+| `config` | `{ "nama_pengaturan": true\|false }` = terisi atau belum. **Nilainya tidak pernah dikirim.** Teks kosong/spasi dan `null` = belum terisi; `false` dan `0` = terisi. |
+| `routes`, `hooks`, `jobs` | Kontribusi plugin (method/path/auth, event/collection/order, nama/jadwal), termasuk milik plugin nonaktif; selalu array. |
+
+`PATCH /api/admin/plugins/{name}` dengan `{ "enabled": true | false }` (hanya field itu; yang lain 400).
+Respons = item di atas + `changed` (status tersimpan berubah) + `impact` (`routes`, `hooks`, `jobs`
+yang mulai atau berhenti berlaku di instance ini; 0 bila tak ada perubahan).
+
+- Tidak ada baris di `_plugins` → 404 `plugin_not_found` (kode terdaftar belum berarti terpasang).
+- Mengaktifkan plugin yang kodenya tidak ada di binary → 409 `plugin_not_loaded`. Menonaktifkannya boleh.
+- Baris `_plugins` dikunci (`FOR UPDATE`) sejak dibaca sampai COMMIT dan registri di memori diubah
+  selagi kunci dipegang, jadi permintaan bersamaan berurutan di keduanya. Bila COMMIT gagal registri dikembalikan.
+- Mengulang permintaan yang sama tidak mengubah `updated_at`, tetapi menyamakan registri instance
+  ini bila tertinggal dari database.
+- Perubahan hanya berlaku di instance yang menerimanya; instance lain memakai status database
+  setelah `Loader` memeriksa database (≤ 15 detik; lihat bagian memuat plugin).
+
+## Memuat plugin dan menyelaraskan dengan `_plugins`
+
+Plugin adalah kode Go yang dikompilasi ke binary (bukan berkas yang dimuat saat berjalan). Satu plugin
+mengimplementasikan `plugins.Plugin`:
+
+```go
+type Plugin interface {
+    Manifest() plugins.Manifest        // Name, Version (semver), Meta{Title, Description, Author, Official}
+    Register(r *plugins.Registry) error // Register / RegisterRoutes / RegisterJobs
+}
+```
+
+Plugin bawaan didaftarkan di `builtinPlugins()` (`internal/cli/plugins.go`) dan dimuat saat `serve`
+dimulai lewat `Registry.Load`:
+
+- Manifest diperiksa (nama = format `_plugins.name`, versi semver, judul wajib), lalu `Register` dipanggil.
+  **Semua-atau-tidak**: bila ada yang gagal, termasuk panic di `Register`, tidak ada hook, endpoint,
+  atau job yang tersisa. Nama yang sudah dimuat ditolak tanpa menyentuh plugin yang ada (nama dipesan
+  secara atomik, jadi `Load` bersamaan untuk nama yang sama hanya satu yang berhasil).
+- Plugin yang gagal dimuat dicatat di log dan dilewati; plugin lain tetap jalan dan server tetap start.
+
+`plugins.Loader` menyelaraskan registri di memori dengan tabel `_plugins`:
+
+| Keadaan | Perlakuan |
+| --- | --- |
+| Plugin dimuat, belum ada baris | Baris dibuat **nonaktif** (`INSERT … ON CONFLICT DO NOTHING`, aman bila beberapa instance start bersamaan). |
+| Baris ada | Status aktif dari database diterapkan ke registri instance ini. `config` tidak disentuh. |
+| Versi kode lebih baru dari versi tercatat | Versi dinaikkan (`updated_at` ikut). Versi kode yang lebih lama (instance lama saat rolling deploy) **tidak** menurunkannya. Perbandingan: inti `major.minor.patch` sebagai angka, rilis lebih baru dari prerelease, build `+…` diabaikan. |
+| Baris tanpa kode di binary ini | Dibiarkan apa adanya dan dicatat sebagai peringatan; di admin tampil `loaded:false` dan bisa dinonaktifkan. |
+| Plugin didaftarkan langsung lewat `Register*` tanpa `Load` | Tidak dikelola Loader (tanpa versi): tidak dipasang di `_plugins`. |
+
+- Satu putaran `Sync` = satu transaksi dengan baris dikunci (`FOR UPDATE`), jadi tidak bisa menimpa
+  `PATCH /api/admin/plugins/{name}` yang sedang berjalan; registri baru diubah setelah COMMIT.
+- Saat start, `serve` menjalankan `Sync` sekali (batas 10 detik) sebelum melayani request, lalu
+  `Loader.Run` memeriksa database tiap 15 detik supaya perubahan dari instance lain berlaku di sini
+  (pengaktifan/penonaktifan lewat instance mana pun mencapai semua instance dalam ≤ 15 detik).
+- Bila database tidak terjangkau saat start, server tetap jalan dan plugin tetap **nonaktif** (default
+  aman) sampai putaran berikutnya berhasil. Gagal di tengah jalan tidak mengubah status di memori.
+
 ## Batas saat ini
 
-- Registri hanya di memori; belum ada plugin bawaan yang mendaftar job, dan belum ada endpoint admin
-  untuk `Jobs()` atau "Jalankan sekarang" job plugin.
+- Belum ada plugin bawaan (`builtinPlugins()` kosong) dan belum ada endpoint admin untuk
+  "Jalankan sekarang" job plugin.
 - Jadwal selalu UTC dan resolusi satu menit; job yang terlewat saat semua instance mati tidak dikejar.

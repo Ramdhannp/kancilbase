@@ -132,6 +132,9 @@ func (s *Server) pluginItems(rows []pluginRow) []pluginItem {
 				byName[name] = it
 			}
 			it.Loaded = true
+			if it.Version == "" {
+				it.Version, _ = s.Plugins.Version(name)
+			}
 			it.Active = s.Plugins.Enabled(name)
 			meta, _ := s.Plugins.Meta(name)
 			it.Title, it.Description, it.Author, it.Official = meta.Title, meta.Description, meta.Author, meta.Official

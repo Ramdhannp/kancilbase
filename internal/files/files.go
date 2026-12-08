@@ -105,6 +105,8 @@ type File struct {
 type Service struct {
 	Pool    *pgxpool.Pool
 	Storage *storage.Manager
+	// Runtime bila diisi, menggantikan Storage: driver dibangun dari _settings dan berubah tanpa restart.
+	Runtime *Runtime
 	// PendingQuota 0 = DefaultPendingQuota; negatif = tanpa kuota.
 	PendingQuota int
 	// PendingTTL 0 = DefaultPendingTTL. Berkas pending yang lebih tua tidak dihitung ke kuota
@@ -241,8 +243,15 @@ func keyFor(stored string) string { return stored[:2] + "/" + stored }
 // Upload memvalidasi dan menyimpan satu berkas. body adalah isi berkas (bukan seluruh request).
 // Hasil sukses berstatus pending; penautan ke record dilakukan saat record dibuat/diubah.
 func (s *Service) Upload(ctx context.Context, p UploadParams, body io.Reader) (*File, error) {
-	if s.Storage == nil || s.Pool == nil {
+	if s.Pool == nil {
 		return nil, ErrNotConfigured
+	}
+	v, err := s.view(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if v.Default == nil {
+		return nil, v.DefaultErr
 	}
 	head := make([]byte, HeadSize)
 	n, err := io.ReadFull(body, head)
@@ -261,7 +270,7 @@ func (s *Service) Upload(ctx context.Context, p UploadParams, body io.Reader) (*
 	if err != nil {
 		return nil, err
 	}
-	driver := s.Storage.Default()
+	driver := v.Default
 	var key any
 	if driver.Name() != storage.DriverPostgres {
 		key = keyFor(stored)

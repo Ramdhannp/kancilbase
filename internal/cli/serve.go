@@ -152,12 +152,14 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	if err != nil {
 		return err
 	}
-	// Driver lokal dan Postgres selalu tersedia; S3 dan pemilihan driver dari pengaturan menyusul.
-	drivers, err := storage.NewManager(storage.DriverLocal, local, storage.NewPostgres(pool, 0))
-	if err != nil {
-		return err
+	// Driver lokal dan Postgres selalu tersedia. Driver bawaan, batas ukuran, dan konfigurasi S3 non-rahasia
+	// dibaca dari _settings (diubah lewat /api/admin/settings/storage tanpa restart); kredensial S3 hanya
+	// dari environment (KANCIL_S3_ACCESS_KEY, KANCIL_S3_SECRET_KEY).
+	runtime := &files.Runtime{
+		Pool: pool, Local: local,
+		S3AccessKey: a.env(storage.EnvS3AccessKey), S3SecretKey: a.env(storage.EnvS3SecretKey),
 	}
-	srv.Files = &files.Service{Pool: pool, Storage: drivers}
+	srv.Files = &files.Service{Pool: pool, Runtime: runtime}
 	// Kunci URL berkas bertanda tangan hanya dari environment (PRD NFR): bila kosong, diturunkan dari
 	// secret JWT bersama sehingga semua instance tetap memakai kunci yang sama.
 	if key := a.env("KANCIL_FILE_SECRET"); key != "" {

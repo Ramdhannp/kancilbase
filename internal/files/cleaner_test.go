@@ -126,7 +126,7 @@ func TestSweepToleratesAlreadyMissingObject(t *testing.T) {
 	svc, pool := newService(t, -1)
 	id := uploadN(t, svc, files.Uploader{Collection: "users", ID: uid1}, 1)[0]
 	f, _ := svc.Lookup(context.Background(), id)
-	d, _ := svc.Driver(f)
+	d, _ := svc.Driver(context.Background(), f)
 	if err := d.Delete(context.Background(), storage.Object{ID: id, Key: f.StorageKey}); err != nil {
 		t.Fatal(err)
 	}

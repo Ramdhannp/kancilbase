@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -297,10 +298,14 @@ func (c *Cleaner) expirePending(ctx context.Context, ttl time.Duration) (int, er
 // yang membersihkannya); kegagalan satu berkas tidak menghentikan yang lain.
 func (c *Cleaner) deleteObjects(ctx context.Context, rep *Report) error {
 	s := c.Service
-	if s.Storage == nil {
-		return nil
+	v, err := s.view(ctx)
+	if err != nil {
+		if errors.Is(err, ErrNotConfigured) {
+			return nil
+		}
+		return err
 	}
-	drivers := s.Storage.Names()
+	drivers := v.Manager.Names()
 	cursorAt, cursorID := "-infinity", "00000000-0000-0000-0000-000000000000"
 	handled := 0
 	var firstErr error
@@ -339,7 +344,7 @@ func (c *Cleaner) deleteObjects(ctx context.Context, rep *Report) error {
 			}
 			cursorAt, cursorID = it.requested, it.id
 			handled++
-			d, err := s.Storage.For(it.driver)
+			d, err := v.Manager.For(it.driver)
 			if err != nil {
 				rep.ObjectsSkipped++
 				continue

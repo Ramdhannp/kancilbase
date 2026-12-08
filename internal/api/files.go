@@ -102,19 +102,19 @@ func (s *Server) uploadPreCheck(r *http.Request, c *schema.Collection) error {
 }
 
 // writeUploadError memetakan error upload ke respons baku; error lain diteruskan ke handleError.
-func (s *Server) writeUploadError(w http.ResponseWriter, r *http.Request, err error, maxBytes int64) {
+func (s *Server) writeUploadError(w http.ResponseWriter, r *http.Request, err error, lim files.Limit) {
 	var tooLarge *storage.TooLargeError
 	var tooBig *http.MaxBytesError
 	var mimeErr *files.MimeError
 	var quota *files.QuotaError
 	switch {
 	case errors.As(err, &tooLarge), errors.As(err, &tooBig):
-		limit := maxBytes
-		if tooLarge != nil && tooLarge.Limit > 0 {
-			limit = tooLarge.Limit
+		limit, src := lim.Bytes, lim.Source
+		if tooLarge != nil && tooLarge.Limit > 0 && tooLarge.Limit != limit {
+			limit, src = tooLarge.Limit, ""
 		}
-		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Berkas terlalu besar (maksimal %s).", humanSize(limit)),
-			map[string]any{"code": "file_too_large", "maxBytes": limit})
+		writeError(w, http.StatusRequestEntityTooLarge, tooLargeMessage(limit, src),
+			map[string]any{"code": "file_too_large", "maxBytes": limit, "limit": string(src)})
 	case errors.As(err, &mimeErr):
 		writeError(w, http.StatusUnsupportedMediaType, mimeErr.Error(),
 			map[string]any{"code": "mime_not_allowed", "detected": mimeErr.Detected, "allowed": mimeErr.Allowed})
@@ -137,6 +137,20 @@ func (s *Server) writeUploadError(w http.ResponseWriter, r *http.Request, err er
 	}
 }
 
+// tooLargeMessage menjelaskan batas mana yang terlampaui supaya pengguna tahu apa yang harus diubah.
+func tooLargeMessage(limit int64, src files.SizeSource) string {
+	msg := fmt.Sprintf("Berkas terlalu besar (maksimal %s", humanSize(limit))
+	switch src {
+	case files.SizeField:
+		return msg + " untuk field ini)."
+	case files.SizeGlobal:
+		return msg + ", batas ukuran upload di server ini)."
+	case files.SizePostgres:
+		return msg + " untuk driver penyimpanan Postgres; admin dapat memakai driver local atau s3 untuk berkas lebih besar)."
+	}
+	return msg + ")."
+}
+
 func humanSize(n int64) string {
 	switch {
 	case n >= 1<<20 && n%(1<<20) == 0:
@@ -157,7 +171,7 @@ func humanSize(n int64) string {
 // Berkas berstatus pending sampai dipasang ke record.
 func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 	if s.Files == nil {
-		s.writeUploadError(w, r, files.ErrNotConfigured, 0)
+		s.writeUploadError(w, r, files.ErrNotConfigured, files.Limit{})
 		return
 	}
 	if s.anonymous(r) {
@@ -207,24 +221,32 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	maxBytes := int64(f.MaxSizeMB * (1 << 20))
-	if maxBytes <= 0 {
-		maxBytes = int64(schema.DefaultFileSizeMB) << 20
+	fieldBytes := int64(f.MaxSizeMB * (1 << 20))
+	if fieldBytes <= 0 {
+		fieldBytes = int64(schema.DefaultFileSizeMB) << 20
 	}
+	// Batas efektif: field, batas global server, dan batas driver Postgres; yang terkecil menang.
+	// Driver bawaan yang tidak tersedia ditolak di sini (503), sebelum body dibaca.
+	sizeLim, err := s.Files.UploadLimit(r.Context(), fieldBytes)
+	if err != nil {
+		s.writeUploadError(w, r, err, files.Limit{})
+		return
+	}
+	maxBytes := sizeLim.Bytes
 	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "multipart/form-data" || params["boundary"] == "" {
 		writeError(w, http.StatusUnsupportedMediaType, "Kirim berkas sebagai multipart/form-data dengan part “file”.", map[string]any{"code": "multipart_required"})
 		return
 	}
 	if r.ContentLength > maxBytes+uploadOverhead {
-		s.writeUploadError(w, r, &storage.TooLargeError{Limit: maxBytes}, maxBytes)
+		s.writeUploadError(w, r, &storage.TooLargeError{Limit: maxBytes}, sizeLim)
 		return
 	}
 	if n, err := s.Files.PendingCount(r.Context(), up); err != nil {
 		s.handleError(w, r, err)
 		return
 	} else if quota := s.Files.EffectiveQuota(); quota > 0 && n >= quota {
-		s.writeUploadError(w, r, &files.QuotaError{Limit: quota, Pending: n}, maxBytes)
+		s.writeUploadError(w, r, &files.QuotaError{Limit: quota, Pending: n}, sizeLim)
 		return
 	}
 
@@ -237,7 +259,7 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 	part, err := nextFilePart(mr)
 	if err != nil {
 		if isBodyReadError(err) {
-			s.writeUploadError(w, r, err, maxBytes)
+			s.writeUploadError(w, r, err, sizeLim)
 			return
 		}
 		s.handleError(w, r, &schema.ValidationError{Field: uploadFormField, Message: "Sertakan berkas pada part “file”."})
@@ -250,7 +272,7 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 	}, part)
 	if err != nil {
 		s.logFile(r, "warn", "file.upload_failed", c.Name, map[string]any{"field": f.Name, "reason": uploadFailReason(err)})
-		s.writeUploadError(w, r, err, maxBytes)
+		s.writeUploadError(w, r, err, sizeLim)
 		return
 	}
 	s.logFile(r, "info", "file.upload", c.Name, map[string]any{

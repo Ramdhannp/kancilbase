@@ -123,7 +123,7 @@ func (s *Server) authorizeFile(w http.ResponseWriter, r *http.Request, f *files.
 // lookupFile memuat berkas dari path; menulis 404/503 dan mengembalikan false bila tidak bisa dilayani.
 func (s *Server) lookupFile(w http.ResponseWriter, r *http.Request) (*files.File, bool) {
 	if s.Files == nil {
-		s.writeUploadError(w, r, files.ErrNotConfigured, 0)
+		s.writeUploadError(w, r, files.ErrNotConfigured, files.Limit{})
 		return nil, false
 	}
 	f, err := s.Files.Lookup(r.Context(), r.PathValue("id"))

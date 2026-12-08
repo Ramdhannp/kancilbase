@@ -90,16 +90,17 @@ func object(f *File) storage.Object {
 }
 
 // Driver driver tempat isi berkas tersimpan (yang tercatat di baris, bukan driver bawaan sekarang).
-func (s *Service) Driver(f *File) (storage.Driver, error) {
-	if s.Storage == nil {
-		return nil, ErrNotConfigured
+func (s *Service) Driver(ctx context.Context, f *File) (storage.Driver, error) {
+	v, err := s.view(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return s.Storage.For(f.Driver)
+	return v.Manager.For(f.Driver)
 }
 
 // Open membuka isi berkas untuk dibaca.
 func (s *Service) Open(ctx context.Context, f *File) (storage.ReadSeekCloser, error) {
-	d, err := s.Driver(f)
+	d, err := s.Driver(ctx, f)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +110,7 @@ func (s *Service) Open(ctx context.Context, f *File) (storage.ReadSeekCloser, er
 // Presign membuat URL langsung ke penyimpanan bila drivernya mendukung (S3). ok=false bila tidak
 // ada Presigner. Pemanggil wajib sudah memeriksa akses.
 func (s *Service) Presign(ctx context.Context, f *File, opts storage.PresignOptions) (url string, ok bool, err error) {
-	d, err := s.Driver(f)
+	d, err := s.Driver(ctx, f)
 	if err != nil {
 		return "", false, err
 	}

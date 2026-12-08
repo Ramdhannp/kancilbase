@@ -89,23 +89,23 @@ export function paginate<T>(rows: T[], page: number, size = PAGE_SIZE): { items:
 }
 
 /** Sisa jam sebelum berkas pending dibersihkan; <= 0 berarti sudah kedaluwarsa. */
-export function pendingHoursLeft(f: StoredFile, now: string): number {
-  return PENDING_TTL_HOURS - (new Date(now).getTime() - new Date(f.uploadedAt).getTime()) / 3_600_000;
+export function pendingHoursLeft(f: StoredFile, now: string, ttlHours = PENDING_TTL_HOURS): number {
+  return ttlHours - (new Date(now).getTime() - new Date(f.uploadedAt).getTime()) / 3_600_000;
 }
 
 /** Keterangan singkat kelanjutan nasib berkas, ditampilkan di bawah lencana status. */
-export function statusHint(f: StoredFile, now: string): string {
+export function statusHint(f: StoredFile, now: string, ttlHours = PENDING_TTL_HOURS): string {
   if (f.status === "pending_delete") return "Dihapus fisik di pembersihan berikutnya";
   if (f.status === "attached") return f.recordId ? `Record ${f.recordId}` : "";
-  const left = pendingHoursLeft(f, now);
+  const left = pendingHoursLeft(f, now, ttlHours);
   if (left <= 0) return "Kedaluwarsa, dibersihkan di pembersihan berikutnya";
   return left < 1 ? "Dibersihkan kurang dari 1 jam lagi" : `Dibersihkan ±${Math.floor(left)} jam lagi`;
 }
 
 /** Yang akan dihapus job pembersihan: berkas menunggu dihapus dan pending yang kedaluwarsa. */
-export function cleanupPlan(files: StoredFile[], now: string): { pendingDelete: StoredFile[]; expired: StoredFile[] } {
+export function cleanupPlan(files: StoredFile[], now: string, ttlHours = PENDING_TTL_HOURS): { pendingDelete: StoredFile[]; expired: StoredFile[] } {
   return {
     pendingDelete: files.filter((f) => f.status === "pending_delete"),
-    expired: files.filter((f) => f.status === "pending" && pendingHoursLeft(f, now) <= 0),
+    expired: files.filter((f) => f.status === "pending" && pendingHoursLeft(f, now, ttlHours) <= 0),
   };
 }

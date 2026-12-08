@@ -5,6 +5,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DRIVER_LABEL, KIND_LABEL, STATUS_LABEL, cleanupPlan, filterFiles, fileKind, fileStats, formatSize, paginate, sortFiles, statusHint, type FileFilter, type FileKind, type SortDir, type SortKey } from "@/lib/files";
+import type { StorageSettings as StorageSettingsData } from "@/data/storage";
+import { StorageSettings } from "@/components/StorageSettings";
 import { FileDetailPanel } from "@/components/FileDetailPanel";
 import { UploadDialog } from "@/components/UploadDialog";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
@@ -18,14 +20,22 @@ const selectClass = "h-8 rounded-md border border-border bg-surface px-2 text-[1
 
 const dateFmt = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
+export type FilesView = "files" | "storage";
+
+/** `#/files` → daftar berkas, `#/files/penyimpanan` → pengaturan penyimpanan. */
+export const filesViewFromHash = (hash: string): FilesView => (hash.startsWith("#/files/penyimpanan") ? "storage" : "files");
+
 interface FilesPageProps {
+  view: FilesView;
+  storage: StorageSettingsData;
+  onStorageChange: (s: StorageSettingsData) => void;
   files: StoredFile[];
   onFilesChange: (files: StoredFile[]) => void;
   uploader: string;
   onOpenMenu: () => void;
 }
 
-export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesPageProps) {
+export function FilesPage({ view, storage, onStorageChange, files, onFilesChange, uploader, onOpenMenu }: FilesPageProps) {
   const [filter, setFilter] = useState<FileFilter>({ q: "", status: "all", kind: "all", collection: "all" });
   const [openId, setOpenId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -39,7 +49,7 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
   const collections = useMemo(() => [...new Set(files.map((f) => f.collection))].sort(), [files]);
   const rows = useMemo(() => sortFiles(filterFiles(files, filter), sort.key, sort.dir), [files, filter, sort]);
   const paged = paginate(rows, page);
-  const plan = useMemo(() => cleanupPlan(files, MOCK_NOW), [files]);
+  const plan = useMemo(() => cleanupPlan(files, MOCK_NOW, storage.limits.pendingTtlHours), [files, storage.limits.pendingTtlHours]);
   const cleanable = plan.pendingDelete.length + plan.expired.length;
   const open = files.find((f) => f.id === openId) ?? null;
   const active = filter.q !== "" || filter.status !== "all" || filter.kind !== "all" || filter.collection !== "all";
@@ -80,13 +90,34 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
         <Badge tone="accent" className="ml-1">
           data tiruan
         </Badge>
+        {view === "files" && (
+          <>
         <Button className="ml-auto" disabled={cleanable === 0} onClick={() => setCleaning(true)} title={cleanable === 0 ? "Tidak ada berkas yang perlu dibersihkan" : undefined}>
           <Sparkles /> Pembersihan{cleanable > 0 ? ` (${cleanable})` : ""}
         </Button>
         <Button variant="primary" onClick={() => setUploading(true)}>
           <UploadCloud /> Unggah berkas
         </Button>
+          </>
+        )}
       </header>
+      <nav aria-label="Bagian Berkas & Media" className="flex gap-1 border-b border-border bg-surface px-4">
+        {(
+          [
+            { id: "files", label: `Berkas (${files.length})`, href: "#/files" },
+            { id: "storage", label: "Penyimpanan", href: "#/files/penyimpanan" },
+          ] as const
+        ).map((t) => (
+          <a
+            key={t.id}
+            href={t.href}
+            aria-current={view === t.id ? "page" : undefined}
+            className={cn("border-b-2 px-3 py-2 text-[13px] font-medium", view === t.id ? "border-primary text-primary" : "border-transparent text-fg-muted hover:text-fg")}
+          >
+            {t.label}
+          </a>
+        ))}
+      </nav>
       <Dialog open={cleaning} onClose={() => setCleaning(false)} labelledBy="cleanup-title">
         <DialogHeader id="cleanup-title" title="Jalankan pembersihan?" description="Meniru job pembersihan terjadwal. Berkas yang dihapus tidak bisa dipulihkan." onClose={() => setCleaning(false)} />
         <DialogBody>
@@ -95,7 +126,7 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
               <span className="font-mono font-semibold">{plan.pendingDelete.length}</span> berkas menunggu dihapus: objek fisiknya dihapus dari storage.
             </li>
             <li>
-              <span className="font-mono font-semibold">{plan.expired.length}</span> berkas belum dipasang yang melewati 24 jam: dibersihkan sebagai unggahan yatim.
+              <span className="font-mono font-semibold">{plan.expired.length}</span> berkas belum dipasang yang melewati {storage.limits.pendingTtlHours} jam: dibersihkan sebagai unggahan yatim.
             </li>
           </ul>
           {[...plan.pendingDelete, ...plan.expired].length > 0 && (
@@ -121,6 +152,7 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
         open={uploading}
         onClose={() => setUploading(false)}
         pendingCount={pendingMine}
+        pendingQuota={storage.limits.pendingQuota}
         uploader={uploader}
         onUploaded={(added) => {
           if (added.length === 0) return;
@@ -131,6 +163,11 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
         }}
       />
 
+      {view === "storage" ? (
+        <div className="min-h-0 flex-1 overflow-auto px-4 pt-4">
+          <StorageSettings saved={storage} files={files} onSave={onStorageChange} />
+        </div>
+      ) : (
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1 overflow-auto p-4">
           <div className="mx-auto max-w-6xl space-y-4">
@@ -259,7 +296,7 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
                               <StatusIcon className="size-3" aria-hidden="true" />
                               {STATUS_LABEL[f.status]}
                             </Badge>
-                            {statusHint(f, MOCK_NOW) && <p className={cn("mt-0.5 text-[11px]", f.status === "attached" ? "font-mono text-fg-muted" : "text-fg-muted")}>{statusHint(f, MOCK_NOW)}</p>}
+                            {statusHint(f, MOCK_NOW, storage.limits.pendingTtlHours) && <p className={cn("mt-0.5 text-[11px]", f.status === "attached" ? "font-mono text-fg-muted" : "text-fg-muted")}>{statusHint(f, MOCK_NOW, storage.limits.pendingTtlHours)}</p>}
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
                             <span className={cn("inline-flex items-center gap-1 text-xs", f.public ? "text-primary" : "text-fg-muted")}>
@@ -300,6 +337,7 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
 
         {open && <FileDetailPanel key={open.id} file={open} onClose={() => setOpenId(null)} />}
       </div>
+      )}
     </main>
   );
 }

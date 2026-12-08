@@ -5,7 +5,8 @@ import { migrations as initialMigrations, type Migration } from "@/data/migratio
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
-import { FilesPage } from "@/components/FilesPage";
+import { FilesPage, filesViewFromHash } from "@/components/FilesPage";
+import { initialStorage } from "@/data/storage";
 import { initialFiles } from "@/data/files";
 import { RulesPage, rulesViewFromHash } from "@/components/RulesPage";
 import { PublicBadge } from "@/components/PublicMarker";
@@ -94,6 +95,8 @@ function pageFromHash(): Page {
 export default function App() {
   const [collections, setCollections] = useState<Collection[]>(initialCollections);
   const [files, setFiles] = useState(initialFiles);
+  const [storage, setStorage] = useState(initialStorage);
+  const [filesView, setFilesView] = useState(() => filesViewFromHash(window.location.hash));
   const [ruleLogs, setRuleLogs] = useState<RuleLogEntry[]>(initialRuleLogs);
   const [selectedId, setSelectedId] = useState(
     () => initialCollections.find((c) => c.name === collectionLinkFromHash().name)?.id ?? initialCollections[1].id,
@@ -154,6 +157,7 @@ export default function App() {
       setMigrationsView(viewFromHash());
       setHooksView(hooksViewFromHash());
       setRulesView(rulesViewFromHash(window.location.hash));
+      setFilesView(filesViewFromHash(window.location.hash));
       const link = collectionLinkFromHash();
       if (link.name) {
         const c = collectionsRef.current.find((x) => x.name === link.name);
@@ -387,7 +391,7 @@ export default function App() {
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "files" ? (
-        <FilesPage files={files} onFilesChange={setFiles} uploader={session?.record.email ?? "admin"} onOpenMenu={() => setMenuOpen(true)} />
+        <FilesPage view={filesView} storage={storage} onStorageChange={setStorage} files={files} onFilesChange={setFiles} uploader={session?.record.email ?? "admin"} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "rules" ? (
         <RulesPage
           collections={collections}

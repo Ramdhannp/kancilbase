@@ -26,7 +26,7 @@ export function mimeAllowed(allowed: string[], mime: string): boolean {
  * diperiksa berurutan, jadi berkas yang melewati batas jumlah/kuota yang ditandai.
  * Server tetap memeriksa ulang (MIME dari magic bytes, bukan dari browser).
  */
-export function validateSelection(files: Candidate[], target: UploadTarget, alreadyPending: number): Validation[] {
+export function validateSelection(files: Candidate[], target: UploadTarget, alreadyPending: number, pendingQuota = PENDING_LIMIT): Validation[] {
   const max = target.maxSizeMB * 1_000_000;
   const seen = new Set<string>();
   let accepted = 0;
@@ -40,7 +40,7 @@ export function validateSelection(files: Candidate[], target: UploadTarget, alre
     else if (!mimeAllowed(target.mimeTypes, f.type)) problem = f.type ? `Tipe ${f.type} tidak diizinkan (hanya ${target.mimeTypes.join(", ")}).` : `Tipe berkas tidak dikenali (hanya ${target.mimeTypes.join(", ")}).`;
     else if (seen.has(key)) problem = "Berkas yang sama sudah dipilih.";
     else if (accepted >= target.maxFiles) problem = target.maxFiles === 1 ? "Field ini hanya menerima satu berkas." : `Field ini menerima maksimal ${target.maxFiles} berkas.`;
-    else if (alreadyPending + accepted >= PENDING_LIMIT) problem = `Kuota berkas belum dipasang (${PENDING_LIMIT}) tercapai. Pasang atau hapus berkas lama dulu.`;
+    else if (alreadyPending + accepted >= pendingQuota) problem = `Kuota berkas belum dipasang (${pendingQuota}) tercapai. Pasang atau hapus berkas lama dulu.`;
     seen.add(key);
     if (!problem) accepted++;
     return { problem };

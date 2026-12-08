@@ -24,6 +24,8 @@ interface UploadDialogProps {
   onClose: () => void;
   /** Berkas pending milik pengguna ini; dihitung ke kuota. */
   pendingCount: number;
+  /** Kuota berkas belum dipasang per pengguna (pengaturan penyimpanan). */
+  pendingQuota: number;
   uploader: string;
   onUploaded: (files: StoredFile[]) => void;
 }
@@ -34,7 +36,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 /** Simulasi unggahan: nama berkas yang memuat "gagal" putus sekali (untuk mencoba tombol ulangi). */
 const FAIL_ONCE = /gagal/i;
 
-export function UploadDialog({ open, onClose, pendingCount, uploader, onUploaded }: UploadDialogProps) {
+export function UploadDialog({ open, onClose, pendingCount, pendingQuota, uploader, onUploaded }: UploadDialogProps) {
   const titleId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [targetId, setTargetId] = useState(targetKey(uploadTargets[0]));
@@ -45,7 +47,7 @@ export function UploadDialog({ open, onClose, pendingCount, uploader, onUploaded
   const timer = useRef<number | undefined>(undefined);
 
   const target = uploadTargets.find((t) => targetKey(t) === targetId) ?? uploadTargets[0];
-  const checks = useMemo(() => validateSelection(items.map((i) => ({ name: i.file.name, size: i.file.size, type: i.file.type })), target, pendingCount), [items, target, pendingCount]);
+  const checks = useMemo(() => validateSelection(items.map((i) => ({ name: i.file.name, size: i.file.size, type: i.file.type })), target, pendingCount, pendingQuota), [items, target, pendingCount, pendingQuota]);
   const valid = items.filter((_, i) => !checks[i].problem);
   const invalidCount = items.length - valid.length;
 

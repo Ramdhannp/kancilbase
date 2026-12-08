@@ -69,6 +69,10 @@ func checkConvertible(ctx context.Context, tx pgx.Tx, table string, before, afte
 	if n == 0 {
 		return nil
 	}
+	if before.Type == schema.FieldSelect && after.Type == schema.FieldSelect {
+		return &schema.ValidationError{Field: "options", Message: fmt.Sprintf(
+			"%d record masih memakai pilihan yang dihapus, mis. %s. Ubah datanya dulu atau pertahankan pilihan itu.", n, quoteList(samples))}
+	}
 	reason := ""
 	if after.Type == schema.FieldSelect {
 		reason = " (tidak ada di daftar pilihan)"
@@ -76,6 +80,18 @@ func checkConvertible(ctx context.Context, tx pgx.Tx, table string, before, afte
 	return &schema.ValidationError{Field: "type", Message: fmt.Sprintf(
 		"%d record punya nilai yang tidak bisa dikonversi ke %s%s, mis. %s. Perbaiki datanya dulu atau pilih tipe lain.",
 		n, after.Type, reason, quoteList(samples))}
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func quoteList(vals []string) string {
@@ -169,7 +185,7 @@ func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f
 		if err := schema.ValidateField(after, c.Fields, before.Name); err != nil {
 			return err
 		}
-		if after.Type != before.Type {
+		if after.Type != before.Type || (after.Type == schema.FieldSelect && !sameStrings(before.Options, after.Options)) {
 			if err := checkConvertible(ctx, tx, c.Name, before, after); err != nil {
 				return err
 			}

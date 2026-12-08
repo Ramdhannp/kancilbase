@@ -138,3 +138,21 @@ func TestCollectionMetadataShapeEnforced(t *testing.T) {
 		t.Errorf("indexes string ditolak: %v", err)
 	}
 }
+
+func TestUpdateFieldSelectOptionsKeepData(t *testing.T) {
+	svc, ctx, exec := newFieldTypeSvc(t)
+	if _, err := svc.AddField(ctx, "posts", schema.Field{Name: "status", Type: "select", Options: []string{"draft", "published", "archived"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO posts (status) VALUES ('draft'), ('archived'), (NULL)`)
+
+	var ve *schema.ValidationError
+	_, err := svc.UpdateField(ctx, "posts", "status", schema.Field{Name: "status", Type: "select", Options: []string{"draft", "published"}}, false)
+	if !errors.As(err, &ve) || ve.Field != "options" || !strings.Contains(ve.Message, "“archived”") {
+		t.Fatalf("hapus pilihan terpakai: %v", err)
+	}
+	// Menghapus pilihan yang tidak dipakai dan menambah pilihan baru tetap boleh.
+	if _, err := svc.UpdateField(ctx, "posts", "status", schema.Field{Name: "status", Type: "select", Options: []string{"draft", "archived", "review"}}, false); err != nil {
+		t.Fatalf("pilihan tidak terpakai: %v", err)
+	}
+}

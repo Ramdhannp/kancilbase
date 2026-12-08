@@ -86,8 +86,13 @@ func AlterTypeSQL(table, column, from, to string) []string {
 // ConversionFailuresSQL menghasilkan query yang menghitung baris yang nilainya tidak bisa
 // dikonversi, beserta sampai 5 contoh nilai: SELECT count, samples (text[]).
 // Argumen $1 berisi daftar pilihan (text[]) untuk tujuan select; abaikan untuk tipe lain.
+// Untuk select → select (daftar pilihan diubah) query memeriksa nilai yang tidak lagi ada di daftar.
 // Kosong bila konversinya selalu berhasil. Butuh fungsi _kb_can_cast dari migrasi sistem 0008.
 func ConversionFailuresSQL(table, column, from, to string) string {
+	// select → select: daftar pilihan berubah; nilai lama harus tetap ada di daftar baru.
+	if from == FieldSelect && to == FieldSelect {
+		return failuresQuery(table, column, "NOT ("+Ident(column)+" = ANY($1::text[]))")
+	}
 	if from == to || to == FieldText || (from == FieldBool && to == FieldNumber) || (from == FieldNumber && to == FieldJSON) {
 		return ""
 	}
@@ -102,6 +107,11 @@ func ConversionFailuresSQL(table, column, from, to string) string {
 	default:
 		bad = "NOT _kb_can_cast(trim(" + c + "), '" + sqlTypes[to] + "')"
 	}
+	return failuresQuery(table, column, bad)
+}
+
+func failuresQuery(table, column, bad string) string {
+	c := Ident(column)
 	where := c + " IS NOT NULL AND trim(" + c + ") <> '' AND " + bad
 	return "SELECT count(*)::int, COALESCE((SELECT array_agg(v) FROM (SELECT DISTINCT left(" + c + "::text, 60) AS v FROM " + Ident(table) +
 		" WHERE " + where + " LIMIT 5) s), '{}') FROM " + Ident(table) + " WHERE " + where

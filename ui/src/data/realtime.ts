@@ -222,4 +222,8 @@ export const simulatedEvents: Omit<RealtimeEvent, "outboxId" | "at">[] = [
   { collection: "orders", recordId: "o772…19", action: "update", groups: 2, delivered: 1, filtered: 1, ruleMode: "memory", data: { id: "o772…19", customer: "Marco", total: 89000, status: "dibayar" } },
   { collection: "posts", recordId: "a91f…03", action: "update", groups: 2, delivered: 3, filtered: 0, ruleMode: "public", data: { id: "a91f…03", title: "Halo dunia", status: "published", views: 3 } },
   { collection: "comments", recordId: "c0e2…5b", action: "delete", groups: 3, delivered: 3, filtered: 0, ruleMode: "public", data: { id: "c0e2…5b", post: "5d02…9e", author: "9d40…a1", body: "Mantap, sudah dicoba!" } },
+  // Hapus pada collection dengan rule terbatas: hanya pemilik/superuser yang menerima isinya.
+  { collection: "orders", recordId: "o655…07", action: "delete", groups: 2, delivered: 1, filtered: 1, ruleMode: "memory", data: { id: "o655…07", customer: "Sinta", total: 45000, status: "batal" } },
+  // Hapus akun: field hidden (password_hash) tidak pernah masuk snapshot outbox.
+  { collection: "users", recordId: "4c7e…d8", action: "delete", groups: 1, delivered: 1, filtered: 0, ruleMode: "memory", data: { id: "4c7e…d8", email: "tamu@contoh.id", name: "Tamu", verified: false } },
 ];

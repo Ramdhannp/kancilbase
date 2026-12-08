@@ -345,6 +345,37 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
             <p className="text-xs text-fg-muted">
               {query || filterNode ? "Coba kata kunci atau filter lain, atau kosongkan keduanya." : `Collection ${collection.name} masih kosong.`}
             </p>
+            <div className="mt-2 flex flex-wrap justify-center gap-2">
+              {query && (
+                <Button
+                  onClick={() => {
+                    setQuery("");
+                    setPage(1);
+                  }}
+                >
+                  <X aria-hidden="true" />
+                  Kosongkan pencarian
+                </Button>
+              )}
+              {filterNode && (
+                <Button
+                  onClick={() => {
+                    setFilter("");
+                    setFilterOpen(false);
+                    setPage(1);
+                  }}
+                >
+                  <ListFilter aria-hidden="true" />
+                  Hapus filter
+                </Button>
+              )}
+              {!query && !filterNode && (
+                <Button variant="primary" onClick={() => setFormMode({ kind: "create" })}>
+                  <Plus aria-hidden="true" />
+                  Buat record pertama
+                </Button>
+              )}
+            </div>
           </div>
         )}
       </div>

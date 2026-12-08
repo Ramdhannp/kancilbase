@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Clock, EyeOff, FlaskConical, History, Loader2, Menu, Search, Send, Trash2 } from "lucide-react";
+import { Clock, EyeOff, FlaskConical, History, Inbox, Loader2, Menu, Search, Send, Trash2 } from "lucide-react";
 import type { Collection, RecordValue } from "@/data/types";
 import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/ApiParts";
 import { CopyButton } from "@/components/CopyButton";
@@ -146,6 +146,8 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [resetKey, setResetKey] = useState(0);
   const [view, setView] = useState<"json" | "relasi">("json");
+  // Query & auth saat request terakhir dikirim: dasar penjelasan status kosong/error.
+  const [lastSent, setLastSent] = useState<{ query: Record<string, string>; auth: AuthMode } | null>(null);
 
   // Ganti collection/endpoint → isi ulang contoh request.
   useEffect(() => {
@@ -185,15 +187,18 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
   }
   const canSend = !pending && !isAuthEndpoint && !bodyError && (!needsId || recordId !== "");
 
-  async function send(e?: FormEvent, override?: Record<string, string>) {
+  async function send(e?: FormEvent, override?: Record<string, string>, authOverride?: AuthMode) {
     e?.preventDefault();
     if (!canSend) return;
-    const url = buildUrl(override ?? query);
+    const sentQuery = override ?? query;
+    const sentAuth = authOverride ?? auth;
+    const url = buildUrl(sentQuery);
     setPending(true);
-    const res = await sendMock(collections, { method: endpoint.method, url, auth, body: hasBody ? JSON.parse(body) : undefined });
+    setLastSent({ query: sentQuery, auth: sentAuth });
+    const res = await sendMock(collections, { method: endpoint.method, url, auth: sentAuth, body: hasBody ? JSON.parse(body) : undefined });
     setPending(false);
     setResponse(res);
-    setHistory((h) => [{ id: Date.now(), method: endpoint.method, url, auth, status: res.status, durationMs: res.durationMs }, ...h].slice(0, 8));
+    setHistory((h) => [{ id: Date.now(), method: endpoint.method, url, auth: sentAuth, status: res.status, durationMs: res.durationMs }, ...h].slice(0, 8));
     if (res.collections !== collections) onCollectionsChange(res.collections);
   }
 
@@ -206,8 +211,63 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
   const canPreview = response !== null && response.status === 200 && (endpoint.id === "list" || endpoint.id === "view");
   const listMeta =
     endpoint.id === "list" && response?.status === 200 && response.body && typeof response.body === "object" && "totalPages" in response.body
-      ? (response.body as { page: number; totalPages: number; totalItems: number })
+      ? (response.body as { page: number; totalPages: number; totalItems: number; items: unknown[] })
       : null;
+
+  function resendAsSuperuser() {
+    setAuth("superuser");
+    send(undefined, lastSent?.query, "superuser");
+  }
+
+  function clearSearchAndFilter() {
+    const next = { ...query, q: "", filter: "", page: "1" };
+    setQuery(next);
+    setResetKey((k) => k + 1); // builder filter ikut kosong
+    send(undefined, next);
+  }
+
+  /** Penjelasan list 200 tanpa item + satu aksi yang paling mungkin membantu. */
+  function emptyListReason(): { title: string; detail: string; action?: { label: string; run: () => void } } | null {
+    if (!listMeta || listMeta.items.length > 0 || !lastSent) return null;
+    const q = lastSent.query;
+    if (listMeta.totalItems > 0) {
+      return {
+        title: `Halaman ${listMeta.page} kosong`,
+        detail: `Hanya ada ${listMeta.totalPages} halaman (${listMeta.totalItems} record) untuk query ini.`,
+        action: {
+          label: "Ke halaman 1",
+          run: () => {
+            const next = { ...query, page: "1" };
+            setQuery(next);
+            send(undefined, next);
+          },
+        },
+      };
+    }
+    if ((q.q ?? "").trim() || (q.filter ?? "").trim()) {
+      return {
+        title: "Tidak ada record yang cocok",
+        detail: "Pencarian atau filter menyaring semua record. Coba kata kunci lain atau longgarkan kondisinya.",
+        action: { label: "Kosongkan pencarian & filter", run: clearSearchAndFilter },
+      };
+    }
+    if (collection.records.length === 0) {
+      return {
+        title: `Collection ${collection.name} masih kosong`,
+        detail: "Belum ada record sama sekali.",
+        action: { label: "Buat record lewat endpoint ini", run: () => setEndpointId("create") },
+      };
+    }
+    if (lastSent.auth !== "superuser") {
+      return {
+        title: "Semua baris tersaring oleh rule list",
+        detail: `List tetap 200 tetapi hanya berisi baris yang lolos rule (${collection.rules.list ?? "kosong — hanya superuser"}) untuk pemanggil ${AUTH_MODES.find((m) => m.id === lastSent.auth)?.label.toLowerCase()}.`,
+        action: { label: "Kirim ulang sebagai Superuser", run: resendAsSuperuser },
+      };
+    }
+    return null;
+  }
+  const emptyReason = emptyListReason();
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -466,7 +526,27 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                     )}
                   </div>
                   {response.status >= 400 && (
-                    <ErrorNotice status={response.status} message={errorBody?.message} fields={errorBody?.data} requestId={response.status >= 500 ? response.requestId : undefined} />
+                    <ErrorNotice status={response.status} message={errorBody?.message} fields={errorBody?.data} requestId={response.status >= 500 ? response.requestId : undefined}>
+                      {[401, 403, 404].includes(response.status) && lastSent && lastSent.auth !== "superuser" && endpoint.op && (
+                        <Button size="sm" onClick={resendAsSuperuser} disabled={pending}>
+                          Kirim ulang sebagai Superuser
+                        </Button>
+                      )}
+                    </ErrorNotice>
+                  )}
+                  {emptyReason && (
+                    <div role="status" className="flex flex-wrap items-start gap-3 rounded-md border border-border bg-surface-muted px-3 py-2.5 text-xs">
+                      <Inbox className="mt-px size-4 shrink-0 text-fg-muted" aria-hidden="true" />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="font-semibold text-fg">{emptyReason.title}</p>
+                        <p className="text-fg-muted">{emptyReason.detail}</p>
+                      </div>
+                      {emptyReason.action && (
+                        <Button size="sm" onClick={emptyReason.action.run} disabled={pending}>
+                          {emptyReason.action.label}
+                        </Button>
+                      )}
+                    </div>
                   )}
                   {listMeta && (
                     <ResponsePager

@@ -82,7 +82,7 @@ dengan database (mis. rule diubah di production), migrasi berhenti kecuali --for
 	if err != nil {
 		return err
 	}
-	opts := migrate.UpOptions{ConfirmAll: *yes, Force: *force}
+	opts := migrate.UpOptions{ConfirmAll: *yes, Force: *force, Env: cfg.Env}
 	for _, c := range strings.Split(*confirm, ",") {
 		if c = strings.TrimSpace(c); c != "" {
 			opts.Confirm = append(opts.Confirm, c)

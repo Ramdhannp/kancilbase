@@ -60,6 +60,8 @@ type UpOptions struct {
 	// bila lewat admin.
 	Via   string
 	Actor Actor
+	// Env: mode server (dev/production) untuk jejak audit perubahan rule oleh file migrasi.
+	Env string
 }
 
 func (o UpOptions) confirmed(name string) bool {
@@ -100,6 +102,7 @@ func UpChecked(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts U
 		lockTimeout: opts.LockTimeout,
 		via:         opts.Via,
 		actor:       opts.Actor,
+		env:         opts.Env,
 		// Pratinjau berjalan di bawah lock yang sama dengan eksekusi, jadi tidak ada migrasi
 		// lain yang bisa menyelip di antaranya.
 		locked: func(ctx context.Context, conn *pgxpool.Conn) error {

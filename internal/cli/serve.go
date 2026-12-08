@@ -397,7 +397,7 @@ func (a *App) devMigrate(ctx context.Context, f serverFlags, dsn string) {
 		return
 	}
 	defer pool.Close()
-	ran, err := migrate.UpChecked(ctx, pool, migs, migrate.UpOptions{})
+	ran, err := migrate.UpChecked(ctx, pool, migs, migrate.UpOptions{Env: cfg.Env})
 	for _, name := range ran {
 		fmt.Fprintf(a.Stderr, "✓ migrasi %s\n", name)
 	}

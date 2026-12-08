@@ -232,6 +232,8 @@ type runOptions struct {
 	// via dan actor dicatat di riwayat (via kosong = cli).
 	via   string
 	actor Actor
+	// env: mode server (dev/production) untuk jejak audit rule; kosong = tidak diketahui.
+	env string
 }
 
 // ErrInvalidMigrationSet: daftar migrasi tidak valid (nama kosong atau ganda).
@@ -318,7 +320,7 @@ func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts runOptio
 			if _, err := tx.Exec(ctx, m.SQL); err != nil {
 				return err
 			}
-			if err := ApplyMetadata(ctx, tx, meta); err != nil {
+			if err := applyMetadataAudited(ctx, tx, m.Name, meta, opts); err != nil {
 				return err
 			}
 			if len(meta) > 0 {

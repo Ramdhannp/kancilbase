@@ -170,7 +170,7 @@ func (s *Server) runMigrations(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	opts := migrate.UpOptions{Confirm: body.Confirm, Force: body.Force, Via: migrate.ViaUI}
+	opts := migrate.UpOptions{Confirm: body.Confirm, Force: body.Force, Via: migrate.ViaUI, Env: s.Collections.Mode()}
 	if id := s.identity(r); id.session != nil {
 		opts.Actor = migrate.Actor{Collection: id.session.Collection, ID: id.session.RecordID}
 	}

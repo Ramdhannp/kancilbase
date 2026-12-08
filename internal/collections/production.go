@@ -90,6 +90,9 @@ func (s *Service) env() string {
 	return EnvProduction
 }
 
+// Mode mengembalikan mode lingkungan efektif: EnvDev atau EnvProduction.
+func (s *Service) Mode() string { return s.env() }
+
 // schemaChangesAllowed dibaca di transaksi perubahan (setelah lock migrasi), jadi izin yang
 // dicabut saat request sedang menunggu tetap dihormati.
 func (s *Service) schemaChangesAllowed(ctx context.Context, q queryer) (bool, error) {

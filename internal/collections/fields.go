@@ -50,6 +50,42 @@ func countRows(ctx context.Context, tx pgx.Tx, table, where string) (int64, erro
 	return n, err
 }
 
+// checkConvertible menolak ubah tipe bila ada nilai yang gagal dikonversi; tanpa cek ini
+// ALTER COLUMN ... TYPE gagal di tengah transaksi dengan error Postgres yang tidak jelas.
+func checkConvertible(ctx context.Context, tx pgx.Tx, table string, before, after schema.Field) error {
+	q := schema.ConversionFailuresSQL(table, before.Name, before.Type, after.Type)
+	if q == "" {
+		return nil
+	}
+	var args []any
+	if after.Type == schema.FieldSelect {
+		args = append(args, after.Options)
+	}
+	var n int
+	var samples []string
+	if err := tx.QueryRow(ctx, q, args...).Scan(&n, &samples); err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	reason := ""
+	if after.Type == schema.FieldSelect {
+		reason = " (tidak ada di daftar pilihan)"
+	}
+	return &schema.ValidationError{Field: "type", Message: fmt.Sprintf(
+		"%d record punya nilai yang tidak bisa dikonversi ke %s%s, mis. %s. Perbaiki datanya dulu atau pilih tipe lain.",
+		n, after.Type, reason, quoteList(samples))}
+}
+
+func quoteList(vals []string) string {
+	q := make([]string, len(vals))
+	for i, v := range vals {
+		q[i] = "“" + v + "”"
+	}
+	return strings.Join(q, ", ")
+}
+
 // AddField menambah field (kolom) baru. Field baru disisipkan sebelum created_at.
 func (s *Service) AddField(ctx context.Context, idOrName string, f schema.Field, dryRun bool) (*Result, error) {
 	f = schema.NormalizeField(f)
@@ -100,7 +136,8 @@ func (s *Service) AddField(ctx context.Context, idOrName string, f schema.Field,
 	return res, nil
 }
 
-// UpdateField mengubah nama, wajib/tidak, hidden, dan opsi field. Tipe dan tujuan relation tetap.
+// UpdateField mengubah nama, tipe (hanya konversi aman, lihat schema.TypeConversions), wajib/tidak,
+// hidden, dan opsi field. Tujuan relation tetap.
 func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f schema.Field, dryRun bool) (*Result, error) {
 	res := &Result{DryRun: dryRun}
 	err := s.schemaTx(ctx, dryRun, res, func(tx pgx.Tx) error {
@@ -119,8 +156,8 @@ func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f
 		if f.Type == "" {
 			f.Type = before.Type
 		}
-		if f.Type != before.Type {
-			return &schema.ValidationError{Field: "type", Message: "Tipe field tidak bisa diubah setelah dibuat."}
+		if err := schema.ValidateTypeChange(before, f); err != nil {
+			return err
 		}
 		if f.Type == schema.FieldRelation {
 			if f.RelationTo != "" && f.RelationTo != before.RelationTo {
@@ -131,6 +168,11 @@ func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f
 		after := schema.NormalizeField(f)
 		if err := schema.ValidateField(after, c.Fields, before.Name); err != nil {
 			return err
+		}
+		if after.Type != before.Type {
+			if err := checkConvertible(ctx, tx, c.Name, before, after); err != nil {
+				return err
+			}
 		}
 		if after.Required && !before.Required && after.Type != schema.FieldBool {
 			n, err := countRows(ctx, tx, c.Name, schema.Ident(before.Name)+" IS NULL")

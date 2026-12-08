@@ -95,7 +95,14 @@ type ConfirmationRequiredError struct {
 }
 
 func (e *ConfirmationRequiredError) Error() string {
-	return fmt.Sprintf("Perubahan ini menghapus data secara permanen. Konfirmasi dengan mengetik nama collection %q.", e.Result.ConfirmWord)
+	what := "mengubah data yang sudah ada (mis. konversi tipe kolom)"
+	for _, im := range e.Result.Impacts {
+		if strings.HasPrefix(im.Kind, "drop_") {
+			what = "menghapus data secara permanen"
+			break
+		}
+	}
+	return fmt.Sprintf("Perubahan ini %s. Konfirmasi dengan mengetik nama collection %q.", what, e.Result.ConfirmWord)
 }
 
 type confirmKey struct{}

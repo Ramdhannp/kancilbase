@@ -50,8 +50,11 @@ export function convertValue(value: RecordValue | undefined, from: FieldType, to
       } catch {
         return { ok: false };
       }
-    case "select":
-      return options.includes(s) ? { ok: true, value: s } : { ok: false };
+    case "select": {
+      // Dibandingkan apa adanya (tanpa trim), sama dengan cek backend: nilai " draft " tidak cocok dengan "draft".
+      const raw = String(value);
+      return options.includes(raw) ? { ok: true, value: raw } : { ok: false };
+    }
     default:
       return { ok: false };
   }

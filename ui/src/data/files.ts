@@ -24,6 +24,12 @@ export interface StoredFile {
   uploadedAt: string;
 }
 
+/** Waktu "sekarang" untuk data tiruan, supaya sisa masa pending stabil. */
+export const MOCK_NOW = "2026-12-08T06:00:00Z";
+
+/** Berkas pending dibersihkan otomatis bila tidak dipasang dalam jangka ini. */
+export const PENDING_TTL_HOURS = 24;
+
 export const initialFiles: StoredFile[] = [
   { id: "f_01", name: "hero-banner.jpg", mime: "image/jpeg", size: 1_840_000, driver: "s3", status: "attached", collection: "posts", field: "cover", recordId: "rec_0007", public: true, uploadedBy: "rani@kancil.id", uploadedAt: "2026-12-07T09:12:00Z" },
   { id: "f_02", name: "logo-toko.svg", mime: "image/svg+xml", size: 14_200, driver: "postgres", status: "attached", collection: "products", field: "logo", recordId: "rec_0003", public: true, uploadedBy: "rani@kancil.id", uploadedAt: "2026-12-06T14:40:00Z" },
@@ -36,6 +42,7 @@ export const initialFiles: StoredFile[] = [
   { id: "f_09", name: "draft-banner-promo.png", mime: "image/png", size: 2_310_000, driver: "s3", status: "pending", collection: "posts", field: "cover", public: true, uploadedBy: "rani@kancil.id", uploadedAt: "2026-12-08T03:55:00Z" },
   { id: "f_10", name: "video-demo.mp4", mime: "video/mp4", size: 18_700_000, driver: "s3", status: "pending", collection: "posts", field: "media", public: false, uploadedBy: "marco@kancil.id", uploadedAt: "2026-12-08T02:18:00Z" },
   { id: "f_11", name: "foto-lama.jpg", mime: "image/jpeg", size: 890_000, driver: "local", status: "pending_delete", collection: "products", field: "photos", recordId: "rec_0009", public: true, uploadedBy: "marco@kancil.id", uploadedAt: "2026-11-20T10:00:00Z" },
+  { id: "f_13", name: "scan-ktp-lama.jpg", mime: "image/jpeg", size: 640_000, driver: "local", status: "pending", collection: "users", field: "avatar", public: false, uploadedBy: "bayu@kancil.id", uploadedAt: "2026-12-06T22:00:00Z" },
   { id: "f_12", name: "notulen-rapat.pdf", mime: "application/pdf", size: 305_000, driver: "postgres", status: "attached", collection: "reports", field: "lampiran", recordId: "rec_0006", public: false, uploadedBy: "rani@kancil.id", uploadedAt: "2026-11-28T13:45:00Z" },
 ];
 

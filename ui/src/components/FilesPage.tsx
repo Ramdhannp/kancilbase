@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
-import { Clock, Database, File as FileIcon, FileText, Film, Globe, HardDrive, Image as ImageIcon, KeyRound, Menu, Paperclip, Search, Trash2, UploadCloud, X, type LucideIcon } from "lucide-react";
-import type { FileStatus, StoredFile } from "@/data/files";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Clock, Database, File as FileIcon, FileText, Film, Globe, HardDrive, Image as ImageIcon, KeyRound, Menu, Paperclip, Search, Sparkles, Trash2, UploadCloud, X, type LucideIcon } from "lucide-react";
+import { MOCK_NOW, type FileStatus, type StoredFile } from "@/data/files";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { DRIVER_LABEL, KIND_LABEL, STATUS_LABEL, filterFiles, fileKind, fileStats, formatSize, type FileFilter, type FileKind } from "@/lib/files";
+import { DRIVER_LABEL, KIND_LABEL, STATUS_LABEL, cleanupPlan, filterFiles, fileKind, fileStats, formatSize, paginate, sortFiles, statusHint, type FileFilter, type FileKind, type SortDir, type SortKey } from "@/lib/files";
 import { UploadDialog } from "@/components/UploadDialog";
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 const KIND_ICON: Record<FileKind, LucideIcon> = { image: ImageIcon, video: Film, document: FileText, other: FileIcon };
@@ -28,14 +29,44 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
   const [openId, setOpenId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "uploadedAt", dir: "desc" });
+  const [page, setPage] = useState(1);
+  const [cleaning, setCleaning] = useState(false);
   const pendingMine = files.filter((f) => f.status === "pending" && f.uploadedBy === uploader).length;
 
   const stats = useMemo(() => fileStats(files), [files]);
   const collections = useMemo(() => [...new Set(files.map((f) => f.collection))].sort(), [files]);
-  const rows = useMemo(() => filterFiles(files, filter), [files, filter]);
+  const rows = useMemo(() => sortFiles(filterFiles(files, filter), sort.key, sort.dir), [files, filter, sort]);
+  const paged = paginate(rows, page);
+  const plan = useMemo(() => cleanupPlan(files, MOCK_NOW), [files]);
+  const cleanable = plan.pendingDelete.length + plan.expired.length;
   const open = files.find((f) => f.id === openId) ?? null;
   const active = filter.q !== "" || filter.status !== "all" || filter.kind !== "all" || filter.collection !== "all";
-  const set = (patch: Partial<FileFilter>) => setFilter((f) => ({ ...f, ...patch }));
+  const set = (patch: Partial<FileFilter>) => {
+    setFilter((f) => ({ ...f, ...patch }));
+    setPage(1);
+  };
+  const sortBy = (key: SortKey) => {
+    setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "name" ? "asc" : "desc" }));
+    setPage(1);
+  };
+  function runCleanup() {
+    const gone = new Set([...plan.pendingDelete, ...plan.expired].map((f) => f.id));
+    onFilesChange(files.filter((f) => !gone.has(f.id)));
+    if (openId && gone.has(openId)) setOpenId(null);
+    setCleaning(false);
+    setNotice(`Pembersihan selesai: ${plan.pendingDelete.length} berkas dihapus permanen, ${plan.expired.length} berkas kedaluwarsa dibersihkan.`);
+    setPage(1);
+  }
+
+  const sortHeader = (key: SortKey, label: string, align = "") => (
+    <th scope="col" aria-sort={sort.key === key ? (sort.dir === "asc" ? "ascending" : "descending") : "none"} className={cn("px-3 py-2 font-medium", align)}>
+      <button type="button" onClick={() => sortBy(key)} className={cn("inline-flex items-center gap-1 hover:text-fg", sort.key === key && "text-fg", align && "flex-row-reverse")}>
+        {label}
+        {sort.key === key && (sort.dir === "asc" ? <ArrowUp className="size-3" aria-hidden="true" /> : <ArrowDown className="size-3" aria-hidden="true" />)}
+      </button>
+    </th>
+  );
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -48,10 +79,43 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
         <Badge tone="accent" className="ml-1">
           data tiruan
         </Badge>
-        <Button variant="primary" className="ml-auto" onClick={() => setUploading(true)}>
+        <Button className="ml-auto" disabled={cleanable === 0} onClick={() => setCleaning(true)} title={cleanable === 0 ? "Tidak ada berkas yang perlu dibersihkan" : undefined}>
+          <Sparkles /> Pembersihan{cleanable > 0 ? ` (${cleanable})` : ""}
+        </Button>
+        <Button variant="primary" onClick={() => setUploading(true)}>
           <UploadCloud /> Unggah berkas
         </Button>
       </header>
+      <Dialog open={cleaning} onClose={() => setCleaning(false)} labelledBy="cleanup-title">
+        <DialogHeader id="cleanup-title" title="Jalankan pembersihan?" description="Meniru job pembersihan terjadwal. Berkas yang dihapus tidak bisa dipulihkan." onClose={() => setCleaning(false)} />
+        <DialogBody>
+          <ul className="space-y-2 text-[13px]">
+            <li>
+              <span className="font-mono font-semibold">{plan.pendingDelete.length}</span> berkas menunggu dihapus: objek fisiknya dihapus dari storage.
+            </li>
+            <li>
+              <span className="font-mono font-semibold">{plan.expired.length}</span> berkas belum dipasang yang melewati 24 jam: dibersihkan sebagai unggahan yatim.
+            </li>
+          </ul>
+          {[...plan.pendingDelete, ...plan.expired].length > 0 && (
+            <ul aria-label="Berkas yang dibersihkan" className="max-h-40 overflow-auto rounded-md bg-surface-muted p-2 font-mono text-xs">
+              {[...plan.pendingDelete, ...plan.expired].map((f) => (
+                <li key={f.id} className="truncate">
+                  {f.name}
+                </li>
+              ))}
+            </ul>
+          )}
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => setCleaning(false)}>
+            Batal
+          </Button>
+          <Button variant="danger" onClick={runCleanup}>
+            Bersihkan {cleanable} berkas
+          </Button>
+        </DialogFooter>
+      </Dialog>
       <UploadDialog
         open={uploading}
         onClose={() => setUploading(false)}
@@ -61,6 +125,7 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
           if (added.length === 0) return;
           onFilesChange([...added, ...files]);
           setFilter({ q: "", status: "all", kind: "all", collection: "all" });
+          setPage(1);
           setNotice(`${added.length} berkas diunggah dan menunggu dipasang ke record.`);
         }}
       />
@@ -143,7 +208,7 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
                 ))}
               </select>
               {active && (
-                <Button variant="ghost" onClick={() => setFilter({ q: "", status: "all", kind: "all", collection: "all" })}>
+                <Button variant="ghost" onClick={() => { setFilter({ q: "", status: "all", kind: "all", collection: "all" }); setPage(1); }}>
                   <X /> Reset
                 </Button>
               )}
@@ -162,20 +227,20 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
               </div>
             ) : (
               <div className="overflow-x-auto rounded-lg border border-border bg-surface">
-                <table className="w-full min-w-180 text-left text-[13px]">
+                <table className="w-full min-w-200 text-left text-[13px]">
                   <caption className="sr-only">Daftar berkas</caption>
                   <thead className="border-b border-border bg-surface-muted text-xs text-fg-muted">
                     <tr>
-                      <th scope="col" className="px-3 py-2 font-medium">Nama</th>
+                      {sortHeader("name", "Nama")}
                       <th scope="col" className="px-3 py-2 font-medium">Collection.field</th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">Ukuran</th>
+                      {sortHeader("size", "Ukuran", "text-right")}
                       <th scope="col" className="px-3 py-2 font-medium">Status</th>
                       <th scope="col" className="px-3 py-2 font-medium">Akses</th>
-                      <th scope="col" className="px-3 py-2 font-medium">Diunggah</th>
+                      {sortHeader("uploadedAt", "Diunggah")}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {rows.map((f) => {
+                    {paged.items.map((f) => {
                       const Icon = KIND_ICON[fileKind(f.mime)];
                       const StatusIcon = STATUS_ICON[f.status];
                       return (
@@ -193,6 +258,7 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
                               <StatusIcon className="size-3" aria-hidden="true" />
                               {STATUS_LABEL[f.status]}
                             </Badge>
+                            {statusHint(f, MOCK_NOW) && <p className={cn("mt-0.5 text-[11px]", f.status === "attached" ? "font-mono text-fg-muted" : "text-fg-muted")}>{statusHint(f, MOCK_NOW)}</p>}
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
                             <span className={cn("inline-flex items-center gap-1 text-xs", f.public ? "text-primary" : "text-fg-muted")}>
@@ -209,6 +275,24 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
                   </tbody>
                 </table>
               </div>
+            )}
+            {rows.length > 0 && (
+              <nav aria-label="Halaman daftar berkas" className="flex items-center justify-between gap-2 text-[13px]">
+                <p className="text-xs text-fg-muted" aria-live="polite">
+                  Menampilkan <span className="font-mono text-fg">{paged.from}–{paged.to}</span> dari {rows.length}
+                </p>
+                <div className="flex items-center gap-1">
+                  <Button size="sm" disabled={paged.page <= 1} onClick={() => setPage(paged.page - 1)} aria-label="Halaman sebelumnya">
+                    <ChevronLeft /> Sebelumnya
+                  </Button>
+                  <span className="px-2 text-xs text-fg-muted">
+                    {paged.page} / {paged.pages}
+                  </span>
+                  <Button size="sm" disabled={paged.page >= paged.pages} onClick={() => setPage(paged.page + 1)} aria-label="Halaman berikutnya">
+                    Berikutnya <ChevronRight />
+                  </Button>
+                </div>
+              </nav>
             )}
           </div>
         </div>

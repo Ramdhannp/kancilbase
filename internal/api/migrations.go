@@ -151,7 +151,11 @@ func (s *Server) runMigrations(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	ran, err := migrate.UpChecked(r.Context(), s.Pool, migs, migrate.UpOptions{Confirm: body.Confirm, Force: body.Force})
+	opts := migrate.UpOptions{Confirm: body.Confirm, Force: body.Force, Via: migrate.ViaUI}
+	if id := s.identity(r); id.session != nil {
+		opts.Actor = migrate.Actor{Collection: id.session.Collection, ID: id.session.RecordID}
+	}
+	ran, err := migrate.UpChecked(r.Context(), s.Pool, migs, opts)
 	if err != nil {
 		s.handleError(w, r, err)
 		return

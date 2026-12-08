@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"path"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -71,13 +72,68 @@ func FromFS(fsys fs.FS, dir, prefix string) ([]Migration, error) {
 // ErrChecksumMismatch: file migrasi yang sudah dijalankan isinya berubah.
 var ErrChecksumMismatch = errors.New("checksum migrasi berbeda dengan yang tercatat di _migrations")
 
+// Via mencatat dari mana migrasi dijalankan (kolom applied_via).
+const (
+	ViaCLI    = "cli"    // kancil migrate up, atau kancil serve saat startup
+	ViaUI     = "ui"     // admin UI / API admin
+	ViaSystem = "system" // migrasi tabel sistem bawaan
+)
+
+// Actor siapa yang menjalankan migrasi lewat admin; kosong untuk CLI dan startup.
+type Actor struct {
+	Collection string
+	ID         string
+}
+
+// createMigrationsTable membuat tabel riwayat dan menambah kolom riwayat bila instalasi lama belum
+// punya: applied_via (cli/ui/system), duration_ms, pelaku (collection + id, tanpa FK karena tabel
+// tujuan dinamis), serta batas isian (checksum = SHA-256 hex, durasi tidak negatif). Constraint
+// checksum NOT VALID agar baris lama tidak dipindai. Urutan cek → kunci → cek ulang membuat
+// beberapa instance yang naik versi bersamaan tidak saling menabrak.
 const createMigrationsTable = `
 CREATE TABLE IF NOT EXISTS _migrations (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   file        text NOT NULL UNIQUE,
   checksum    text NOT NULL,
   applied_at  timestamptz NOT NULL DEFAULT now()
-)`
+);
+DO $kb$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = current_schema() AND table_name = '_migrations' AND column_name = 'applied_via') THEN
+    PERFORM pg_advisory_xact_lock(hashtext('kancil_migrations_history_schema'));
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = current_schema() AND table_name = '_migrations' AND column_name = 'applied_via') THEN
+      ALTER TABLE _migrations
+        ADD COLUMN applied_via text NOT NULL DEFAULT 'cli',
+        ADD COLUMN duration_ms integer,
+        ADD COLUMN applied_by_collection text,
+        ADD COLUMN applied_by_id uuid,
+        ADD CONSTRAINT _migrations_applied_via_check CHECK (applied_via IN ('cli', 'ui', 'system')),
+        ADD CONSTRAINT _migrations_duration_check CHECK (duration_ms IS NULL OR duration_ms >= 0),
+        ADD CONSTRAINT _migrations_actor_check CHECK ((applied_by_collection IS NULL) = (applied_by_id IS NULL)),
+        ADD CONSTRAINT _migrations_checksum_check CHECK (checksum ~ '^[0-9a-f]{64}$') NOT VALID;
+      UPDATE _migrations SET applied_via = 'system' WHERE file LIKE 'system/%';
+      CREATE INDEX IF NOT EXISTS _migrations_applied_at_idx ON _migrations (applied_at DESC, file);
+    END IF;
+  END IF;
+END
+$kb$`
+
+// recordSQL mencatat satu migrasi yang dijalankan.
+const recordSQL = `INSERT INTO _migrations (file, checksum, applied_via, duration_ms, applied_by_collection, applied_by_id)
+	VALUES ($1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, '')::uuid)`
+
+// via menentukan nilai applied_via: file sistem selalu "system".
+func viaFor(name, via string) string {
+	if strings.HasPrefix(name, "system/") {
+		return ViaSystem
+	}
+	if via == "" {
+		return ViaCLI
+	}
+	return via
+}
 
 // Applied mengembalikan peta nama file → checksum yang sudah dijalankan.
 func Applied(ctx context.Context, q interface {
@@ -120,6 +176,9 @@ type runOptions struct {
 	// locked dijalankan sekali setelah lock didapat, sebelum file apa pun.
 	locked func(ctx context.Context, conn *pgxpool.Conn) error
 	check  checkFunc
+	// via dan actor dicatat di riwayat (via kosong = cli).
+	via   string
+	actor Actor
 }
 
 func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts runOptions) ([]string, error) {
@@ -167,6 +226,7 @@ func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts runOptio
 		}
 		// Satu file = satu transaksi: DDL, metadata _collections, dan catatan _migrations
 		// berhasil bersama atau batal bersama, jadi file tidak pernah setengah jalan.
+		started := time.Now()
 		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 			if opts.check != nil {
 				if err := opts.check(ctx, tx, m, meta); err != nil {
@@ -184,7 +244,8 @@ func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts runOptio
 					return err
 				}
 			}
-			_, err := tx.Exec(ctx, `INSERT INTO _migrations (file, checksum) VALUES ($1, $2)`, m.Name, sum)
+			_, err := tx.Exec(ctx, recordSQL, m.Name, sum, viaFor(m.Name, opts.via),
+				int(time.Since(started).Milliseconds()), opts.actor.Collection, opts.actor.ID)
 			return err
 		}); err != nil {
 			return ran, fmt.Errorf("migrasi %s gagal (di-rollback): %w", m.Name, err)

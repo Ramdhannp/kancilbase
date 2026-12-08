@@ -56,6 +56,10 @@ type UpOptions struct {
 	Force bool
 	// LockTimeout: batas menunggu migrasi lain; 0 = DefaultLockTimeout, <0 = tanpa batas.
 	LockTimeout time.Duration
+	// Via asal eksekusi untuk riwayat (ViaCLI atau ViaUI; kosong = ViaCLI) dan Actor pelakunya
+	// bila lewat admin.
+	Via   string
+	Actor Actor
 }
 
 func (o UpOptions) confirmed(name string) bool {
@@ -94,6 +98,8 @@ func (o UpOptions) needsGuard(fp FilePreview) string {
 func UpChecked(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts UpOptions) ([]string, error) {
 	return up(ctx, pool, migs, runOptions{
 		lockTimeout: opts.LockTimeout,
+		via:         opts.Via,
+		actor:       opts.Actor,
 		// Pratinjau berjalan di bawah lock yang sama dengan eksekusi, jadi tidak ada migrasi
 		// lain yang bisa menyelip di antaranya.
 		locked: func(ctx context.Context, conn *pgxpool.Conn) error {

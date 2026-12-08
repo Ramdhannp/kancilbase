@@ -141,10 +141,21 @@ func TestUpdateField(t *testing.T) {
 		t.Errorf("expected rule warning, got %v", body["warnings"])
 	}
 
-	// Tipe tidak bisa diubah; field sistem tidak bisa diubah.
-	if code, _ := e.do("PATCH", "/api/admin/collections/posts/fields/view_count", map[string]any{"name": "view_count", "type": "text"}); code != 400 {
-		t.Errorf("type change: %d", code)
+	// Tipe hanya bisa diubah ke tipe yang kompatibel, dan konversi data butuh konfirmasi.
+	if code, _ := e.do("PATCH", "/api/admin/collections/posts/fields/view_count", map[string]any{"name": "view_count", "type": "bool"}); code != 400 {
+		t.Errorf("incompatible type change: %d", code)
 	}
+	if code, body := e.do("PATCH", "/api/admin/collections/posts/fields/view_count", map[string]any{"name": "view_count", "type": "text", "required": true}); code != 409 || body["data"].(map[string]any)["code"] != "confirmation_required" || !strings.Contains(body["message"].(string), "mengubah data") {
+		t.Errorf("unconfirmed type change: %d %v", code, body)
+	}
+	code, body = e.do("PATCH", "/api/admin/collections/posts/fields/view_count?confirm=posts", map[string]any{"name": "view_count", "type": "text", "required": true})
+	if code != 200 {
+		t.Fatalf("confirmed type change: %d %v", code, body)
+	}
+	if exists, nullable := e.columnNullable("posts", "view_count"); !exists || nullable {
+		t.Errorf("after type change view_count exists=%v nullable=%v", exists, nullable)
+	}
+	// Field sistem tidak bisa diubah.
 	if code, _ := e.do("PATCH", "/api/admin/collections/posts/fields/created_at", map[string]any{"name": "dibuat"}); code != 409 {
 		t.Errorf("system field: %d", code)
 	}

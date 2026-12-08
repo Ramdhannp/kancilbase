@@ -1,5 +1,6 @@
 // Aturan & helper collection yang dipakai form (validasi nama, field bawaan, pratinjau DDL).
 import type { Collection, CollectionType, Field, FieldType, Rules } from "@/data/types";
+import { alterTypeSql } from "@/lib/fieldType";
 
 export const NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
 export const NAME_MAX = 63; // batas identifier Postgres
@@ -73,6 +74,15 @@ export function renameTableSql(from: string, to: string): string {
   return `ALTER TABLE ${q(from)} RENAME TO ${q(to)};`;
 }
 
+export function dropTableSql(name: string): string {
+  return `DROP TABLE ${q(name)};`;
+}
+
+/** Field relation di collection lain yang menunjuk ke `name` (mencegah DROP TABLE karena foreign key). */
+export function incomingRelations(name: string, collections: Collection[]): { collection: string; field: string }[] {
+  return collections.flatMap((c) => (c.name === name ? [] : c.fields.filter((f) => f.type === "relation" && f.relationTo === name).map((f) => ({ collection: c.name, field: f.name }))));
+}
+
 // ---- Field ----
 
 export const FIELD_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
@@ -96,13 +106,15 @@ export function dropColumnSql(table: string, column: string): string {
   return `ALTER TABLE ${q(table)} DROP COLUMN ${q(column)};`;
 }
 
-/** SQL untuk mengubah field yang sudah ada (tipe tidak bisa diubah). */
+/** SQL untuk mengubah field yang sudah ada (nama, tipe yang aman, wajib). */
 export function alterColumnSql(table: string, before: Field, after: Field): string {
   const lines: string[] = [];
   if (before.name !== after.name) {
     lines.push(`ALTER TABLE ${q(table)} RENAME COLUMN ${q(before.name)} TO ${q(after.name)};`);
   }
-  if (!!before.required !== !!after.required && after.type !== "bool") {
+  if (before.type !== after.type) lines.push(...alterTypeSql(table, after.name, before.type, after.type));
+  const wasRequired = !!before.required && before.type !== "bool";
+  if (wasRequired !== !!after.required && after.type !== "bool") {
     lines.push(`ALTER TABLE ${q(table)} ALTER COLUMN ${q(after.name)} ${after.required ? "SET" : "DROP"} NOT NULL;`);
   }
   if (lines.length === 0) {

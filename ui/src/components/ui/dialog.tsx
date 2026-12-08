@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode, type SyntheticEvent } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -6,6 +6,8 @@ import { cn } from "@/lib/utils";
 interface DialogProps {
   open: boolean;
   onClose: () => void;
+  /** Escape ditekan; panggil e.preventDefault() untuk menahan dialog tetap terbuka. */
+  onCancel?: (e: SyntheticEvent<HTMLDialogElement>) => void;
   labelledBy: string;
   /** center = modal di tengah; sheet = panel dari kanan (untuk form panjang). */
   variant?: "center" | "sheet";
@@ -14,7 +16,7 @@ interface DialogProps {
 }
 
 /** Dialog native (<dialog>) yang mengikuti prop `open`; Escape & klik latar menutup. */
-export function Dialog({ open, onClose, labelledBy, variant = "center", className, children }: DialogProps) {
+export function Dialog({ open, onClose, onCancel, labelledBy, variant = "center", className, children }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -28,6 +30,7 @@ export function Dialog({ open, onClose, labelledBy, variant = "center", classNam
     <dialog
       ref={ref}
       onClose={onClose}
+      onCancel={onCancel}
       onClick={(e) => e.target === ref.current && onClose()}
       aria-labelledby={labelledBy}
       className={cn(

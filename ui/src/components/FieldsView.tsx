@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { FieldTypeIcon } from "@/components/FieldTypeIcon";
 import { FieldFormDialog, type FieldFormMode } from "@/components/FieldFormDialog";
 import { DeleteFieldDialog } from "@/components/DeleteFieldDialog";
+import { convertValue } from "@/lib/fieldType";
 
 interface FieldsViewProps {
   collection: Collection;
@@ -56,9 +57,15 @@ export function FieldsView({ collection, collections, onChange, onNotice, schema
       onChange({
         ...collection,
         fields: collection.fields.map((f) => (f.name === before.name ? field : f)),
-        records: collection.records.map((r) => renameKey(r, before.name, field.name)),
+        records: collection.records.map((r) => {
+          const renamed = renameKey(r, before.name, field.name);
+          if (before.type === field.type) return renamed;
+          // Tipe berubah: nilai dikonversi seperti USING di ALTER COLUMN (form sudah memblokir nilai yang gagal).
+          const c = convertValue(renamed[field.name], before.type, field.type, field.options);
+          return { ...renamed, [field.name]: c.ok ? c.value : null };
+        }),
       });
-      onNotice(`Field ${field.name} diperbarui.`);
+      onNotice(before.type !== field.type ? `Field ${field.name} diubah ke tipe ${field.type}.` : `Field ${field.name} diperbarui.`);
     }
     setFormMode(null);
   }

@@ -144,9 +144,11 @@ interface FilterSortControlsProps {
   sort: string;
   onFilterChange: (v: string) => void;
   onSortChange: (v: string) => void;
+  /** Sembunyikan bagian sort (mis. di grid record yang mengurutkan lewat header kolom). */
+  showSort?: boolean;
 }
 
-export function FilterSortControls({ collection, filter, sort, onFilterChange, onSortChange }: FilterSortControlsProps) {
+export function FilterSortControls({ collection, filter, sort, onFilterChange, onSortChange, showSort = true }: FilterSortControlsProps) {
   const fields = collection.fields.filter((f) => !f.hidden);
   const parsed = fromFilter(fields, filter);
   const [manual, setManual] = useState(parsed === null);
@@ -283,6 +285,7 @@ export function FilterSortControls({ collection, filter, sort, onFilterChange, o
       </section>
 
       {/* Sort */}
+      {showSort && (
       <section aria-labelledby="sort-heading" className="space-y-2">
         <div className="flex items-center gap-2">
           <ArrowDownWideNarrow className="size-4 text-fg-muted" aria-hidden="true" />
@@ -335,6 +338,7 @@ export function FilterSortControls({ collection, filter, sort, onFilterChange, o
           </li>
         </ul>
       </section>
+      )}
     </div>
   );
 }

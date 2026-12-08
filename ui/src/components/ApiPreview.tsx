@@ -6,7 +6,26 @@ import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/A
 import { BASE_URL, buildEndpoints, LIST_PARAMS, ruleAccess, type Endpoint } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
+type SnippetLang = "curl" | "fetch" | "sdk";
+
+const SNIPPETS: { id: SnippetLang; label: string; title: string }[] = [
+  { id: "curl", label: "curl", title: "curl" },
+  { id: "fetch", label: "fetch", title: "JavaScript fetch" },
+  { id: "sdk", label: "JS SDK", title: "JS SDK (v0.5)" },
+];
+
+const LANG_KEY = "kb_api_snippet_lang";
+
 export function ApiPreview({ collection }: { collection: Collection }) {
+  // Bahasa contoh diingat antar collection & kunjungan.
+  const [lang, setLangState] = useState<SnippetLang>(() => {
+    const v = localStorage.getItem(LANG_KEY);
+    return v === "fetch" || v === "sdk" ? v : "curl";
+  });
+  const setLang = (v: SnippetLang) => {
+    setLangState(v);
+    localStorage.setItem(LANG_KEY, v);
+  };
   const endpoints = useMemo(() => buildEndpoints(collection), [collection]);
   const [activeId, setActiveId] = useState(endpoints[0].id);
   const active: Endpoint = endpoints.find((e) => e.id === activeId) ?? endpoints[0];
@@ -74,7 +93,39 @@ export function ApiPreview({ collection }: { collection: Collection }) {
             </p>
           )}
 
-          <CodeBlock title="Request · curl" code={active.curl} copy wrap />
+          <div className="space-y-2">
+            <div role="tablist" aria-label="Bahasa contoh request" className="inline-flex rounded-md border border-border bg-surface-muted p-0.5">
+              {SNIPPETS.map((sn) => (
+                <button
+                  key={sn.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={lang === sn.id}
+                  aria-controls="api-snippet"
+                  onClick={() => setLang(sn.id)}
+                  className={cn(
+                    "rounded-sm px-2.5 py-1 text-xs font-medium",
+                    lang === sn.id ? "bg-surface text-fg shadow-sm" : "text-fg-muted hover:text-fg",
+                  )}
+                >
+                  {sn.label}
+                </button>
+              ))}
+            </div>
+            <div id="api-snippet" role="tabpanel">
+              <CodeBlock
+                title={`Request · ${SNIPPETS.find((sn) => sn.id === lang)!.title}`}
+                code={active[lang]}
+                copy
+                wrap={lang === "curl"}
+              />
+            </div>
+            {lang === "sdk" && (
+              <p className="text-xs text-fg-muted">
+                JS SDK <span className="font-mono">kancilbase</span> rilis di v0.5 (npm). Sampai saat itu, pakai fetch atau curl.
+              </p>
+            )}
+          </div>
 
           {active.id === "list" && (
             <div className="overflow-x-auto rounded-lg border border-border bg-surface">

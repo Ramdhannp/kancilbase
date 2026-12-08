@@ -123,14 +123,17 @@ func DropColumnSQL(table, column string) []string {
 	return []string{"ALTER TABLE " + Ident(table) + " DROP COLUMN " + Ident(column)}
 }
 
-// AlterColumnSQL mengubah field yang sudah ada. Tipe tidak bisa diubah; yang berubah
-// hanya nama dan NOT NULL. Kosong bila perubahannya cuma di metadata.
+// AlterColumnSQL mengubah field yang sudah ada: nama, tipe (hanya konversi yang lolos
+// ValidateTypeChange, lihat AlterTypeSQL), dan NOT NULL. Kosong bila perubahannya cuma di metadata.
 func AlterColumnSQL(table string, before, after Field) []string {
 	var stmts []string
 	if before.Name != after.Name {
 		stmts = append(stmts, "ALTER TABLE "+Ident(table)+" RENAME COLUMN "+Ident(before.Name)+" TO "+Ident(after.Name))
 	}
-	if before.Required != after.Required && after.Type != FieldBool {
+	stmts = append(stmts, AlterTypeSQL(table, after.Name, before.Type, after.Type)...)
+	// Kolom bool selalu NOT NULL tanpa flag required; AlterTypeSQL sudah melepasnya saat keluar dari bool.
+	wasRequired := before.Required && before.Type != FieldBool
+	if wasRequired != after.Required && after.Type != FieldBool {
 		action := "DROP"
 		if after.Required {
 			action = "SET"

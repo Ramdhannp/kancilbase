@@ -828,6 +828,13 @@ func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, b
 		if err := s.syncUpdated(ctx, tx, c, id, values, oldFiles); err != nil {
 			return err
 		}
+		// Ganti password mencabut sesi lain di transaksi yang sama: pemilik lama (atau pencuri
+		// token) tidak bisa terus memakai refresh token lama.
+		if _, changed := values["password_hash"]; changed && c.Type == schema.TypeAuth {
+			if _, err := auth.RevokeAll(ctx, tx, c.Name, id, sessionFrom(ctx), auth.RevokePasswordChanged, time.Now()); err != nil {
+				return err
+			}
+		}
 		return emit(ctx, tx, c, EventUpdate, rec)
 	})
 	if err != nil {

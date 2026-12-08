@@ -178,6 +178,7 @@ func TestOAuthUsersGitHub(t *testing.T) {
 	e := newJWTEnv(t)
 	f := newFakeProvider(t)
 	configureOAuth(e, f)
+	openUsersSignup(e)
 	f.profiles["gh"] = map[string]any{"id": 42, "login": "rani", "name": "Rani Dev"}
 	f.emails["gh"] = []map[string]any{{"email": "lain@contoh.id", "primary": false, "verified": true}, {"email": "rani.dev@contoh.id", "primary": true, "verified": true}}
 

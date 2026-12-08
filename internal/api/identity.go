@@ -19,6 +19,8 @@ type identity struct {
 	email     string
 	// record pengguna (collection auth) lengkap untuk @request.auth.*; tidak dikirim ke klien.
 	record map[string]any
+	// session sesi yang dipakai token ini (superuser maupun pengguna); nil untuk anonim.
+	session *auth.Session
 	// err token ada tetapi tidak berlaku. reason: "invalid" | "expired" | "revoked".
 	err    error
 	reason string
@@ -83,7 +85,7 @@ func (s *Server) resolveIdentity(r *http.Request) identity {
 			return identity{err: err, reason: "revoked"}
 		}
 		email, _ := rec["email"].(string)
-		return identity{superuser: sess, email: email}
+		return identity{superuser: sess, session: sess, email: email}
 	}
 	c, err := s.Collections.Lookup(ctx, sess.Collection)
 	if err != nil || c.Type != schema.TypeAuth {
@@ -97,7 +99,15 @@ func (s *Server) resolveIdentity(r *http.Request) identity {
 		return identity{err: auth.ErrSessionNotFound, reason: "revoked"}
 	}
 	rec["collectionName"] = c.Name
-	return identity{record: rec}
+	return identity{record: rec, session: sess}
+}
+
+// sessionID id sesi pemanggil ("" untuk anonim atau bila identitas bukan dari token).
+func (s *Server) sessionID(r *http.Request) string {
+	if id := s.identity(r); id.session != nil {
+		return id.session.ID
+	}
+	return ""
 }
 
 // unauthorized membalas 401 dengan data.reason bila token ada tetapi tidak berlaku, supaya klien

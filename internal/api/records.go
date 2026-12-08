@@ -262,6 +262,9 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
+	if c.Type == schema.TypeAuth {
+		s.queueVerification(r, c, rec)
+	}
 	rec, err = s.Records.Shape(r.Context(), c, rec, fields, expand, s.expander(r))
 	if err != nil {
 		s.handleError(w, r, err)
@@ -371,6 +374,7 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 func (s *Server) hookCtx(r *http.Request) context.Context {
 	ctx := hooks.WithMeta(r.Context(), hooks.RequestMeta{RequestID: requestID(r), Actor: s.actorLabel(r)})
 	ctx = files.WithActor(ctx, s.uploader(r))
+	ctx = records.WithSession(ctx, s.sessionID(r))
 	return records.WithAuth(ctx, s.authRecord(r))
 }
 

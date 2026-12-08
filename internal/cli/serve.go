@@ -23,6 +23,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/devpg"
 	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
+	"github.com/Ramdhannp/kancilbase/internal/mailer"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/storage"
@@ -158,6 +159,8 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	svc := &collections.Service{Pool: pool, Env: cfg.Env, Migrations: cfg.Generator(), Logger: log}
 	rec := &records.Service{Pool: pool}
 	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL}
+	// Setelan SMTP non-rahasia ada di _settings (admin UI); kredensial hanya dari environment.
+	srv.SMTPCredentials = mailer.Credentials{Username: a.env(mailer.EnvUsername), Password: a.env(mailer.EnvPassword)}
 
 	storageDir := f.storageDir
 	if !filepath.IsAbs(storageDir) {
@@ -253,6 +256,13 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	defer done()
 	if err := hs.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	// Email yang sudah diterima (reset/verifikasi) diberi kesempatan terkirim sebelum pool ditutup.
+	mailDone := make(chan struct{})
+	go func() { srv.WaitMail(); close(mailDone) }()
+	select {
+	case <-mailDone:
+	case <-shutdown.Done():
 	}
 	return nil
 }

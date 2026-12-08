@@ -22,6 +22,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
+	"github.com/Ramdhannp/kancilbase/internal/mailer"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/realtime"
 	"github.com/Ramdhannp/kancilbase/internal/records"
@@ -83,6 +84,18 @@ type Server struct {
 	// UploadLimiter pembatas laju upload per pengguna (nil = bawaan 30 per menit, per instance).
 	UploadLimiter     *auth.LoginLimiter
 	uploadLimiterOnce sync.Once
+	// Mailer pengirim email (nil = SMTP dengan SMTPCredentials). Setelan SMTP dibaca dari _settings.
+	Mailer mailer.Sender
+	// SMTPCredentials dari environment (KANCIL_SMTP_USERNAME/PASSWORD); tidak pernah dikirim ke klien.
+	SMTPCredentials mailer.Credentials
+	// MailLimiter dan MailIPLimiter pembatas permintaan email per alamat dan per IP (nil = bawaan:
+	// 3 dan 10 per 15 menit, per instance).
+	MailLimiter, MailIPLimiter *auth.LoginLimiter
+	mailLimiterOnce            sync.Once
+	mailWG                     sync.WaitGroup
+	// TestMailLimiter pembatas tombol "kirim email tes" (nil = 1 per 10 detik per IP).
+	TestMailLimiter *auth.LoginLimiter
+	testLimiterOnce sync.Once
 	// HTTPClient untuk memanggil provider OAuth2 (nil = klien bawaan, timeout 10 detik).
 	HTTPClient *http.Client
 }
@@ -176,6 +189,14 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
 	admin.HandleFunc("GET /api/admin/collections/{id}/fields/{field}/options", s.fieldOptions)
+	admin.HandleFunc("GET /api/admin/settings/email", s.getEmailSettings)
+	admin.HandleFunc("PATCH /api/admin/settings/email", s.updateEmailSettings)
+	admin.HandleFunc("POST /api/admin/settings/email/test", s.sendTestEmail)
+	admin.HandleFunc("GET /api/admin/superusers", s.listSuperusers)
+	admin.HandleFunc("POST /api/admin/superusers", s.createSuperuser)
+	admin.HandleFunc("DELETE /api/admin/superusers/{id}", s.deleteSuperuser)
+	admin.HandleFunc("GET /api/admin/sessions", s.adminListSessions)
+	admin.HandleFunc("DELETE /api/admin/sessions/{id}", s.adminRevokeSession)
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
 	admin.HandleFunc("POST /api/admin/hooks/reload", s.reloadHooks)
 	admin.HandleFunc("GET /api/admin/hooks/logs", s.hookLogs)
@@ -192,6 +213,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-refresh", s.authRefresh)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-logout", s.authLogout)
 	mux.HandleFunc("GET "+collectionPrefix+"/auth-methods", s.authMethods)
+	mux.HandleFunc("POST "+collectionPrefix+"/request-verification", s.requestVerification)
+	mux.HandleFunc("POST "+collectionPrefix+"/confirm-verification", s.confirmVerification)
+	mux.HandleFunc("POST "+collectionPrefix+"/request-password-reset", s.requestPasswordReset)
+	mux.HandleFunc("POST "+collectionPrefix+"/confirm-password-reset", s.confirmPasswordReset)
+	mux.HandleFunc("POST "+collectionPrefix+"/inspect-token", s.inspectToken)
+	mux.HandleFunc("GET "+collectionPrefix+"/sessions", s.listOwnSessions)
+	mux.HandleFunc("DELETE "+collectionPrefix+"/sessions", s.revokeOtherSessions)
+	mux.HandleFunc("DELETE "+collectionPrefix+"/sessions/{id}", s.revokeOwnSession)
 	mux.HandleFunc("GET "+collectionPrefix+"/auth-with-oauth2/{provider}", s.oauthStart)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-with-oauth2-code", s.oauthExchangeCode)
 	mux.HandleFunc("GET "+oauthCallbackPath, s.oauthCallback)

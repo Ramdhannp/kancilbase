@@ -140,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 
 	admin := http.NewServeMux()
 	admin.HandleFunc("GET /api/admin/collections", s.listCollections)
+	admin.HandleFunc("GET /api/admin/registry", s.registry)
 	admin.HandleFunc("POST /api/admin/collections", s.createCollection)
 	admin.HandleFunc("GET /api/admin/collections/{id}", s.getCollection)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}", s.updateCollection)

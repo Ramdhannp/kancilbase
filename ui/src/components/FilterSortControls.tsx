@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { RelationPicker } from "@/components/RelationPicker";
+import { quote as quoteString } from "@/lib/search";
 
 // --- filter -----------------------------------------------------------------------------
 
@@ -55,7 +56,7 @@ let condKey = 1;
 function quote(f: Field | undefined, v: string): string {
   if (f?.type === "number" && v.trim() !== "" && Number.isFinite(Number(v))) return v.trim();
   if (f?.type === "bool") return v === "true" ? "true" : "false";
-  return v.includes("'") ? `"${v.replace(/"/g, "")}"` : `'${v}'`;
+  return quoteString(v);
 }
 
 /** Pesan bila nilai kondisi tidak cocok dengan tipe field (kondisi itu tidak ikut dikirim). */
@@ -101,7 +102,7 @@ function fromFilter(fields: Field[], filter: string): { conds: Condition[]; join
       conds.push({ key: condKey++, field: m[1], op: m[2] === "=" ? "empty" : "filled", value: "" });
       continue;
     }
-    const value = /^'.*'$|^".*"$/.test(raw) ? raw.slice(1, -1) : raw;
+    const value = /^'.*'$|^".*"$/.test(raw) ? raw.slice(1, -1).replace(/\\(.)/g, "$1") : raw;
     conds.push({ key: condKey++, field: m[1], op: m[2] as Op, value });
   }
   return { conds, join };

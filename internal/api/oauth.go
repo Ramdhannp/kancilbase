@@ -11,8 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Ramdhannp/kancilbase/internal/auth"
+	"github.com/Ramdhannp/kancilbase/internal/filter"
 	"github.com/Ramdhannp/kancilbase/internal/mailer"
 	"github.com/Ramdhannp/kancilbase/internal/records"
+	"github.com/Ramdhannp/kancilbase/internal/rules"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
@@ -156,7 +158,7 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	prof, err := auth.OAuthExchange(ctx, s.httpClient(), auth.OAuthProviders[st.Provider], client, q.Get("code"), st.Verifier, s.oauthRedirectURI(r))
 	if err == nil {
 		var id string
-		if id, err = s.oauthAccount(ctx, st.Collection, prof); err == nil {
+		if id, err = s.oauthAccount(r, st.Collection, prof); err == nil {
 			var code string
 			if code, err = auth.NewOAuthCode(ctx, s.Pool, st.Collection, id, now); err == nil {
 				http.Redirect(w, r, withQuery(target, url.Values{"oauth_code": {code}, "provider": {st.Provider}}), http.StatusFound)
@@ -178,8 +180,14 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 
 // oauthAccount record yang dipakai untuk profil provider. Email harus terverifikasi di provider.
 //   - _superusers: hanya superuser yang sudah ada dengan email itu; tidak pernah dibuat otomatis.
-//   - collection auth: pengguna dengan email itu (ditandai verified), atau dibuat baru.
-func (s *Server) oauthAccount(ctx context.Context, collection string, prof *auth.OAuthProfile) (string, error) {
+//   - collection auth: pengguna dengan email itu, atau dibuat baru bila rule create mengizinkan
+//     pendaftaran anonim (sama seperti POST records); bila tidak, signup_closed.
+//
+// Akun lama yang belum terverifikasi tidak dipercaya begitu saja: pemegang password lamanya bisa
+// saja orang yang mendaftar lebih dulu dengan email korban. Saat tertaut ke login OAuth2, password
+// lamanya diganti acak, sesi dan tokennya dicabut, baru ditandai terverifikasi.
+func (s *Server) oauthAccount(r *http.Request, collection string, prof *auth.OAuthProfile) (string, error) {
+	ctx := r.Context()
 	email := strings.ToLower(strings.TrimSpace(prof.Email))
 	if email == "" || !prof.Verified {
 		return "", &auth.OAuthError{Code: auth.OAuthEmailUnverified, Message: "Email akun provider belum terverifikasi."}
@@ -204,15 +212,26 @@ func (s *Server) oauthAccount(ctx context.Context, collection string, prof *auth
 		return "", err
 	}
 	if acc != nil {
-		_, err := s.Pool.Exec(ctx, `UPDATE `+schema.Ident(c.Name)+` SET verified = true WHERE id = $1 AND NOT verified`, acc.id)
-		return acc.id, err
+		return acc.id, s.adoptOAuthAccount(ctx, c, acc.id)
 	}
-	body := map[string]any{"email": email, "password": "oauth-" + auth.RandomToken(), "verified": true}
+	pw := "oauth-" + auth.RandomToken()
+	body := map[string]any{"email": email, "password": pw, "passwordConfirm": pw}
 	if _, has := c.Field("name"); has && prof.Name != "" {
 		body["name"] = prof.Name
 	}
-	rec, err := s.Records.Create(ctx, c, body, true, records.All)
-	if err != nil {
+	closed := &auth.OAuthError{Code: auth.OAuthSignupClosed, Message: "Pendaftaran akun baru ditutup. Minta admin membuatkan akun."}
+	var args filter.Args
+	res := s.rule(r, c, c.Rules.Create, body, &args)
+	if res.Verdict == rules.NeedsLogin || res.Verdict == rules.Deny {
+		return "", closed
+	}
+	rec, err := s.Records.Create(s.hookCtx(r), c, body, false, records.Cond{SQL: res.SQL, Args: args.Values})
+	var fe records.FieldErrors
+	switch {
+	case errors.Is(err, records.ErrForbidden), errors.As(err, &fe) && fe["email"] == "":
+		// Ditolak rule bersyarat, atau ada isian wajib lain yang tidak bisa diisi dari profil.
+		return "", closed
+	case err != nil:
 		// Balapan dua callback untuk email yang sama: pakai yang sudah dibuat.
 		if acc, ferr := s.findAccount(ctx, c, email); ferr == nil && acc != nil {
 			return acc.id, nil
@@ -220,7 +239,36 @@ func (s *Server) oauthAccount(ctx context.Context, collection string, prof *auth
 		return "", err
 	}
 	id, _ := rec["id"].(string)
-	return id, nil
+	// Email sudah dibuktikan provider; verified tidak bisa diisi pemanggil biasa, jadi ditandai langsung.
+	_, err = s.Pool.Exec(ctx, `UPDATE `+schema.Ident(c.Name)+` SET verified = true WHERE id::text = $1`, id)
+	return id, err
+}
+
+// adoptOAuthAccount menandai akun yang sudah ada sebagai terverifikasi. Untuk akun yang belum
+// terverifikasi, kredensial lamanya dihapus lebih dulu (lihat oauthAccount).
+func (s *Server) adoptOAuthAccount(ctx context.Context, c *schema.Collection, id string) error {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		var verified bool
+		if err := tx.QueryRow(ctx, `SELECT verified FROM `+schema.Ident(c.Name)+` WHERE id::text = $1 FOR UPDATE`, id).Scan(&verified); err != nil {
+			return err
+		}
+		if verified {
+			return nil
+		}
+		hash, err := auth.HashPassword("oauth-" + auth.RandomToken())
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE `+schema.Ident(c.Name)+` SET verified = true, password_hash = $2, updated_at = now() WHERE id::text = $1`, id, hash); err != nil {
+			return err
+		}
+		now := time.Now()
+		if _, err := auth.RevokeAll(ctx, tx, c.Name, id, "", auth.RevokePasswordChanged, now); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE _auth_tokens SET used_at = $3 WHERE collection = $1 AND record_id::text = $2 AND used_at IS NULL`, c.Name, id, now)
+		return err
+	})
 }
 
 // POST /api/collections/{collection}/auth-with-oauth2-code  { code }

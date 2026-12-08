@@ -82,20 +82,22 @@ type Uploader struct {
 
 // File adalah satu baris _files yang dikembalikan ke pemanggil.
 type File struct {
-	ID                   string    `json:"id"`
-	Name                 string    `json:"name"`
-	MimeType             string    `json:"mimeType"`
-	Size                 int64     `json:"size"`
-	SHA256               string    `json:"sha256,omitempty"`
-	Status               string    `json:"status"`
-	Collection           string    `json:"collection"`
-	Field                string    `json:"field"`
-	Public               bool      `json:"public"`
-	CreatedAt            time.Time `json:"createdAt"`
-	Driver               string    `json:"-"`
-	StoredName           string    `json:"-"`
-	UploadedByCollection string    `json:"-"`
-	UploadedByID         string    `json:"-"`
+	ID                   string     `json:"id"`
+	Name                 string     `json:"name"`
+	MimeType             string     `json:"mimeType"`
+	Size                 int64      `json:"size"`
+	SHA256               string     `json:"sha256,omitempty"`
+	Status               string     `json:"status"`
+	Collection           string     `json:"collection"`
+	Field                string     `json:"field"`
+	Public               bool       `json:"public"`
+	CreatedAt            time.Time  `json:"createdAt"`
+	Driver               string     `json:"-"`
+	StorageKey           string     `json:"-"`
+	AttachedAt           *time.Time `json:"-"`
+	StoredName           string     `json:"-"`
+	UploadedByCollection string     `json:"-"`
+	UploadedByID         string     `json:"-"`
 }
 
 // Service menulis berkas ke driver dan mencatat metadatanya.
@@ -107,6 +109,10 @@ type Service struct {
 	// PendingTTL 0 = DefaultPendingTTL. Berkas pending yang lebih tua tidak dihitung ke kuota
 	// (menunggu dibersihkan job), supaya keterlambatan job tidak mengunci pengguna.
 	PendingTTL time.Duration
+	// Signer membuat dan memeriksa token URL berkas (nil = diturunkan dari secret JWT oleh lapisan API).
+	Signer *Signer
+	// SignedTTL umur token URL berkas (0 = DefaultSignedTTL, maksimum MaxSignedTTL).
+	SignedTTL time.Duration
 }
 
 // UploadParams adalah tujuan dan batas satu upload.

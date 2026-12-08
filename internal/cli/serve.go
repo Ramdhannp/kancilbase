@@ -158,6 +158,15 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 		return err
 	}
 	srv.Files = &files.Service{Pool: pool, Storage: drivers}
+	// Kunci URL berkas bertanda tangan hanya dari environment (PRD NFR): bila kosong, diturunkan dari
+	// secret JWT bersama sehingga semua instance tetap memakai kunci yang sama.
+	if key := a.env("KANCIL_FILE_SECRET"); key != "" {
+		signer, err := files.NewSigner([]byte(key))
+		if err != nil {
+			return fmt.Errorf("KANCIL_FILE_SECRET: %w", err)
+		}
+		srv.Files.Signer = signer
+	}
 	rec.Files = srv.Files
 
 	hooksDir := f.hooksDir

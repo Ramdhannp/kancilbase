@@ -50,10 +50,11 @@ func (s *Server) uploadLimiter() *auth.LoginLimiter {
 
 func (s *Server) registerFileRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/files", s.authenticated(s.uploadFile))
-	mux.HandleFunc("/api/files", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Allow", "POST")
-		writeError(w, http.StatusMethodNotAllowed, "Method "+r.Method+" tidak didukung di endpoint ini.", map[string]any{"allow": []string{"POST"}})
-	})
+	mux.HandleFunc("/api/files", methodNotAllowed("POST"))
+	mux.HandleFunc("GET /api/files/{id}", s.authenticated(s.serveFile))
+	mux.HandleFunc("/api/files/{id}", methodNotAllowed("GET", "HEAD"))
+	mux.HandleFunc("GET /api/files/{id}/url", s.authenticated(s.fileURL))
+	mux.HandleFunc("/api/files/{id}/url", methodNotAllowed("GET", "HEAD"))
 }
 
 // uploader mengubah identitas request menjadi pengunggah. Superuser dari token memiliki id sesi

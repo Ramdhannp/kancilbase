@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { ruleAccess, type Access } from "@/lib/api";
 import { lockStatus, publicAccess } from "@/lib/lock";
 import { cn } from "@/lib/utils";
+import { RuleHistory } from "@/components/RuleHistory";
 
 const OPS: { id: RuleOperation; label: string; write: boolean }[] = [
   { id: "list", label: "list", write: false },
@@ -30,13 +31,29 @@ export const rulesHref = (collection: string) => `#/collections/${encodeURICompo
 /** Operasi tulis yang @public (tanpa pendaftaran akun di collection auth). */
 const riskyOps = (c: Collection): RuleOperation[] => publicAccess(c).write;
 
+export type RulesView = "summary" | "history";
+
+/** `#/rules` → ringkasan, `#/rules/riwayat[/<collection>]` → riwayat perubahan. */
+export function rulesViewFromHash(hash: string): { view: RulesView; collection?: string } {
+  const m = /^#\/rules\/riwayat(?:\/([^/?]+))?/.exec(hash);
+  if (!m) return { view: "summary" };
+  try {
+    return { view: "history", collection: m[1] ? decodeURIComponent(m[1]) : undefined };
+  } catch {
+    return { view: "history" };
+  }
+}
+
 interface RulesPageProps {
   collections: Collection[];
   logs: RuleLogEntry[];
+  view: RulesView;
+  historyCollection?: string;
+  onRestore: (entry: RuleLogEntry) => void;
   onOpenMenu: () => void;
 }
 
-export function RulesPage({ collections, logs, onOpenMenu }: RulesPageProps) {
+export function RulesPage({ collections, logs, view, historyCollection, onRestore, onOpenMenu }: RulesPageProps) {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<Kind | "risky" | null>(null);
   const [showSystem, setShowSystem] = useState(false);
@@ -71,8 +88,30 @@ export function RulesPage({ collections, logs, onOpenMenu }: RulesPageProps) {
           data tiruan
         </Badge>
       </header>
+      <nav aria-label="Bagian Aturan Akses" className="flex gap-1 border-b border-border bg-surface px-4">
+        {(
+          [
+            { id: "summary", label: "Ringkasan", href: "#/rules" },
+            { id: "history", label: `Riwayat perubahan (${logs.length})`, href: "#/rules/riwayat" },
+          ] as const
+        ).map((t) => (
+          <a
+            key={t.id}
+            href={t.href}
+            aria-current={view === t.id ? "page" : undefined}
+            className={cn("border-b-2 px-3 py-2 text-[13px] font-medium", view === t.id ? "border-primary text-primary" : "border-transparent text-fg-muted hover:text-fg")}
+          >
+            {t.label}
+          </a>
+        ))}
+      </nav>
 
       <div className="min-h-0 flex-1 overflow-auto p-4">
+        {view === "history" ? (
+          <div className="mx-auto max-w-5xl">
+            <RuleHistory key={historyCollection ?? "all"} collections={collections} logs={logs} initialCollection={historyCollection} onRestore={onRestore} />
+          </div>
+        ) : (
         <div className="mx-auto max-w-7xl space-y-4">
           <p className="max-w-3xl text-[13px] text-fg-muted">
             Setiap collection punya lima rule: <span className="font-mono">list</span>, <span className="font-mono">view</span>, <span className="font-mono">create</span>,{" "}
@@ -225,6 +264,9 @@ export function RulesPage({ collections, logs, onOpenMenu }: RulesPageProps) {
               <h2 id="rule-log-heading" className="flex items-center gap-1.5 border-b border-border px-3 py-2.5 text-sm font-semibold">
                 <History className="size-4 text-fg-muted" aria-hidden="true" />
                 Perubahan terbaru
+                <a href="#/rules/riwayat" className="ml-auto text-xs font-medium text-primary hover:underline">
+                  Semua
+                </a>
               </h2>
               {recent.length === 0 ? (
                 <p className="px-3 py-6 text-center text-xs text-fg-muted">Belum ada perubahan rule.</p>
@@ -253,6 +295,7 @@ export function RulesPage({ collections, logs, onOpenMenu }: RulesPageProps) {
             </section>
           </div>
         </div>
+        )}
       </div>
     </main>
   );

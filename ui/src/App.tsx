@@ -5,7 +5,7 @@ import { migrations as initialMigrations, type Migration } from "@/data/migratio
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
-import { RulesPage } from "@/components/RulesPage";
+import { RulesPage, rulesViewFromHash } from "@/components/RulesPage";
 import { PublicBadge } from "@/components/PublicMarker";
 import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
@@ -131,6 +131,7 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [session]);
   const [page, setPage] = useState<Page>(pageFromHash);
+  const [rulesView, setRulesView] = useState(() => rulesViewFromHash(window.location.hash));
   const collectionsRef = useRef(collections);
   collectionsRef.current = collections;
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
@@ -148,6 +149,7 @@ export default function App() {
       setPage(pageFromHash());
       setMigrationsView(viewFromHash());
       setHooksView(hooksViewFromHash());
+      setRulesView(rulesViewFromHash(window.location.hash));
       const link = collectionLinkFromHash();
       if (link.name) {
         const c = collectionsRef.current.find((x) => x.name === link.name);
@@ -160,6 +162,19 @@ export default function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  /** Pulihkan satu rule ke nilai sebelum entri riwayat; dicatat sebagai perubahan baru (_logs). */
+  function restoreRule(entry: RuleLogEntry) {
+    const target = collections.find((c) => c.id === entry.collectionId);
+    if (!target) return;
+    const at = new Date().toISOString();
+    setRuleLogs((ls) => [
+      { id: `log_${at}_${entry.op}`, collectionId: target.id, op: entry.op, before: target.rules[entry.op], after: entry.before, actor: session?.record.email ?? "admin", at },
+      ...ls,
+    ]);
+    setCollections((cs) => cs.map((c) => (c.id === target.id ? { ...c, rules: { ...c.rules, [entry.op]: entry.before } } : c)));
+    setNotice(`Rule ${entry.op} ${target.name} dipulihkan.`);
+  }
 
   const selected = collections.find((c) => c.id === selectedId) ?? collections[0];
   const lock = lockStatus(selected.rules);
@@ -368,7 +383,14 @@ export default function App() {
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "rules" ? (
-        <RulesPage collections={collections} logs={ruleLogs} onOpenMenu={() => setMenuOpen(true)} />
+        <RulesPage
+          collections={collections}
+          logs={ruleLogs}
+          view={rulesView.view}
+          historyCollection={rulesView.collection}
+          onRestore={restoreRule}
+          onOpenMenu={() => setMenuOpen(true)}
+        />
       ) : page === "api-explorer" ? (
         <ApiExplorer collections={collections} onCollectionsChange={setCollections} onOpenMenu={() => setMenuOpen(true)} />
       ) : (

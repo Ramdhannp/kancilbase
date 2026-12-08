@@ -323,6 +323,7 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
 
           <RuleLog
             entries={logs}
+            historyHref={`#/rules/riwayat/${encodeURIComponent(collection.name)}`}
             onRestore={(op, rule) => {
               setDraft((d) => (layout === "ringkas" && (op === "list" || op === "view") && d.list === d.view ? { ...d, list: rule, view: rule } : { ...d, [op]: rule }));
               setCustomText((t) => ({ ...t, [op]: rule ?? "" }));

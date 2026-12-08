@@ -206,7 +206,14 @@ export const initialCollections: Collection[] = [
 export const initialRuleLogs: RuleLogEntry[] = [
   { id: "log_5", collectionId: "col_posts", op: "delete", before: null, after: "@request.auth.id = owner", actor: "admin@contoh.id", at: "2026-11-28T03:12:00.000Z" },
   { id: "log_4", collectionId: "col_posts", op: "update", before: null, after: "@request.auth.id = owner", actor: "admin@contoh.id", at: "2026-11-28T03:11:00.000Z" },
+  { id: "log_12", collectionId: "col_comments", op: "delete", before: "@public", after: "@request.auth.id = author", actor: "admin@contoh.id", at: "2026-11-26T08:20:00.000Z" },
+  { id: "log_11", collectionId: "col_comments", op: "update", before: null, after: "@request.auth.id = author", actor: "rani@contoh.id", at: "2026-11-25T10:02:00.000Z" },
+  { id: "log_10", collectionId: "col_orders", op: "list", before: '@request.auth.id != ""', after: null, actor: "admin@contoh.id", at: "2026-11-22T13:45:00.000Z" },
   { id: "log_3", collectionId: "col_posts", op: "create", before: null, after: '@request.auth.id != ""', actor: "admin@contoh.id", at: "2026-11-20T09:40:00.000Z" },
   { id: "log_2", collectionId: "col_posts", op: "view", before: '@request.auth.id != ""', after: "@public", actor: "marco@contoh.id", at: "2026-11-14T15:05:00.000Z" },
   { id: "log_1", collectionId: "col_posts", op: "list", before: '@request.auth.id != ""', after: "@public", actor: "marco@contoh.id", at: "2026-11-14T15:05:00.000Z" },
+  { id: "log_9", collectionId: "col_comments", op: "delete", before: null, after: "@public", actor: "marco@contoh.id", at: "2026-11-10T16:30:00.000Z" },
+  { id: "log_8", collectionId: "col_categories", op: "view", before: null, after: "@public", actor: "admin@contoh.id", at: "2026-11-05T07:15:00.000Z" },
+  { id: "log_7", collectionId: "col_categories", op: "list", before: null, after: "@public", actor: "admin@contoh.id", at: "2026-11-05T07:15:00.000Z" },
+  { id: "log_6", collectionId: "col_users", op: "create", before: null, after: "@public", actor: "admin@contoh.id", at: "2026-11-01T02:00:00.000Z" },
 ];

@@ -6,11 +6,9 @@ export function searchableFields(c: Collection): string[] {
   return c.fields.filter((f) => !f.hidden && !f.system && (f.type === "text" || f.type === "select")).map((f) => f.name);
 }
 
-/** Literal string untuk sintaks filter. Tidak ada escape, jadi pilih kutip yang tidak dipakai kata kunci. */
-function quote(s: string): string {
-  if (!s.includes('"')) return `"${s}"`;
-  if (!s.includes("'")) return `'${s}'`;
-  return `"${s.replace(/"/g, "")}"`;
+/** Literal string untuk sintaks filter: kutip ganda; backslash dan kutip di dalamnya di-escape seperti lexer server. */
+export function quote(s: string): string {
+  return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 /** `(title ~ "kata" || body ~ "kata")`, atau "" bila kata kunci kosong / tidak ada field teks. */

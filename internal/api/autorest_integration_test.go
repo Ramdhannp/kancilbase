@@ -74,7 +74,6 @@ func TestAutoRESTIntegration(t *testing.T) {
 		code, a := newArticle(rani, map[string]any{
 			"title": fmt.Sprintf("Rani %02d", i), "published": i%3 != 0, "score": i,
 			"tags": []string{"go", fmt.Sprintf("t%d", i%2)}, "author": rani, "category": tech["id"],
-			"internal_note": "rahasia",
 		})
 		if code != 200 {
 			t.Fatalf("rani create %d: %d %v", i, code, a)
@@ -83,6 +82,15 @@ func TestAutoRESTIntegration(t *testing.T) {
 			t.Fatal("hidden field returned on create")
 		}
 		raniIDs = append(raniIDs, a["id"].(string))
+	}
+	// Field hidden hanya bisa diisi superuser; bagi pengguna biasa sama dengan field tak dikenal.
+	if code, a := newArticle(rani, map[string]any{"title": "Palsu", "author": rani, "internal_note": "x"}); code != 400 {
+		t.Fatalf("pengguna mengisi field hidden: %d %v", code, a)
+	}
+	if code, a := e.do("PATCH", "/api/collections/articles/records/"+raniIDs[0], map[string]any{"internal_note": "rahasia"}); code != 200 {
+		t.Fatalf("superuser mengisi field hidden: %d %v", code, a)
+	} else if _, leaked := a["internal_note"]; leaked {
+		t.Fatal("hidden field returned on update")
 	}
 	if code, _ := newArticle(marco, map[string]any{"title": "Draft Marco", "author": marco}); code != 200 {
 		t.Fatalf("marco create: %d", code)

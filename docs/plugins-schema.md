@@ -33,3 +33,45 @@ Tidak ada foreign key: tabel lain merujuk plugin lewat `name` bila perlu.
   environment variable, sedangkan alur 4.6 dan form admin UI mengisinya di halaman pengaturan.
   `config` sebaiknya hanya memuat pengaturan non-rahasia sampai keputusan itu dibuat; tabel ini
   tidak menyimpan rahasia secara khusus (tanpa enkripsi).
+
+## Tabel log: `_otp_logs` dan `_payment_transactions`
+
+Migrasi sistem `internal/migrate/system/0015_plugin_logs.sql`, dikunci oleh
+`internal/migrate/plugin_logs_test.go`. Keduanya tabel sistem (bukan collection; ditolak sebagai
+nama collection, `TestPluginsTableIsNotACollection`) dan ditulis oleh plugin, bukan lewat API record.
+Tidak ada foreign key ke `_plugins`: log tetap ada walau plugin dicopot.
+
+### `_otp_logs` — satu baris per permintaan OTP
+
+| Kolom | Catatan |
+| --- | --- |
+| `plugin` | Default `otp-whatsapp`; format nama sama dengan `_plugins.name`. |
+| `provider` | Format nama, bukan daftar tertutup (provider baru tanpa migrasi). |
+| `phone_masked` | Hanya bentuk tersamar, mis. `+62857****2681`: kode negara, `***`, 2–4 digit akhir (CHECK). Nomor lengkap **ditolak database**. |
+| `phone_hash` | HMAC-SHA256 hex 64 karakter (CHECK), untuk pembatasan laju per nomor tanpa menyimpan nomor. |
+| `purpose` | `login`, `register`, `reset`. |
+| `status` | Default `sent`; `sent`, `verified`, `expired`, `failed`, `rate_limited`, `send_failed`. |
+| `attempts` | ≥ 0; `verified` butuh ≥ 1. |
+| `message` | Alasan singkat, maksimal 500 karakter; wajib untuk `rate_limited` dan `send_failed`. Aplikasi wajib menjaganya bebas dari kode OTP dan nomor. |
+| `created_at`, `expires_at`, `finished_at` | `finished_at` terisi **jika dan hanya jika** status bukan `sent`. |
+
+Tidak ada kolom untuk kode OTP, kunci API, atau tanda tangan: tidak ada tempat menyimpannya.
+Indeks: waktu, `(phone_hash, created_at)` untuk hitung laju, `(status, created_at)`.
+
+### `_payment_transactions` — satu baris per pesanan pembayaran
+
+| Kolom | Catatan |
+| --- | --- |
+| `plugin`, `order_id` | Plugin pemroses dan ID pesanan (tidak kosong, ≤ 100). |
+| `amount`, `currency` | `bigint` > 0 (rupiah utuh, tanpa pecahan); default `IDR`, tiga huruf kapital. |
+| `method`, `status` | `status`: default `pending`; `pending`, `paid`, `expired`, `failed`, `refunded`. |
+| `callback_check` | Default `none`; `verified`, `invalid_signature`. Hanya hasil callback **terakhir** (tidak ada tabel event). |
+| `provider_ref` | Opsional; unik per `(plugin, provider_ref)` bila terisi (callback ganda tidak membuat baris ganda). |
+| `paid_at` | Terisi **jika dan hanya jika** status `paid` atau `refunded`; status itu juga mewajibkan `callback_check = verified`. |
+
+### Catatan
+
+- Nilai `purpose` di database adalah `register`, sedangkan data mock UI memakai `daftar`; pemetaan
+  dilakukan saat API log dibuat.
+- PRD tidak mendefinisikan kedua tabel; bentuknya mengikuti kebutuhan halaman log di UI.
+- Penghapusan log lama (retensi) adalah task terpisah.

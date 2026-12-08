@@ -1,6 +1,7 @@
 // Membaca isi file migrasi (DDL + metadata) menjadi daftar dampak yang mudah dibaca,
 // dihitung terhadap data saat ini. Versi tiruan dari dry-run `kancil migrate up`.
 import type { Collection, RuleOperation, Rules } from "@/data/types";
+import { incomingRelations } from "@/lib/collection";
 
 export type ImpactKind = "create_table" | "drop_table" | "add_column" | "drop_column" | "alter_column" | "index" | "rule" | "other";
 
@@ -65,7 +66,17 @@ export function analyzeMigration(sql: string, collections: Collection[]): Impact
     } else if ((m = st.match(/^DROP TABLE (?:IF EXISTS )?("?[\w]+"?)/i))) {
       const t = ident(m[1]);
       const rows = rowsOf(t);
-      out.push({ kind: "drop_table", table: t, title: `Hapus tabel ${t}`, detail: "Semua baris hilang permanen.", rows, severity: "danger" });
+      const deps = incomingRelations(t, collections);
+      out.push({
+        kind: "drop_table",
+        table: t,
+        title: `Hapus tabel ${t}`,
+        detail: deps.length
+          ? `Semua baris hilang permanen. Masih direferensikan relation ${deps.map((d) => `${d.collection}.${d.field}`).join(", ")}: migrasi gagal bila relation itu belum dihapus lebih dulu.`
+          : "Semua baris hilang permanen.",
+        rows,
+        severity: "danger",
+      });
     } else if ((m = st.match(/^ALTER TABLE ("?[\w]+"?) ADD COLUMN ("?[\w]+"?)(.*)$/is))) {
       const t = ident(m[1]);
       const c = ident(m[2]);

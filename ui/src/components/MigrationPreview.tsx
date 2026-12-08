@@ -2,6 +2,8 @@ import { useState } from "react";
 import { AlertTriangle, CheckCircle2, Play, Columns3, Database, Info, KeyRound, ShieldCheck, Table2, Trash2 } from "lucide-react";
 import type { Collection } from "@/data/types";
 import type { Migration } from "@/data/migrations";
+import { CopyButton } from "@/components/CopyButton";
+import { Badge } from "@/components/ui/badge";
 import { MigrationStatusBadge, STATUS_META } from "@/components/MigrationStatus";
 import { Button } from "@/components/ui/button";
 import { RiskyChangeDialog, type RiskyChange } from "@/components/RiskyChangeDialog";
@@ -58,11 +60,13 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
   const [risky, setRisky] = useState<RiskyChange | null>(null);
   const open = !!migrations && migrations.length > 0;
   const single = migrations?.length === 1 ? migrations[0] : null;
-  const groups = (migrations ?? []).map((m) => ({ m, impacts: analyzeMigration(m.sql, collections) }));
+  // Urutan eksekusi = urutan nama file (awalan timestamp).
+  const ordered = [...(migrations ?? [])].sort((a, b) => a.file.localeCompare(b.file));
+  const groups = ordered.map((m) => ({ m, impacts: analyzeMigration(m.sql, collections) }));
   const all = groups.flatMap((g) => g.impacts);
   const danger = all.filter((i) => i.severity === "danger");
   const warn = all.filter((i) => i.severity === "warn");
-  const runnable = (migrations ?? []).filter((m) => m.status === "pending");
+  const runnable = ordered.filter((m) => m.status === "pending");
   const runImpacts = groups.filter((g) => g.m.status === "pending").flatMap((g) => g.impacts);
   const conflicts = runImpacts.filter((i) => i.kind === "rule" && i.severity === "warn");
 
@@ -82,7 +86,8 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
     });
   }
 
-  const sql = (migrations ?? []).map((m) => `-- ${m.file}\n${m.sql || "-- (file tidak ada di folder)"}`).join("\n\n");
+  const attention = [...danger, ...warn];
+  const sql = ordered.map((m) => `-- ${m.file}\n${m.sql || "-- (file tidak ada di folder)"}`).join("\n\n");
 
   return (
     <Dialog open={open} onClose={onClose} labelledBy="migration-preview-title" variant="sheet" className="max-w-2xl">
@@ -118,7 +123,7 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
             </div>
 
             {danger.length > 0 ? (
-              <p className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger">
+              <p role="alert" className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger">
                 <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
                 <span>
                   <span className="font-semibold">Migrasi ini menghapus data.</span> Struktur bisa dikembalikan dengan migrasi baru, tapi data yang sudah terhapus tidak. Backup
@@ -134,6 +139,23 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
               )
             )}
 
+            {attention.length > 0 && (
+              <section aria-labelledby="attention-title" className="space-y-1.5">
+                <h3 id="attention-title" className="text-[13px] font-medium">
+                  Perlu perhatian <span className="font-mono text-xs font-normal text-fg-muted">{attention.length}</span>
+                </h3>
+                <ul className="divide-y divide-border rounded-md border border-border text-xs">
+                  {attention.map((i, idx) => (
+                    <li key={idx} className="flex items-center gap-2 px-3 py-1.5">
+                      <Badge tone={i.severity === "danger" ? "danger" : "accent"}>{i.severity === "danger" ? "Hapus data" : "Cek dulu"}</Badge>
+                      <span className="min-w-0 flex-1 break-words">{i.kind === "rule" ? `Rule ${i.table}.${i.column}` : i.title}</span>
+                      {i.rows !== undefined && <span className="shrink-0 font-mono text-fg-muted">{i.rows} baris</span>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
             {single?.status === "missing" && (
               <p className="flex gap-2 rounded-md border border-accent/30 bg-accent-soft px-3 py-2.5 text-xs text-accent">
                 <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
@@ -141,9 +163,18 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
               </p>
             )}
 
-            {groups.map(({ m, impacts }) => (
+            {groups.map(({ m, impacts }, n) => (
               <section key={m.file} aria-label={`Dampak ${m.file}`} className="space-y-2">
-                {!single && <h3 className="font-mono text-xs font-semibold break-all">{m.file}</h3>}
+                {!single && (
+                  <h3 className="flex flex-wrap items-center gap-2 font-mono text-xs font-semibold break-all">
+                    <span className="grid size-5 shrink-0 place-items-center rounded-full bg-surface-muted text-[11px] text-fg-muted" aria-label={`Langkah ${n + 1} dari ${groups.length}`}>
+                      {n + 1}
+                    </span>
+                    {m.file}
+                    {impacts.some((i) => i.severity === "danger") && <Badge tone="danger">destruktif</Badge>}
+                    {!impacts.some((i) => i.severity === "danger") && impacts.some((i) => i.severity === "warn") && <Badge tone="accent">perlu dicek</Badge>}
+                  </h3>
+                )}
                 {impacts.length > 0 ? (
                   <ul className="space-y-2">
                     {impacts.map((i, idx) => (
@@ -158,7 +189,10 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
 
             {sql.trim() && (
               <div className="space-y-1.5">
-                <p className="text-[13px] font-medium">Isi file (DDL + metadata)</p>
+                <div className="flex items-center gap-2">
+                  <p className="text-[13px] font-medium">Isi file (DDL + metadata)</p>
+                  <CopyButton text={sql} label="Salin SQL" className="ml-auto bg-sidebar" />
+                </div>
                 <pre className="max-h-72 overflow-auto rounded-md bg-sidebar px-3 py-2.5 font-mono text-xs leading-relaxed text-sidebar-text">
                   <code>{sql}</code>
                 </pre>

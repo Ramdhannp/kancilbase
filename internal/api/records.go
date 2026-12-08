@@ -262,6 +262,9 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
+	if c.Type == schema.TypeAuth {
+		s.queueVerification(r, c, rec)
+	}
 	rec, err = s.Records.Shape(r.Context(), c, rec, fields, expand, s.expander(r))
 	if err != nil {
 		s.handleError(w, r, err)

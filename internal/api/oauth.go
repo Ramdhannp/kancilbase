@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Ramdhannp/kancilbase/internal/auth"
+	"github.com/Ramdhannp/kancilbase/internal/mailer"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
@@ -71,7 +72,13 @@ func (s *Server) authMethods(w http.ResponseWriter, r *http.Request) {
 		p := auth.OAuthProviders[name]
 		providers = append(providers, map[string]any{"name": name, "label": p.Label, "configured": clients[name].Configured()})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"password": true, "oauth2": providers})
+	// emailEnabled: email verifikasi/reset bisa dikirim (SMTP, pengirim, dan app.url sudah diisi).
+	st, err := mailer.Load(r.Context(), s.Pool)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"password": true, "oauth2": providers, "emailEnabled": st.Configured()})
 }
 
 // GET /api/collections/{collection}/auth-with-oauth2/{provider}?redirect=/path

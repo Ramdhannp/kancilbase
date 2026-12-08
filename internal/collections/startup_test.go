@@ -140,3 +140,31 @@ func TestStartupCheckPublicWritesAndRenamedDrift(t *testing.T) {
 		t.Fatalf("drift setelah rename: %+v", drift)
 	}
 }
+
+// File yang tercatat di _migrations tetapi tidak ada di folder (folder tidak ikut ter-deploy)
+// dilaporkan sebagai peringatan, tidak menghentikan startup, dan file system/ tidak dihitung.
+func TestStartupCheckReportsMissingMigrationFiles(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewDB(t)
+	if _, err := migrate.Up(ctx, pool, migrate.System()); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	svc := &collections.Service{Pool: pool, Env: collections.EnvProduction, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	m1 := migrate.Migration{Name: "0001_a.sql", SQL: "SELECT 1;"}
+	if _, err := migrate.Up(ctx, pool, []migrate.Migration{m1}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep := svc.StartupCheck(ctx, []migrate.Migration{m1}, collections.StartupOptions{})
+	if len(rep.Missing) != 0 || len(rep.Warnings) != 0 {
+		t.Fatalf("folder lengkap: %+v", rep)
+	}
+	rep = svc.StartupCheck(ctx, nil, collections.StartupOptions{})
+	if len(rep.Missing) != 1 || rep.Missing[0] != "0001_a.sql" || len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "migrations/") {
+		t.Fatalf("folder kosong: %+v", rep)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "0001_a.sql") {
+		t.Errorf("logs:\n%s", logs.String())
+	}
+}

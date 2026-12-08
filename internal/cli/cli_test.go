@@ -125,6 +125,20 @@ func TestMigrateCommands(t *testing.T) {
 	if r := run(t, env, "", "migrate", "status"); r.code != 0 || !strings.Contains(r.stdout, "0 tertunda") {
 		t.Fatalf("status akhir: %+v", r)
 	}
+	// File dihapus dari folder (folder tidak ikut ter-deploy): status melaporkannya hilang.
+	hold, err := os.ReadFile(filepath.Join(dir, "20260101000000_notes.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "20260101000000_notes.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(t, env, "", "migrate", "status"); r.code != 0 || !strings.Contains(r.stdout, "HILANG") || !strings.Contains(r.stdout, "1 hilang dari folder") {
+		t.Fatalf("status file hilang: %+v", r)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "20260101000000_notes.sql"), hold, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// File destruktif butuh konfirmasi.
 	if err := os.WriteFile(filepath.Join(dir, "20260102000000_drop.sql"), []byte("ALTER TABLE notes DROP COLUMN body;\n"), 0o644); err != nil {
 		t.Fatal(err)

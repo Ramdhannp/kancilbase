@@ -31,7 +31,9 @@ type StartupReport struct {
 	PublicWrites []PublicWriteItem `json:"publicWrites"`
 	Pending      []string          `json:"pending"`
 	Drifted      []string          `json:"drifted"` // file yang sudah dijalankan tetapi isinya berubah
-	Warnings     []string          `json:"warnings"`
+	// Missing: file yang tercatat di _migrations tetapi tidak ada di folder (folder tidak ikut ter-deploy).
+	Missing  []string `json:"missing"`
+	Warnings []string `json:"warnings"`
 }
 
 // PublicWriteItem adalah collection dengan operasi tulis publik.
@@ -45,7 +47,7 @@ type PublicWriteItem struct {
 // migrasi. Setiap temuan ditulis ke log sebagai warn. Error membaca folder atau database
 // tidak menghentikan startup; ditulis sebagai peringatan di laporan.
 func (s *Service) StartupCheck(ctx context.Context, migs []migrate.Migration, opts StartupOptions) *StartupReport {
-	rep := &StartupReport{At: time.Now().UTC(), Env: s.env(), RuleDrift: []RuleDriftItem{}, PublicWrites: []PublicWriteItem{}, Pending: []string{}, Drifted: []string{}, Warnings: []string{}}
+	rep := &StartupReport{At: time.Now().UTC(), Env: s.env(), RuleDrift: []RuleDriftItem{}, PublicWrites: []PublicWriteItem{}, Pending: []string{}, Drifted: []string{}, Missing: []string{}, Warnings: []string{}}
 	warn := func(msg string, attrs ...any) {
 		rep.Warnings = append(rep.Warnings, msg)
 		s.logger().Warn(msg, attrs...)
@@ -55,20 +57,19 @@ func (s *Service) StartupCheck(ctx context.Context, migs []migrate.Migration, op
 	if err != nil {
 		warn("Gagal membaca _migrations: "+err.Error(), "err", err)
 	} else {
-		for _, m := range migs {
-			sum, ok := applied[m.Name]
-			switch {
-			case !ok:
-				rep.Pending = append(rep.Pending, m.Name)
-			case sum != m.Checksum():
-				rep.Drifted = append(rep.Drifted, m.Name)
-			}
+		cmp := migrate.Compare(applied, migs)
+		rep.Pending, rep.Missing = cmp.Pending, cmp.Missing
+		for _, d := range cmp.Drifted {
+			rep.Drifted = append(rep.Drifted, d.File)
 		}
 		if n := len(rep.Pending); n > 0 {
 			warn(fmt.Sprintf("%d file migrasi belum dijalankan. Jalankan `kancil migrate up` (pratinjau dulu dengan `kancil migrate preview`).", n), "files", rep.Pending)
 		}
 		if len(rep.Drifted) > 0 {
 			warn("File migrasi yang sudah dijalankan isinya berubah. Kembalikan isinya dan buat file migrasi baru.", "files", rep.Drifted)
+		}
+		if len(rep.Missing) > 0 {
+			warn(fmt.Sprintf("%d file migrasi tercatat di _migrations tetapi tidak ada di folder migrasi. Pastikan folder migrations/ ikut ter-deploy di instance ini (atau arahkan --migrations-dir).", len(rep.Missing)), "files", rep.Missing)
 		}
 	}
 

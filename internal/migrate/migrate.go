@@ -72,6 +72,59 @@ func FromFS(fsys fs.FS, dir, prefix string) ([]Migration, error) {
 // ErrChecksumMismatch: file migrasi yang sudah dijalankan isinya berubah.
 var ErrChecksumMismatch = errors.New("checksum migrasi berbeda dengan yang tercatat di _migrations")
 
+// Drift adalah file yang sudah dijalankan tetapi isinya sekarang berbeda dari yang tercatat.
+type Drift struct {
+	File     string `json:"file"`
+	Recorded string `json:"recorded"` // checksum di _migrations
+	Current  string `json:"current"`  // checksum isi file sekarang
+}
+
+// Comparison adalah hasil membandingkan file di folder dengan _migrations.
+type Comparison struct {
+	// Pending: file yang belum tercatat. Drifted: sudah tercatat tetapi isinya berubah.
+	// Missing: tercatat di _migrations tetapi tidak ada di daftar file (mis. folder migrasi
+	// tidak ikut ter-deploy di instance ini). File system/ tidak dihitung: ia ikut binary.
+	Pending []string
+	Drifted []Drift
+	Missing []string
+}
+
+// Compare membandingkan daftar file dengan catatan applied (file → checksum, dari Applied).
+// Hasilnya terurut menurut nama dan tidak pernah nil.
+func Compare(applied map[string]string, migs []Migration) Comparison {
+	c := Comparison{Pending: []string{}, Drifted: []Drift{}, Missing: []string{}}
+	have := make(map[string]bool, len(migs))
+	for _, m := range migs {
+		have[m.Name] = true
+		prev, ok := applied[m.Name]
+		switch {
+		case !ok:
+			c.Pending = append(c.Pending, m.Name)
+		case prev != m.Checksum():
+			c.Drifted = append(c.Drifted, Drift{File: m.Name, Recorded: prev, Current: m.Checksum()})
+		}
+	}
+	for name := range applied {
+		if !have[name] && !strings.HasPrefix(name, "system/") {
+			c.Missing = append(c.Missing, name)
+		}
+	}
+	sort.Strings(c.Pending)
+	sort.Strings(c.Missing)
+	sort.Slice(c.Drifted, func(i, j int) bool { return c.Drifted[i].File < c.Drifted[j].File })
+	return c
+}
+
+// driftError menyebut semua file yang berubah (bukan hanya yang pertama) beserta checksum
+// pendek tercatat → sekarang, dan tetap cocok dengan errors.Is(err, ErrChecksumMismatch).
+func driftError(d []Drift) error {
+	parts := make([]string, len(d))
+	for i, x := range d {
+		parts[i] = fmt.Sprintf("%s (tercatat %.12s, sekarang %.12s)", x.File, x.Recorded, x.Current)
+	}
+	return fmt.Errorf("%w: %s", ErrChecksumMismatch, strings.Join(parts, "; "))
+}
+
 // Via mencatat dari mana migrasi dijalankan (kolom applied_via).
 const (
 	ViaCLI    = "cli"    // kancil migrate up, atau kancil serve saat startup
@@ -228,6 +281,12 @@ func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts runOptio
 	if err != nil {
 		return nil, err
 	}
+	// File yang sudah dijalankan lalu berubah menghentikan semuanya sebelum file apa pun jalan:
+	// file tertunda yang lebih awal tidak boleh sempat berjalan di atas skema yang tidak
+	// cocok dengan folder.
+	if d := Compare(applied, migs).Drifted; len(d) > 0 {
+		return nil, driftError(d)
+	}
 	if opts.locked != nil {
 		if err := opts.locked(ctx, conn); err != nil {
 			return nil, err
@@ -238,8 +297,8 @@ func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts runOptio
 	for _, m := range migs {
 		sum := m.Checksum()
 		if prev, ok := applied[m.Name]; ok {
-			if prev != sum {
-				return ran, fmt.Errorf("%w: %s", ErrChecksumMismatch, m.Name)
+			if prev != sum { // sudah dicek di awal; berjaga bila tercatat di antaranya
+				return ran, driftError([]Drift{{File: m.Name, Recorded: prev, Current: sum}})
 			}
 			continue
 		}

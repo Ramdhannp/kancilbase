@@ -173,7 +173,15 @@ func (a *App) migrateStatus(ctx context.Context, args []string) error {
 	if len(migs) == 0 {
 		fmt.Fprintln(a.Stdout, "  (belum ada file migrasi)")
 	}
-	fmt.Fprintf(a.Stdout, "%d file, %d tertunda.\n", len(migs), pending)
+	missing := migrate.Compare(applied, migs).Missing
+	for _, f := range missing {
+		fmt.Fprintf(a.Stdout, "  %-50s HILANG (tercatat di _migrations, tidak ada di folder)\n", f)
+	}
+	fmt.Fprintf(a.Stdout, "%d file, %d tertunda", len(migs), pending)
+	if len(missing) > 0 {
+		fmt.Fprintf(a.Stdout, ", %d hilang dari folder", len(missing))
+	}
+	fmt.Fprintln(a.Stdout, ".")
 	return nil
 }
 

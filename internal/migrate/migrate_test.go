@@ -3,6 +3,7 @@ package migrate_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -215,6 +216,74 @@ func TestConcurrentUpUserMigrationsRunOnceAndNoneStuck(t *testing.T) {
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM _migrations WHERE file LIKE 'app/%'`).Scan(&n)
 	if n != len(migs) {
 		t.Errorf("history rows = %d", n)
+	}
+	if h, _ := migrate.LockStatus(ctx, pool); h != nil {
+		t.Errorf("lock still held: %+v", h)
+	}
+}
+
+func TestCompareClassifiesPendingDriftedAndMissing(t *testing.T) {
+	a := migrate.Migration{Name: "0001_a.sql", SQL: "SELECT 1"}
+	b := migrate.Migration{Name: "0002_b.sql", SQL: "SELECT 2"}
+	c := migrate.Migration{Name: "0003_c.sql", SQL: "SELECT 3"}
+	applied := map[string]string{
+		a.Name:              a.Checksum(),
+		b.Name:              "0000000000000000000000000000000000000000000000000000000000000000",
+		"0009_hilang.sql":   "x",
+		"0008_hilang.sql":   "y",
+		"system/0001_x.sql": "z", // file sistem ikut binary: tidak pernah dianggap hilang
+	}
+	got := migrate.Compare(applied, []migrate.Migration{c, b, a})
+	if len(got.Pending) != 1 || got.Pending[0] != c.Name {
+		t.Errorf("pending = %v", got.Pending)
+	}
+	if len(got.Drifted) != 1 || got.Drifted[0].File != b.Name || got.Drifted[0].Current != b.Checksum() || got.Drifted[0].Recorded != applied[b.Name] {
+		t.Errorf("drifted = %+v", got.Drifted)
+	}
+	if len(got.Missing) != 2 || got.Missing[0] != "0008_hilang.sql" || got.Missing[1] != "0009_hilang.sql" {
+		t.Errorf("missing = %v", got.Missing)
+	}
+	empty := migrate.Compare(nil, nil)
+	if empty.Pending == nil || empty.Drifted == nil || empty.Missing == nil {
+		t.Error("result slices must never be nil")
+	}
+}
+
+func TestChangedFileStopsRunBeforeAnyPendingFile(t *testing.T) {
+	pool, _ := testutil.NewDB(t)
+	ctx := context.Background()
+	a := migrate.Migration{Name: "app/0002_a.sql", SQL: "CREATE TABLE da (id int)"}
+	if _, err := migrate.Up(ctx, pool, []migrate.Migration{a}); err != nil {
+		t.Fatal(err)
+	}
+	// 0001 baru dan tertunda, 0002 sudah dijalankan lalu diubah, 0003 juga diubah.
+	b := migrate.Migration{Name: "app/0003_b.sql", SQL: "CREATE TABLE db (id int)"}
+	if _, err := migrate.Up(ctx, pool, []migrate.Migration{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	early := migrate.Migration{Name: "app/0001_early.sql", SQL: "CREATE TABLE early (id int)"}
+	a2, b2 := a, b
+	a2.SQL += " -- ubah"
+	b2.SQL += " -- ubah"
+	for name, run := range map[string]func() ([]string, error){
+		"Up": func() ([]string, error) { return migrate.Up(ctx, pool, []migrate.Migration{early, a2, b2}) },
+		"UpChecked": func() ([]string, error) {
+			return migrate.UpChecked(ctx, pool, []migrate.Migration{early, a2, b2}, migrate.UpOptions{})
+		},
+	} {
+		ran, err := run()
+		if !errors.Is(err, migrate.ErrChecksumMismatch) || len(ran) != 0 {
+			t.Fatalf("%s: ran=%v err=%v", name, ran, err)
+		}
+		// Semua file yang berubah disebut, bukan hanya yang pertama.
+		if !strings.Contains(err.Error(), a.Name) || !strings.Contains(err.Error(), b.Name) {
+			t.Errorf("%s: error should name every changed file: %v", name, err)
+		}
+		var exists bool
+		_ = pool.QueryRow(ctx, `SELECT to_regclass('early') IS NOT NULL`).Scan(&exists)
+		if exists {
+			t.Fatalf("%s: pending file ran despite changed file", name)
+		}
 	}
 	if h, _ := migrate.LockStatus(ctx, pool); h != nil {
 		t.Errorf("lock still held: %+v", h)

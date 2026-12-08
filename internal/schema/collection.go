@@ -96,6 +96,9 @@ var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 type ValidationError struct {
 	Field   string
 	Message string
+	// Detail (opsional) ikut dikirim di data.<Field> respons error, mis. posisi kesalahan
+	// filter, supaya klien bisa menandai bagian yang salah.
+	Detail map[string]any
 }
 
 func (e *ValidationError) Error() string { return e.Message }

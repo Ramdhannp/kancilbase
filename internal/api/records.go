@@ -86,7 +86,12 @@ func (s *Server) readCond(r *http.Request, c *schema.Collection, rule *string, c
 	if strings.TrimSpace(clientFilter) != "" {
 		n, err := filter.Parse(clientFilter)
 		if err != nil {
-			return records.Cond{}, &schema.ValidationError{Field: "filter", Message: "Filter tidak valid: " + err.Error()}
+			detail := map[string]any{"code": "invalid_filter"}
+			var se *filter.SyntaxError
+			if errors.As(err, &se) {
+				detail["pos"] = se.Pos
+			}
+			return records.Cond{}, &schema.ValidationError{Field: "filter", Message: "Filter tidak valid: " + err.Error(), Detail: detail}
 		}
 		// Penelusuran relasi di filter client hanya melihat record relasi yang lolos rule view
 		// collection tujuan; rule itu dikompilasi dengan alias subquery-nya sendiri.
@@ -100,7 +105,11 @@ func (s *Server) readCond(r *http.Request, c *schema.Collection, rule *string, c
 		if err != nil {
 			var ce *filter.CompileError
 			if errors.As(err, &ce) {
-				return records.Cond{}, &schema.ValidationError{Field: "filter", Message: "Filter tidak valid: " + ce.Msg}
+				detail := map[string]any{"code": "invalid_filter"}
+				if ce.Pos >= 0 {
+					detail["pos"] = ce.Pos
+				}
+				return records.Cond{}, &schema.ValidationError{Field: "filter", Message: "Filter tidak valid: " + ce.Msg, Detail: detail}
 			}
 			return records.Cond{}, err
 		}

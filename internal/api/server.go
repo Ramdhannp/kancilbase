@@ -320,7 +320,11 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		}
 		writeError(w, http.StatusBadRequest, "Data tidak valid: "+ferrs.Error(), data)
 	case errors.As(err, &verr):
-		writeError(w, http.StatusBadRequest, verr.Message, map[string]any{verr.Field: map[string]string{"message": verr.Message}})
+		detail := map[string]any{"message": verr.Message}
+		for k, v := range verr.Detail {
+			detail[k] = v
+		}
+		writeError(w, http.StatusBadRequest, verr.Message, map[string]any{verr.Field: detail})
 	case errors.As(err, &conflict):
 		writeError(w, http.StatusConflict, conflict.Message, nil)
 	case errors.Is(err, collections.ErrNotFound), errors.Is(err, collections.ErrFieldNotFound), errors.Is(err, records.ErrNotFound):

@@ -77,6 +77,7 @@ type Registry struct {
 	plugins map[string]*plugin
 	hooks   []entry
 	routes  []routeEntry
+	jobs    []jobEntry
 	seq     uint64
 }
 
@@ -143,7 +144,7 @@ func (r *Registry) Register(name string, hooks ...Hook) error {
 	return nil
 }
 
-// Unregister mencopot plugin beserta semua hook dan endpoint-nya. Tidak ada plugin dengan nama itu = no-op.
+// Unregister mencopot plugin beserta semua hook, endpoint, dan job-nya. Tidak ada plugin dengan nama itu = no-op.
 func (r *Registry) Unregister(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -162,6 +163,13 @@ func (r *Registry) Unregister(name string) {
 		}
 	}
 	r.routes = keptRoutes
+	keptJobs := r.jobs[:0]
+	for _, e := range r.jobs {
+		if e.plugin != name {
+			keptJobs = append(keptJobs, e)
+		}
+	}
+	r.jobs = keptJobs
 }
 
 // SetEnabled mengaktifkan atau menonaktifkan plugin terdaftar; false bila plugin tidak dikenal.

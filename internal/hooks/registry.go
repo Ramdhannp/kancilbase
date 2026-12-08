@@ -80,7 +80,7 @@ type FileStatus struct {
 
 // Conflict masalah lintas file yang tidak membuat file gagal dimuat, tapi perlu terlihat di admin UI.
 type Conflict struct {
-	Kind    string   `json:"kind"` // duplicate_route | reserved_route | duplicate_cron
+	Kind    string   `json:"kind"` // duplicate_route | reserved_route | duplicate_cron | reserved_cron
 	Message string   `json:"message"`
 	Files   []string `json:"files"`
 	Key     string   `json:"key"`
@@ -158,12 +158,17 @@ func (r *Registry) Routes() []Registration {
 	return out
 }
 
+// PluginJobPrefix awalan nama job cron milik plugin ("plugin:<plugin>/<job>"). Nama job JS dengan
+// awalan ini dicadangkan: job diabaikan dan dilaporkan sebagai konflik reserved_cron, supaya riwayat
+// dan kunci _cron_runs tidak bisa bentrok dengan job plugin.
+const PluginJobPrefix = "plugin:"
+
 // CronJobs job terjadwal yang aktif (nama unik; pendaftaran pertama menang).
 func (r *Registry) CronJobs() []Registration {
 	seen := map[string]bool{}
 	var out []Registration
 	for _, reg := range r.all() {
-		if reg.Kind != KindCron || seen[reg.Name] {
+		if reg.Kind != KindCron || seen[reg.Name] || strings.HasPrefix(reg.Name, PluginJobPrefix) {
 			continue
 		}
 		seen[reg.Name] = true
@@ -226,6 +231,13 @@ func detectConflicts(files []FileStatus) []Conflict {
 				}
 				routes[key] = append(routes[key], f.Path)
 			case KindCron:
+				if strings.HasPrefix(reg.Name, PluginJobPrefix) {
+					out = append(out, Conflict{
+						Kind: "reserved_cron", Key: reg.Name, Files: []string{f.Path},
+						Message: "Nama job cron " + reg.Name + " memakai awalan " + PluginJobPrefix + " yang dicadangkan untuk plugin; job ini diabaikan.",
+					})
+					continue
+				}
 				if _, ok := crons[reg.Name]; !ok {
 					cronOrder = append(cronOrder, reg.Name)
 				}

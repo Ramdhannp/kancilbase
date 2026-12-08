@@ -623,3 +623,29 @@ func TestPluginHooksRollbackAndAccess(t *testing.T) {
 		t.Fatalf("rollback FK: %q", logs())
 	}
 }
+
+// Job plugin memakai riwayat _cron_runs yang sama dengan job JS, jadi muncul di daftar hooks admin
+// dengan nama lengkapnya.
+func TestPluginJobRunsAppearInHooksList(t *testing.T) {
+	e := newEnv(t)
+	withHooks(e, map[string]string{"jobs.js": `cronAdd("bersih", "0 3 * * *", (e) => {});`})
+	reg := plugins.NewRegistry()
+	_ = reg.RegisterJobs("midtrans", plugins.Job{Name: "cek-pembayaran", Schedule: "* * * * *", Run: func(_ context.Context, j *plugins.JobContext) error {
+		j.Log("memeriksa")
+		return nil
+	}})
+	reg.SetEnabled("midtrans", true)
+	s := &plugins.Scheduler{Registry: reg, Pool: e.pool, Instance: "node-1"}
+	if res := s.Tick(context.Background(), time.Now()); len(res) != 1 || res[0].Status != "ok" {
+		t.Fatalf("tick: %+v", res)
+	}
+	code, body := e.do("GET", "/api/admin/hooks", nil)
+	if code != 200 {
+		t.Fatalf("%d %v", code, body)
+	}
+	runs := body["cronRuns"].(map[string]any)
+	last, ok := runs["plugin:midtrans/cek-pembayaran"].(map[string]any)
+	if !ok || last["status"] != "ok" || last["instance"] != "node-1" {
+		t.Fatalf("cronRuns: %v", runs)
+	}
+}

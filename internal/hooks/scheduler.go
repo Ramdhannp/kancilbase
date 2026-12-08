@@ -90,12 +90,19 @@ func (s *Scheduler) runtime() *Runtime {
 
 // Run berdetak di awal setiap menit sampai ctx dibatalkan, lalu menunggu job yang sedang jalan.
 func (s *Scheduler) Run(ctx context.Context) {
+	EveryMinute(ctx, s.now, func(ctx context.Context, at time.Time) { s.Tick(ctx, at) })
+}
+
+// EveryMinute memanggil tick di awal setiap menit (dengan menit itu sebagai argumen) di goroutine
+// sendiri sampai ctx dibatalkan, lalu menunggu tick yang sedang jalan. Dipakai penjadwal JS dan
+// penjadwal plugin.
+func EveryMinute(ctx context.Context, now func() time.Time, tick func(ctx context.Context, at time.Time)) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
-		now := s.now()
-		next := now.Truncate(time.Minute).Add(time.Minute)
-		timer := time.NewTimer(next.Sub(now))
+		n := now()
+		next := n.Truncate(time.Minute).Add(time.Minute)
+		timer := time.NewTimer(next.Sub(n))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -105,7 +112,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		wg.Add(1)
 		go func(at time.Time) {
 			defer wg.Done()
-			s.Tick(ctx, at)
+			tick(ctx, at)
 		}(next)
 	}
 }
@@ -118,7 +125,7 @@ func (s *Scheduler) Tick(ctx context.Context, at time.Time) []CronResult {
 		return nil
 	}
 	if at.Minute() == 0 {
-		s.prune(ctx)
+		s.Prune(ctx)
 	}
 	var (
 		mu  sync.Mutex
@@ -197,17 +204,47 @@ func slowWarning(schedule string, at time.Time, d time.Duration) string {
 }
 
 func (s *Scheduler) runJob(ctx context.Context, job Registration, at time.Time, trigger string) CronResult {
-	res := CronResult{Job: job.Name, ScheduledAt: at, Trigger: trigger}
 	if job.ScheduleError != "" {
-		res.Status, res.Error = CronInvalid, job.ScheduleError
-		return res
+		return CronResult{Job: job.Name, ScheduledAt: at, Trigger: trigger, Status: CronInvalid, Error: job.ScheduleError}
 	}
+	return s.runClaimed(ctx, claimedJob{
+		name: job.Name, schedule: job.Schedule, file: job.File,
+		run: func(ctx context.Context, tx pgx.Tx) ([]string, error) { return s.runtime().RunCron(ctx, job, at, tx) },
+		onSkip: func(start time.Time, msg string) {
+			// Handler tidak dijalankan, jadi track() tidak mencatatnya: catat di sini.
+			s.Store.Executions().Add(ctx, Execution{
+				At: start.UTC(), File: job.File, Line: job.Line, Target: "cron " + job.Name, Kind: KindCron,
+				Status: ExecSkipped, Message: "Dilewati: " + msg + ".", Actor: "cron",
+			})
+		},
+	}, at, trigger)
+}
+
+// RunExternal menjalankan job milik pihak lain (mis. plugin) dengan klaim jadwal di _cron_runs,
+// kunci advisory per nama, transaksi (COMMIT bila run sukses, ROLLBACK bila error), peringatan job
+// lambat, dan riwayat yang sama dengan job JS. name harus unik di antara semua job; schedule
+// dipakai untuk peringatan "mendekati jarak antar jadwal".
+func (s *Scheduler) RunExternal(ctx context.Context, name, schedule string, at time.Time, trigger string, run func(ctx context.Context, tx pgx.Tx) ([]string, error)) CronResult {
+	return s.runClaimed(ctx, claimedJob{name: name, schedule: schedule, run: run}, at, trigger)
+}
+
+// claimedJob satu job yang siap diklaim dan dijalankan.
+type claimedJob struct {
+	name, schedule string
+	// file lokasi untuk log (kosong untuk job di luar kb_hooks).
+	file   string
+	run    func(ctx context.Context, tx pgx.Tx) ([]string, error)
+	onSkip func(start time.Time, msg string)
+}
+
+func (s *Scheduler) runClaimed(ctx context.Context, job claimedJob, at time.Time, trigger string) CronResult {
+	res := CronResult{Job: job.name, ScheduledAt: at, Trigger: trigger}
 	tag, err := s.Pool.Exec(ctx,
 		`INSERT INTO _cron_runs (job, scheduled_at, instance, trigger) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
-		job.Name, at, s.instance(), trigger)
+		job.name, at, s.instance(), trigger)
 	if err != nil {
 		res.Status, res.Error = CronError, err.Error()
-		s.logger().Error("cron: gagal mengklaim jadwal", "job", job.Name, "err", err)
+		s.logger().Error("cron: gagal mengklaim jadwal", "job", job.name, "err", err)
 		return res
 	}
 	if tag.RowsAffected() == 0 {
@@ -218,13 +255,13 @@ func (s *Scheduler) runJob(ctx context.Context, job Registration, at time.Time, 
 	start := time.Now()
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		var locked bool
-		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1, hashtext($2))`, cronLockClass, job.Name).Scan(&locked); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1, hashtext($2))`, cronLockClass, job.name).Scan(&locked); err != nil {
 			return err
 		}
 		if !locked {
 			return errStillRunning
 		}
-		out, err := s.runtime().RunCron(ctx, job, at, tx)
+		out, err := job.run(ctx, tx)
 		res.Output = out
 		return err
 	})
@@ -232,21 +269,19 @@ func (s *Scheduler) runJob(ctx context.Context, job Registration, at time.Time, 
 	switch {
 	case errors.Is(err, errStillRunning):
 		res.Status, res.Error = CronSkipped, "jadwal sebelumnya masih berjalan"
-		// Handler tidak dijalankan, jadi track() tidak mencatatnya: catat di sini.
-		s.Store.Executions().Add(ctx, Execution{
-			At: start.UTC(), File: job.File, Line: job.Line, Target: "cron " + job.Name, Kind: KindCron,
-			Status: ExecSkipped, Message: "Dilewati: " + res.Error + ".", Actor: "cron",
-		})
+		if job.onSkip != nil {
+			job.onSkip(start, res.Error)
+		}
 	case err != nil:
 		res.Status, res.Error = CronError, err.Error() // HookError: "hook file:baris: pesan"
-		s.logger().Error("cron: job gagal", "job", job.Name, "file", job.File, "err", res.Error, "duration_ms", res.Duration.Milliseconds())
+		s.logger().Error("cron: job gagal", "job", job.name, "file", job.file, "err", res.Error, "duration_ms", res.Duration.Milliseconds())
 	default:
 		res.Status = CronOK
-		s.logger().Info("cron: job selesai", "job", job.Name, "trigger", trigger, "duration_ms", res.Duration.Milliseconds())
+		s.logger().Info("cron: job selesai", "job", job.name, "trigger", trigger, "duration_ms", res.Duration.Milliseconds())
 	}
 	if res.Status != CronSkipped {
-		if res.Warning = slowWarning(job.Schedule, at, res.Duration); res.Warning != "" {
-			s.logger().Warn("cron: job lambat", "job", job.Name, "duration_ms", res.Duration.Milliseconds(), "warning", res.Warning)
+		if res.Warning = slowWarning(job.schedule, at, res.Duration); res.Warning != "" {
+			s.logger().Warn("cron: job lambat", "job", job.name, "duration_ms", res.Duration.Milliseconds(), "warning", res.Warning)
 		}
 	}
 
@@ -256,15 +291,16 @@ func (s *Scheduler) runJob(ctx context.Context, job Registration, at time.Time, 
 	if _, err := s.Pool.Exec(done,
 		`UPDATE _cron_runs SET status = $3, finished_at = now(), duration_ms = $4, error = NULLIF($5, ''), warning = NULLIF($6, '')
 		 WHERE job = $1 AND scheduled_at = $2`,
-		job.Name, at, res.Status, res.Duration.Milliseconds(), res.Error, res.Warning); err != nil {
-		s.logger().Error("cron: gagal mencatat hasil", "job", job.Name, "err", err)
+		job.name, at, res.Status, res.Duration.Milliseconds(), res.Error, res.Warning); err != nil {
+		s.logger().Error("cron: gagal mencatat hasil", "job", job.name, "err", err)
 	}
 	return res
 }
 
 var errStillRunning = errors.New("cron: masih berjalan")
 
-func (s *Scheduler) prune(ctx context.Context) {
+// Prune menghapus riwayat _cron_runs yang lebih tua dari Retention (default 7 hari).
+func (s *Scheduler) Prune(ctx context.Context) {
 	keep := s.Retention
 	if keep <= 0 {
 		keep = 7 * 24 * time.Hour

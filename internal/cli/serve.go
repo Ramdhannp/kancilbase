@@ -205,6 +205,9 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	defer cancel()
 	// Pembersihan berkas berkala (isi pending_delete, upload yatim, purge). Aman di banyak instance: kunci advisory.
 	go (&files.Cleaner{Service: srv.Files, Logger: log}).Run(runCtx)
+	// Job terjadwal milik plugin berjalan walau folder kb_hooks tidak ada; tanpa plugin aktif yang
+	// punya job, tiap menit hanya memeriksa registri.
+	go (&plugins.Scheduler{Registry: pluginHooks, Pool: pool, Logger: log}).Run(runCtx)
 	var store *hooks.Store
 	hooksActive := false
 	if st, err := os.Stat(hooksDir); err == nil && st.IsDir() {

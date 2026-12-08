@@ -1,4 +1,4 @@
-# Registri hook dan endpoint plugin
+# Registri hook, endpoint, dan job plugin
 
 Paket `internal/plugins` (`hooks.go`) adalah registri tempat plugin mendaftarkan hook record
 `before*` dan `after*`. Hook plugin adalah kode Go di dalam binary; hook JS di `kb_hooks/` tidak
@@ -199,3 +199,58 @@ tetap bebas).
   bawaan yang mendaftar endpoint.
 - Belum ada API admin yang menampilkan `Routes()`, dan belum ada log per request ke `_logs`.
 - Belum ada pembatasan laju; handler publik (mis. OTP) wajib membatasi sendiri.
+
+# Job terjadwal plugin
+
+`Registry.RegisterJobs(name, jobs...)` mendaftarkan job cron milik plugin, dan `plugins.Scheduler`
+menjalankannya setiap menit.
+
+```go
+reg.RegisterJobs("midtrans",
+    plugins.Job{Name: "cek-pembayaran", Schedule: "*/5 * * * *", Run: func(ctx context.Context, j *plugins.JobContext) error {
+        j.Log("memeriksa pembayaran tertunda")
+        _, err := j.DB.Exec(ctx, `UPDATE _payment_transactions SET status = 'expired' WHERE status = 'pending' AND created_at < now() - interval '1 day'`)
+        return err
+    }},
+)
+// serve: go (&plugins.Scheduler{Registry: reg, Pool: pool, Logger: log}).Run(ctx)
+```
+
+## Pendaftaran
+
+- `Name`: huruf kecil, angka, tanda hubung (`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, maks. 60), unik per plugin.
+  Nama di riwayat dan admin UI: **`plugin:<plugin>/<job>`** (`plugins.JobName`).
+- `Schedule`: cron 5 kolom (menit jam tanggal bulan hari-minggu, **UTC**) atau makro `@hourly`,
+  `@daily`, … Sintaks sama dengan `cronAdd` JS (`hooks.ParseCron`). Jadwal yang tidak bisa dibaca
+  menolak pendaftaran (kode Go yang salah ketahuan saat start, tidak diam-diam tidak jalan).
+- Semua-atau-tidak, termasuk duplikat antar pemanggilan. Plugin baru nonaktif; `Unregister`
+  mencopot hook, endpoint, dan job. `Jobs()` mengembalikan daftar untuk admin UI.
+- Job JS yang namanya diawali `plugin:` dicadangkan: diabaikan dan tampil sebagai konflik
+  `reserved_cron`, supaya tidak bisa bentrok dengan riwayat atau kunci job plugin.
+
+## Eksekusi
+
+Memakai mesin yang sama dengan job JS (`hooks.Scheduler.RunExternal`), jadi perilakunya sama:
+
+- Hanya plugin **aktif** yang dijadwalkan; nonaktif tidak meninggalkan jejak di riwayat.
+- **Aman di banyak instance**: satu jadwal (job + menit) diklaim lewat baris `_cron_runs`; instance
+  lain mendapat `claimed` dan tidak menjalankannya.
+- **Tidak tumpang tindih**: kunci advisory per job; jadwal berikutnya saat job masih berjalan dicatat
+  `skipped`, juga untuk "Jalankan sekarang".
+- Handler berjalan di **satu transaksi** (`JobContext.DB`): COMMIT bila sukses, ROLLBACK bila error
+  atau panic. Panggilan ke layanan luar sebaiknya idempotent karena transaksi bisa dibatalkan.
+- Batas waktu `Scheduler.Timeout` (default 60 detik) sebagai deadline context; handler yang mengabaikan
+  ctx dan selesai terlambat tetap dianggap gagal (ROLLBACK). Job yang durasinya mendekati jarak antar
+  jadwal mendapat peringatan di riwayat.
+- Error dan keluaran (`JobContext.Log`) disamarkan lewat `hooks.RedactText` sebelum masuk riwayat/log.
+- Riwayat `_cron_runs` dibersihkan tiap jam (default 7 hari), sama dengan job JS; tampil di daftar
+  hooks admin (`cronRuns`) dengan nama lengkapnya.
+- `Scheduler.RunNow(ctx, plugin, job)` untuk "Jalankan sekarang": `ErrJobNotFound`, `ErrPluginDisabled`
+  (plugin nonaktif tidak bisa dijalankan manual), hasil dicatat sebagai `manual`.
+- `Scheduler` selalu dijalankan oleh `serve` (tidak bergantung pada folder `kb_hooks`).
+
+## Batas saat ini
+
+- Registri hanya di memori; belum ada plugin bawaan yang mendaftar job, dan belum ada endpoint admin
+  untuk `Jobs()` atau "Jalankan sekarang" job plugin.
+- Jadwal selalu UTC dan resolusi satu menit; job yang terlewat saat semua instance mati tidak dikejar.

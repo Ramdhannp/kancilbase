@@ -125,6 +125,20 @@ func TestMigrateCommands(t *testing.T) {
 	if r := run(t, env, "", "migrate", "status"); r.code != 0 || !strings.Contains(r.stdout, "0 tertunda") {
 		t.Fatalf("status akhir: %+v", r)
 	}
+	// File dihapus dari folder (folder tidak ikut ter-deploy): status melaporkannya hilang.
+	hold, err := os.ReadFile(filepath.Join(dir, "20260101000000_notes.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "20260101000000_notes.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(t, env, "", "migrate", "status"); r.code != 0 || !strings.Contains(r.stdout, "HILANG") || !strings.Contains(r.stdout, "1 hilang dari folder") {
+		t.Fatalf("status file hilang: %+v", r)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "20260101000000_notes.sql"), hold, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// File destruktif butuh konfirmasi.
 	if err := os.WriteFile(filepath.Join(dir, "20260102000000_drop.sql"), []byte("ALTER TABLE notes DROP COLUMN body;\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -451,5 +465,127 @@ func TestServeRealtimeMaxTopics(t *testing.T) {
 			}
 			one.Body.Close()
 		})
+	}
+}
+
+// serveOnce menjalankan `kancil serve` dan menunggu sehat, lalu menghentikannya dan
+// mengembalikan hasilnya (stderr berisi log startup).
+func serveOnce(t *testing.T, env map[string]string, extra ...string) result {
+	t.Helper()
+	addr := freeAddr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan result, 1)
+	go func() { done <- runCtx(t, ctx, env, "", append([]string{"serve", "--http", addr}, extra...)...) }()
+	var err error
+	for i := 0; i < 100; i++ {
+		var resp *http.Response
+		if resp, err = http.Get("http://" + addr + "/api/health"); err == nil {
+			resp.Body.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	r := <-done
+	if err != nil {
+		t.Fatalf("server tidak menyala: %v %+v", err, r)
+	}
+	return r
+}
+
+// Peringatan startup sampai ke log: file tertunda, file berubah setelah dijalankan, file hilang
+// dari folder, dan rule yang berbeda dari file migrasi. Server tetap menyala (bukan error).
+func TestServeStartupWarnsAboutMigrationDifferences(t *testing.T) {
+	env := dbEnv(t)
+	wd := env["_WD"]
+	dir := filepath.Join(wd, "migrations")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, sql string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(sql), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("20260101000000_a.sql", "CREATE TABLE a_tbl (id int);\n")
+	write("20260102000000_b.sql", "CREATE TABLE b_tbl (id int);\n")
+	if r := run(t, env, "", "migrate", "up"); r.code != 0 {
+		t.Fatalf("up: %+v", r)
+	}
+
+	// Bersih: tidak ada peringatan migrasi.
+	r0 := serveOnce(t, env)
+	if r0.code != 0 {
+		t.Fatalf("bersih: %+v", r0)
+	}
+	for _, bad := range []string{"belum dijalankan", "isinya berubah", "tidak ada di folder migrasi"} {
+		if strings.Contains(r0.stderr, bad) {
+			t.Errorf("tidak boleh ada peringatan %q saat bersih:\n%s", bad, r0.stderr)
+		}
+	}
+
+	// a diubah (drift), b dihapus (hilang), c baru (tertunda).
+	write("20260101000000_a.sql", "CREATE TABLE a_tbl (id int, extra text);\n")
+	if err := os.Remove(filepath.Join(dir, "20260102000000_b.sql")); err != nil {
+		t.Fatal(err)
+	}
+	write("20260103000000_c.sql", "CREATE TABLE c_tbl (id int);\n")
+	r := serveOnce(t, env)
+	if r.code != 0 {
+		t.Fatalf("serve harus tetap menyala: %+v", r)
+	}
+	for _, want := range []string{"1 file migrasi belum dijalankan", "20260103000000_c.sql", "isinya berubah", "20260101000000_a.sql", "tidak ada di folder migrasi", "20260102000000_b.sql"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("log startup tanpa %q:\n%s", want, r.stderr)
+		}
+	}
+	if !strings.Contains(r.stderr, "WARN") {
+		t.Errorf("harus berupa peringatan:\n%s", r.stderr)
+	}
+}
+
+// kancil.json warnRuleDrift:false mematikan pemeriksaan rule saat startup; default menyalakannya.
+func TestServeStartupRuleDriftSetting(t *testing.T) {
+	env := dbEnv(t)
+	wd := env["_WD"]
+	if err := os.MkdirAll(filepath.Join(wd, "migrations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(t, env, "", "migrate", "up"); r.code != 0 {
+		t.Fatalf("up: %+v", r)
+	}
+	// Ubah rule langsung di database (tanpa file migrasi) lewat DB.
+	pool, err := pgx.Connect(context.Background(), env["DATABASE_URL"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close(context.Background())
+	if _, err := pool.Exec(context.Background(), `UPDATE _collections SET rules = jsonb_set(rules, '{view}', '"id = @request.auth.id"') WHERE name = 'users'`); err != nil {
+		t.Fatal(err)
+	}
+	on := serveOnce(t, env)
+	if !strings.Contains(on.stderr, "rule di database berbeda dari file migrasi") {
+		t.Errorf("drift harus diperingatkan:\n%s", on.stderr)
+	}
+	if err := os.WriteFile(filepath.Join(wd, "kancil.json"), []byte(`{"warnRuleDrift": false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	off := serveOnce(t, env)
+	if off.code != 0 || strings.Contains(off.stderr, "rule di database berbeda") {
+		t.Errorf("warnRuleDrift=false harus mematikan peringatan:\n%s", off.stderr)
+	}
+}
+
+// Folder migrasi yang ternyata sebuah file ditolak sebelum server menyala, dengan pesan yang
+// menyebut jalurnya (bukan peringatan senyap yang membuat migrasi diam-diam tidak diperiksa).
+func TestServeRejectsMigrationsDirThatIsAFile(t *testing.T) {
+	env := dbEnv(t)
+	if err := os.WriteFile(filepath.Join(env["_WD"], "migrations"), []byte("bukan folder"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, env, "", "serve", "--http", freeAddr(t))
+	if r.code != 2 || !strings.Contains(r.stderr, "adalah file, bukan folder") || !strings.Contains(r.stderr, "migrations") {
+		t.Fatalf("folder berupa file: %+v", r)
 	}
 }

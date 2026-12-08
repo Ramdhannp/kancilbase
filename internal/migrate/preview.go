@@ -197,17 +197,94 @@ func Statements(sql string) []string {
 	return out
 }
 
+// Regex bentuk pernyataan utuh (satu nama, satu aksi), dipakai ReverseDDL di down.go.
 var (
 	reCreateTable = regexp.MustCompile(`(?is)^CREATE TABLE (?:IF NOT EXISTS )?("?[\w]+"?)`)
-	reDropTable   = regexp.MustCompile(`(?is)^DROP TABLE (?:IF EXISTS )?("?[\w]+"?)`)
 	reAddColumn   = regexp.MustCompile(`(?is)^ALTER TABLE ("?[\w]+"?) ADD COLUMN (?:IF NOT EXISTS )?("?[\w]+"?)(.*)$`)
-	reDropColumn  = regexp.MustCompile(`(?is)^ALTER TABLE ("?[\w]+"?) DROP COLUMN (?:IF EXISTS )?("?[\w]+"?)`)
-	reSetNotNull  = regexp.MustCompile(`(?is)^ALTER TABLE ("?[\w]+"?) ALTER COLUMN ("?[\w]+"?) SET NOT NULL`)
-	reAlterType   = regexp.MustCompile(`(?is)^ALTER TABLE ("?[\w]+"?) ALTER COLUMN ("?[\w]+"?) (?:SET DATA )?TYPE (.*)$`)
 	reRenameCol   = regexp.MustCompile(`(?is)^ALTER TABLE ("?[\w]+"?) RENAME COLUMN ("?[\w]+"?) TO ("?[\w]+"?)`)
 	reRenameTable = regexp.MustCompile(`(?is)^ALTER TABLE ("?[\w]+"?) RENAME TO ("?[\w]+"?)`)
 	reIndex       = regexp.MustCompile(`(?is)^CREATE (UNIQUE )?INDEX (?:IF NOT EXISTS )?("?[\w]+"?) ON ("?[\w]+"?)`)
 )
+
+// id: nama (boleh berskema dan/atau dikutip) tabel, kolom, atau index.
+const id = `(?:"[^"]+"|\w+)(?:\.(?:"[^"]+"|\w+))?`
+
+var (
+	reStCreate       = regexp.MustCompile(`(?is)^CREATE (?:UNLOGGED |TEMP(?:ORARY)? )?TABLE (?:IF NOT EXISTS )?(` + id + `)`)
+	reDropTable      = regexp.MustCompile(`(?is)^DROP TABLE (?:IF EXISTS )?(.*)$`)
+	reDropOther      = regexp.MustCompile(`(?is)^DROP (SCHEMA|DATABASE|EXTENSION|TYPE|DOMAIN|MATERIALIZED VIEW|VIEW|SEQUENCE|FUNCTION|PROCEDURE|TRIGGER|ROLE|USER)\b`)
+	reDropIndex      = regexp.MustCompile(`(?is)^DROP INDEX (?:CONCURRENTLY )?(?:IF EXISTS )?(.*)$`)
+	reTruncate       = regexp.MustCompile(`(?is)^TRUNCATE (?:TABLE )?(?:ONLY )?(.*)$`)
+	reDelete         = regexp.MustCompile(`(?is)^DELETE FROM (?:ONLY )?(` + id + `)(.*)$`)
+	reUpdate         = regexp.MustCompile(`(?is)^UPDATE (?:ONLY )?(` + id + `)\s+SET\b`)
+	reInsert         = regexp.MustCompile(`(?is)^INSERT INTO (` + id + `)`)
+	reAlterTable     = regexp.MustCompile(`(?is)^ALTER TABLE (?:IF EXISTS )?(?:ONLY )?(` + id + `) (.*)$`)
+	reActAdd         = regexp.MustCompile(`(?is)^ADD (?:COLUMN )?(?:IF NOT EXISTS )?(` + id + `)(.*)$`)
+	reActDropCol     = regexp.MustCompile(`(?is)^DROP (?:COLUMN )?(?:IF EXISTS )?(` + id + `)\s*(?:CASCADE|RESTRICT)?$`)
+	reActDropConstr  = regexp.MustCompile(`(?is)^DROP CONSTRAINT (?:IF EXISTS )?(` + id + `)`)
+	reActNotNull     = regexp.MustCompile(`(?is)^ALTER (?:COLUMN )?(` + id + `) SET NOT NULL`)
+	reActType        = regexp.MustCompile(`(?is)^ALTER (?:COLUMN )?(` + id + `) (?:SET DATA )?TYPE (.*)$`)
+	reActRenameCol   = regexp.MustCompile(`(?is)^RENAME (?:COLUMN )?(` + id + `) TO (` + id + `)`)
+	reActRenameTable = regexp.MustCompile(`(?is)^RENAME TO (` + id + `)`)
+	reStIndex        = regexp.MustCompile(`(?is)^CREATE (UNIQUE )?INDEX (?:CONCURRENTLY )?(?:IF NOT EXISTS )?(` + id + `) ON (?:ONLY )?(` + id + `)`)
+	reTrailing       = regexp.MustCompile(`(?is)\s+(?:RESTART IDENTITY|CONTINUE IDENTITY|CASCADE|RESTRICT)\b.*$`)
+)
+
+var (
+	reAddConstraint = regexp.MustCompile(`(?is)^ADD (?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE)\b`)
+	reWhere         = regexp.MustCompile(`(?is)\bWHERE\b`)
+)
+
+// ref adalah nama objek: name untuk ditampilkan (tanpa skema dan kutip) dan sql untuk dipakai
+// di query hitung (berkutip, skema dipertahankan).
+type ref struct{ name, sql string }
+
+func mkRef(s string) ref {
+	parts := strings.Split(strings.TrimSpace(s), ".")
+	// Titik di dalam nama berkutip tidak didukung; id di atas tidak mengizinkannya.
+	for i, p := range parts {
+		parts[i] = unquote(p)
+	}
+	return ref{name: parts[len(parts)-1], sql: pgx.Identifier(parts).Sanitize()}
+}
+
+// refs memecah daftar nama dipisah koma ("a, public.b CASCADE") menjadi ref.
+func refs(list string) []ref {
+	list = reTrailing.ReplaceAllString(strings.TrimSpace(list), "")
+	var out []ref
+	for _, part := range splitTop(list) {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, mkRef(part))
+		}
+	}
+	return out
+}
+
+// splitTop memecah s pada koma di luar tanda kurung dan tanda kutip.
+func splitTop(s string) []string {
+	var out []string
+	depth, start := 0, 0
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case c == ',' && depth == 0:
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, s[start:])
+}
 
 func unquote(s string) string { return strings.Trim(s, `"`) }
 
@@ -227,82 +304,152 @@ func count(ctx context.Context, tx pgx.Tx, q string) *int64 {
 	return &n
 }
 
+// analyzeDDL menilai tiap statement terhadap data saat ini. Aturannya: apa pun yang bisa
+// menghapus atau merusak data bertanda danger (tabel/kolom berisi, TRUNCATE, DELETE, DROP
+// SCHEMA dan sejenisnya, perubahan tipe, NOT NULL pada kolom yang masih kosong), dan yang tidak
+// dikenali bertanda warn. Pernyataan dengan beberapa nama (DROP TABLE a, b) atau beberapa aksi
+// (ALTER TABLE t DROP COLUMN a, DROP COLUMN b) dinilai satu per satu. Jenis dampak dibatasi pada
+// yang dikenal admin UI; DML dan DROP lain dilaporkan sebagai "other" dengan judul spesifik.
 func analyzeDDL(ctx context.Context, tx pgx.Tx, sql string) []Impact {
 	var out []Impact
-	rows := func(t string) *int64 { return count(ctx, tx, `SELECT count(*) FROM `+quote(t)) }
+	rows := func(t ref) *int64 { return count(ctx, tx, `SELECT count(*) FROM `+t.sql) }
 	for _, st := range Statements(sql) {
 		oneLine := strings.Join(strings.Fields(st), " ")
-		if m := reCreateTable.FindStringSubmatch(st); m != nil {
-			t := unquote(m[1])
-			out = append(out, Impact{Kind: "create_table", Table: t, Title: "Buat tabel " + t, Detail: "Tidak menyentuh data yang ada.", Severity: SeveritySafe})
-		} else if m := reDropTable.FindStringSubmatch(st); m != nil {
-			t := unquote(m[1])
-			im := Impact{Kind: "drop_table", Table: t, Title: "Hapus tabel " + t, Detail: "Semua baris hilang permanen.", Rows: rows(t), Severity: SeverityDanger}
+		short := oneLine
+		if len(short) > 160 {
+			short = short[:160] + "…"
+		}
+		switch {
+		case reStCreate.MatchString(st):
+			t := mkRef(reStCreate.FindStringSubmatch(st)[1])
+			out = append(out, Impact{Kind: "create_table", Table: t.name, Title: "Buat tabel " + t.name, Detail: "Tidak menyentuh data yang ada.", Severity: SeveritySafe})
+		case reDropTable.MatchString(st):
+			for _, t := range refs(reDropTable.FindStringSubmatch(st)[1]) {
+				im := Impact{Kind: "drop_table", Table: t.name, Title: "Hapus tabel " + t.name, Detail: "Semua baris hilang permanen.", Rows: rows(t), Severity: SeverityDanger}
+				if im.Rows != nil && *im.Rows == 0 {
+					im.Detail, im.Severity = "Tabel kosong: tidak ada data yang hilang.", SeverityWarn
+				}
+				out = append(out, im)
+			}
+		case reDropOther.MatchString(st):
+			what := strings.ToLower(reDropOther.FindStringSubmatch(st)[1])
+			out = append(out, Impact{Kind: "other", Table: "—", Title: "Hapus " + what, Detail: "Objek dan isinya bisa hilang permanen. " + short, Severity: SeverityDanger})
+		case reDropIndex.MatchString(st):
+			for _, ix := range refs(reDropIndex.FindStringSubmatch(st)[1]) {
+				out = append(out, Impact{Kind: "index", Table: "—", Title: "Hapus index " + ix.name, Detail: "Data tetap; query yang memakai index ini bisa melambat.", Severity: SeverityWarn})
+			}
+		case reTruncate.MatchString(st):
+			for _, t := range refs(reTruncate.FindStringSubmatch(st)[1]) {
+				im := Impact{Kind: "other", Table: t.name, Title: "Kosongkan tabel " + t.name, Detail: "Semua baris hilang permanen.", Rows: rows(t), Severity: SeverityDanger}
+				if im.Rows != nil && *im.Rows == 0 {
+					im.Detail, im.Severity = "Tabel kosong: tidak ada data yang hilang.", SeverityWarn
+				}
+				out = append(out, im)
+			}
+		case reDelete.MatchString(st):
+			m := reDelete.FindStringSubmatch(st)
+			t := mkRef(m[1])
+			im := Impact{Kind: "other", Table: t.name, Title: "Hapus baris dari " + t.name, Rows: rows(t), Severity: SeverityDanger}
+			if reWhere.MatchString(m[2]) {
+				im.Detail = "Baris yang cocok dengan WHERE hilang permanen (jumlah di sini = seluruh baris tabel)."
+			} else {
+				im.Detail = "Semua baris hilang permanen."
+			}
 			if im.Rows != nil && *im.Rows == 0 {
 				im.Detail, im.Severity = "Tabel kosong: tidak ada data yang hilang.", SeverityWarn
 			}
 			out = append(out, im)
-		} else if m := reAddColumn.FindStringSubmatch(st); m != nil {
-			t, c, rest := unquote(m[1]), unquote(m[2]), strings.ToUpper(m[3])
-			notNull := strings.Contains(rest, "NOT NULL") && !strings.Contains(rest, "DEFAULT")
-			n := rows(t)
-			im := Impact{Kind: "add_column", Table: t, Column: c, Title: "Tambah kolom " + t + "." + c, Rows: n, Severity: SeveritySafe}
-			switch {
-			case notNull:
-				im.Detail = "NOT NULL tanpa DEFAULT: gagal bila tabel sudah berisi."
-				if n != nil && *n > 0 {
-					im.Severity = SeverityDanger
+		case reUpdate.MatchString(st):
+			t := mkRef(reUpdate.FindStringSubmatch(st)[1])
+			out = append(out, Impact{Kind: "other", Table: t.name, Title: "Ubah data " + t.name, Detail: "Nilai lama ditimpa; tidak bisa dikembalikan tanpa cadangan.", Rows: rows(t), Severity: SeverityWarn})
+		case reInsert.MatchString(st):
+			t := mkRef(reInsert.FindStringSubmatch(st)[1])
+			out = append(out, Impact{Kind: "other", Table: t.name, Title: "Tambah data ke " + t.name, Detail: "Menambah baris; tidak menghapus data yang ada.", Severity: SeveritySafe})
+		case reAlterTable.MatchString(st):
+			m := reAlterTable.FindStringSubmatch(st)
+			t := mkRef(m[1])
+			unknown := false
+			for _, act := range splitTop(m[2]) {
+				act = strings.TrimSpace(act)
+				if ims := alterAction(ctx, tx, t, act, oneLine, rows); ims != nil {
+					out = append(out, ims...)
+				} else {
+					unknown = true
 				}
-			case strings.Contains(rest, "DEFAULT"):
-				im.Detail = "Baris lama diisi nilai DEFAULT."
-			default:
-				im.Detail = "Baris lama bernilai NULL."
 			}
-			out = append(out, im)
-		} else if m := reDropColumn.FindStringSubmatch(st); m != nil {
-			t, c := unquote(m[1]), unquote(m[2])
-			filled := count(ctx, tx, `SELECT count(*) FROM `+quote(t)+` WHERE `+quote(c)+` IS NOT NULL`)
-			im := Impact{Kind: "drop_column", Table: t, Column: c, Title: "Hapus kolom " + t + "." + c,
-				Detail: "Isi kolom hilang permanen (baris yang terisi dihitung di sini).", Rows: filled, Severity: SeverityDanger}
-			if filled != nil && *filled == 0 {
-				im.Detail, im.Severity = "Kolom belum pernah diisi: tidak ada data yang hilang.", SeverityWarn
+			if unknown {
+				out = append(out, Impact{Kind: "other", Table: "—", Title: "Perintah lain", Detail: short, Severity: SeverityWarn})
 			}
-			out = append(out, im)
-		} else if m := reSetNotNull.FindStringSubmatch(st); m != nil {
-			t, c := unquote(m[1]), unquote(m[2])
-			nulls := count(ctx, tx, `SELECT count(*) FROM `+quote(t)+` WHERE `+quote(c)+` IS NULL`)
-			im := Impact{Kind: "alter_column", Table: t, Column: c, Title: "Wajibkan kolom " + t + "." + c, Detail: "Kolom tidak boleh kosong lagi.", Rows: nulls, Severity: SeverityWarn}
-			if nulls != nil && *nulls > 0 {
-				im.Detail, im.Severity = fmt.Sprintf("%d baris masih kosong: migrasi akan gagal sampai diisi.", *nulls), SeverityDanger
-			}
-			out = append(out, im)
-		} else if m := reAlterType.FindStringSubmatch(st); m != nil {
-			t, c := unquote(m[1]), unquote(m[2])
-			out = append(out, Impact{Kind: "alter_column", Table: t, Column: c, Title: "Ubah tipe " + t + "." + c,
-				Detail: "Nilai lama dikonversi; nilai yang tidak bisa dikonversi membuat migrasi gagal. " + oneLine, Rows: rows(t), Severity: SeverityDanger})
-		} else if m := reRenameCol.FindStringSubmatch(st); m != nil {
-			t := unquote(m[1])
-			out = append(out, Impact{Kind: "alter_column", Table: t, Column: unquote(m[2]), Title: "Ganti nama kolom " + t + "." + unquote(m[2]) + " → " + unquote(m[3]),
-				Detail: "Data tetap; client yang memakai nama lama perlu diperbarui.", Severity: SeverityWarn})
-		} else if m := reRenameTable.FindStringSubmatch(st); m != nil {
-			t := unquote(m[1])
-			out = append(out, Impact{Kind: "alter_column", Table: t, Title: "Ganti nama tabel " + t + " → " + unquote(m[2]),
-				Detail: "Data tetap; endpoint REST ikut berganti nama.", Rows: rows(t), Severity: SeverityWarn})
-		} else if m := reIndex.FindStringSubmatch(st); m != nil {
-			t := unquote(m[3])
-			im := Impact{Kind: "index", Table: t, Title: "Index " + unquote(m[2]), Detail: "Mempercepat query.", Rows: rows(t), Severity: SeveritySafe}
+		case reStIndex.MatchString(st):
+			m := reStIndex.FindStringSubmatch(st)
+			t := mkRef(m[3])
+			im := Impact{Kind: "index", Table: t.name, Title: "Index " + mkRef(m[2]).name, Detail: "Mempercepat query.", Rows: rows(t), Severity: SeveritySafe}
 			if m[1] != "" {
 				im.Detail, im.Severity = "Unik: gagal bila ada nilai ganda.", SeverityWarn
 			}
 			out = append(out, im)
-		} else {
-			if len(oneLine) > 160 {
-				oneLine = oneLine[:160] + "…"
-			}
-			out = append(out, Impact{Kind: "other", Table: "—", Title: "Perintah lain", Detail: oneLine, Severity: SeverityWarn})
+		default:
+			out = append(out, Impact{Kind: "other", Table: "—", Title: "Perintah lain", Detail: short, Severity: SeverityWarn})
 		}
 	}
 	return out
+}
+
+// alterAction menilai satu aksi dari ALTER TABLE; nil bila aksinya tidak dikenali.
+func alterAction(ctx context.Context, tx pgx.Tx, t ref, act, stmt string, rows func(ref) *int64) []Impact {
+	switch {
+	case reActAdd.MatchString(act) && !reAddConstraint.MatchString(act):
+		m := reActAdd.FindStringSubmatch(act)
+		c, rest := mkRef(m[1]).name, strings.ToUpper(m[2])
+		notNull := strings.Contains(rest, "NOT NULL") && !strings.Contains(rest, "DEFAULT")
+		n := rows(t)
+		im := Impact{Kind: "add_column", Table: t.name, Column: c, Title: "Tambah kolom " + t.name + "." + c, Rows: n, Severity: SeveritySafe}
+		switch {
+		case notNull:
+			im.Detail = "NOT NULL tanpa DEFAULT: gagal bila tabel sudah berisi."
+			if n != nil && *n > 0 {
+				im.Severity = SeverityDanger
+			}
+		case strings.Contains(rest, "DEFAULT"):
+			im.Detail = "Baris lama diisi nilai DEFAULT."
+		default:
+			im.Detail = "Baris lama bernilai NULL."
+		}
+		return []Impact{im}
+	case reActDropCol.MatchString(act):
+		c := mkRef(reActDropCol.FindStringSubmatch(act)[1])
+		filled := count(ctx, tx, `SELECT count(*) FROM `+t.sql+` WHERE `+quote(c.name)+` IS NOT NULL`)
+		im := Impact{Kind: "drop_column", Table: t.name, Column: c.name, Title: "Hapus kolom " + t.name + "." + c.name,
+			Detail: "Isi kolom hilang permanen (baris yang terisi dihitung di sini).", Rows: filled, Severity: SeverityDanger}
+		if filled != nil && *filled == 0 {
+			im.Detail, im.Severity = "Kolom belum pernah diisi: tidak ada data yang hilang.", SeverityWarn
+		}
+		return []Impact{im}
+	case reActDropConstr.MatchString(act):
+		n := mkRef(reActDropConstr.FindStringSubmatch(act)[1]).name
+		return []Impact{{Kind: "alter_column", Table: t.name, Title: "Hapus constraint " + n, Detail: "Data tetap; aturan integritas data berkurang.", Severity: SeverityWarn}}
+	case reActNotNull.MatchString(act):
+		c := mkRef(reActNotNull.FindStringSubmatch(act)[1])
+		nulls := count(ctx, tx, `SELECT count(*) FROM `+t.sql+` WHERE `+quote(c.name)+` IS NULL`)
+		im := Impact{Kind: "alter_column", Table: t.name, Column: c.name, Title: "Wajibkan kolom " + t.name + "." + c.name, Detail: "Kolom tidak boleh kosong lagi.", Rows: nulls, Severity: SeverityWarn}
+		if nulls != nil && *nulls > 0 {
+			im.Detail, im.Severity = fmt.Sprintf("%d baris masih kosong: migrasi akan gagal sampai diisi.", *nulls), SeverityDanger
+		}
+		return []Impact{im}
+	case reActType.MatchString(act):
+		c := mkRef(reActType.FindStringSubmatch(act)[1]).name
+		return []Impact{{Kind: "alter_column", Table: t.name, Column: c, Title: "Ubah tipe " + t.name + "." + c,
+			Detail: "Nilai lama dikonversi; nilai yang tidak bisa dikonversi membuat migrasi gagal. " + stmt, Rows: rows(t), Severity: SeverityDanger}}
+	case reActRenameCol.MatchString(act):
+		m := reActRenameCol.FindStringSubmatch(act)
+		from, to := mkRef(m[1]).name, mkRef(m[2]).name
+		return []Impact{{Kind: "alter_column", Table: t.name, Column: from, Title: "Ganti nama kolom " + t.name + "." + from + " → " + to,
+			Detail: "Data tetap; client yang memakai nama lama perlu diperbarui.", Severity: SeverityWarn}}
+	case reActRenameTable.MatchString(act):
+		return []Impact{{Kind: "alter_column", Table: t.name, Title: "Ganti nama tabel " + t.name + " → " + mkRef(reActRenameTable.FindStringSubmatch(act)[1]).name,
+			Detail: "Data tetap; endpoint REST ikut berganti nama.", Rows: rows(t), Severity: SeverityWarn}}
+	}
+	return nil
 }
 
 // currentState membaca kondisi collection saat ini (lewat id, lalu nama).

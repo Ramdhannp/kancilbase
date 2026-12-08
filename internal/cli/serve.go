@@ -295,8 +295,9 @@ migrasi dan JS hooks dimuat ulang otomatis saat file berubah.
 Bila DATABASE_URL kosong, Postgres 16 lokal dijalankan otomatis: binary-nya diunduh sekali ke
 ~/.kancilbase/postgres/ (butuh internet pada pemakaian pertama), data proyek disimpan di
 --data-dir dan dipakai ulang di run berikutnya. Folder data ditambahkan ke .gitignore bila file
-itu ada. Postgres berhenti bersama kancil dev. Tidak bisa? Pakai "docker compose up" atau isi
-DATABASE_URL.
+itu ada. Postgres berhenti bersama kancil dev. Platform yang didukung: linux, macOS (amd64 dan
+arm64), dan windows/amd64. Tidak bisa (platform lain, tanpa internet, atau root)? Pakai
+"docker compose up" atau isi DATABASE_URL.
 
 Contoh:
   kancil dev
@@ -368,7 +369,7 @@ func devPostgresError(err error) error {
 	const alt = "isi DATABASE_URL dengan Postgres 14+ yang sudah ada, atau jalankan \"docker compose up\""
 	switch {
 	case errors.Is(err, devpg.ErrUnsupported):
-		return fmt.Errorf("%v; %s", err, alt)
+		return fmt.Errorf("%v; %s (lihat docs/docker.md)", err, alt)
 	case errors.Is(err, devpg.ErrRoot):
 		return fmt.Errorf("%v: jalankan kancil dev sebagai user biasa, atau %s", err, alt)
 	case errors.Is(err, devpg.ErrDataDir), errors.Is(err, devpg.ErrInUse):
@@ -397,7 +398,7 @@ func (a *App) devMigrate(ctx context.Context, f serverFlags, dsn string) {
 		return
 	}
 	defer pool.Close()
-	ran, err := migrate.UpChecked(ctx, pool, migs, migrate.UpOptions{})
+	ran, err := migrate.UpChecked(ctx, pool, migs, migrate.UpOptions{Env: cfg.Env})
 	for _, name := range ran {
 		fmt.Fprintf(a.Stderr, "✓ migrasi %s\n", name)
 	}

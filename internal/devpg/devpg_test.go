@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,5 +153,56 @@ func TestRunningPID(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "postmaster.pid"), []byte("999999999\n"), 0o600)
 	if _, ok := runningPID(dir); ok {
 		t.Fatal("PID basi dianggap hidup")
+	}
+}
+
+func TestCheckPlatformMatrix(t *testing.T) {
+	ok := []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64"}
+	bad := []string{"linux/386", "linux/arm", "linux/riscv64", "linux/s390x", "darwin/386", "windows/arm64", "windows/386", "freebsd/amd64", "openbsd/amd64", "js/wasm", "android/arm64"}
+	for _, p := range ok {
+		parts := strings.SplitN(p, "/", 2)
+		if err := CheckPlatform(parts[0], parts[1]); err != nil {
+			t.Errorf("%s harus didukung: %v", p, err)
+		}
+	}
+	for _, p := range bad {
+		parts := strings.SplitN(p, "/", 2)
+		err := CheckPlatform(parts[0], parts[1])
+		if !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%s harus ditolak: %v", p, err)
+			continue
+		}
+		// Pesan menyebut platform ini dan seluruh daftar yang didukung.
+		if !strings.Contains(err.Error(), p) {
+			t.Errorf("pesan tidak menyebut %s: %v", p, err)
+		}
+		for _, s := range ok {
+			if !strings.Contains(err.Error(), s) {
+				t.Errorf("pesan %s tidak memuat daftar %s: %v", p, s, err)
+			}
+		}
+	}
+	want := append([]string(nil), ok...)
+	sort.Strings(want)
+	if got := Platforms(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("Platforms() = %v, want %v", got, want)
+	}
+}
+
+// Platform tidak didukung ditolak sebelum ada folder, file, atau unduhan yang dibuat.
+func TestStartRejectsUnsupportedPlatformWithoutSideEffects(t *testing.T) {
+	prev := currentPlatform
+	currentPlatform = func() (string, string) { return "freebsd", "amd64" }
+	defer func() { currentPlatform = prev }()
+
+	root := t.TempDir()
+	dataDir, cache := filepath.Join(root, "kb_data"), filepath.Join(root, "cache")
+	_, err := Start(Options{DataDir: dataDir, CacheDir: cache})
+	if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "freebsd/amd64") {
+		t.Fatalf("err = %v", err)
+	}
+	entries, _ := os.ReadDir(root)
+	if len(entries) != 0 {
+		t.Errorf("Start menyisakan %d entri di %s", len(entries), root)
 	}
 }

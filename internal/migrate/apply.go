@@ -221,6 +221,7 @@ func RecordApplied(ctx context.Context, tx pgx.Tx, m Migration) error {
 	if err := EnsureTable(ctx, tx); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO _migrations (file, checksum) VALUES ($1, $2)`, m.Name, m.Checksum())
+	// Semua pemanggil adalah perubahan lewat admin (generator): lama eksekusinya tidak diukur.
+	_, err := tx.Exec(ctx, recordSQL, m.Name, m.Checksum(), ViaUI, nil, "", "")
 	return err
 }

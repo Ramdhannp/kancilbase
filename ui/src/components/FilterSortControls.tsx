@@ -4,7 +4,7 @@ import type { Collection, Field } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { recordLabel } from "@/lib/records";
+import { RelationPicker } from "@/components/RelationPicker";
 
 // --- filter -----------------------------------------------------------------------------
 
@@ -162,22 +162,8 @@ function ValueInput({
   collections?: Collection[];
   error?: string | null;
 }) {
-  const target = field?.type === "relation" ? collections?.find((c) => c.name === field.relationTo) : undefined;
-  if (target) {
-    // Pilih record tujuan, bukan mengetik id; id yang tidak dikenal (filter manual) tetap ditampilkan.
-    const known = target.records.some((r) => r.id === value);
-    return (
-      <select id={id} value={value} onChange={(e) => onChange(e.target.value)} className={cn(selectClass, "min-w-0 flex-1")} aria-label="Nilai">
-        <option value="">— pilih {target.name} —</option>
-        {!known && value && <option value={value}>{value}</option>}
-        {target.records.map((r) => (
-          <option key={r.id} value={r.id}>
-            {recordLabel(r)}
-            {recordLabel(r) !== r.id ? ` · ${r.id}` : ""}
-          </option>
-        ))}
-      </select>
-    );
+  if (field?.type === "relation" && collections?.some((c) => c.name === field.relationTo)) {
+    return <RelationPicker collections={collections} field={field} value={value} onChange={onChange} id={id} ariaLabel="Nilai" className="flex-1" />;
   }
   if (field?.type === "date") {
     // Nilai disimpan sebagai YYYY-MM-DD; filter manual dengan jam tetap dibiarkan apa adanya.

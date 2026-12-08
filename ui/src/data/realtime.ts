@@ -90,6 +90,19 @@ export const realtimeConnections: RealtimeConnection[] = [
     eventsSent: 9,
   },
   {
+    // Heartbeat berhenti >2 interval: koneksi diduga mati di balik proxy dan menunggu dibersihkan.
+    id: "sse_dd91",
+    instance: "kb-1",
+    auth: { kind: "anon" },
+    topics: ["products"],
+    ip: "36.71.4.208",
+    userAgent: "Safari 18 · iOS",
+    connectedAt: "2026-12-07T02:40:10.000Z",
+    lastEventAt: "2026-12-07T04:51:12.000Z",
+    lastHeartbeatAt: "2026-12-07T05:03:20.000Z",
+    eventsSent: 9,
+  },
+  {
     id: "sse_3b6e",
     instance: "kb-1",
     auth: { kind: "record", collection: "users", recordId: "7b1e…c2" },

@@ -9,11 +9,12 @@ import {
   type RealtimeAction,
   type RealtimeConnection,
   type RealtimeEvent,
-  type RealtimeRuntime,
 } from "@/data/realtime";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { authLabel, durationSince, eventsPerMinute, groupByAuth, applyFeedEvent, authKey, dismissDeleted, emptyFeed, eventAccess, groupDecisions, hiddenFields, recordPreview, sanitizeSnapshot, subscriberFromAuth, type AccessDecision, matchesTopic, receivesEvent, type FeedState, subscriberAuth, type Subscriber, initialSse, retryOutcome, backoffMs, POLL_MS, type NetworkSim, type SseState } from "@/lib/realtime";
+import { authLabel, eventsPerMinute, groupByAuth, applyFeedEvent, authKey, dismissDeleted, emptyFeed, eventAccess, groupDecisions, hiddenFields, recordPreview, sanitizeSnapshot, subscriberFromAuth, type AccessDecision, matchesTopic, receivesEvent, type FeedState, subscriberAuth, type Subscriber, initialSse, retryOutcome, backoffMs, POLL_MS, type NetworkSim, type SseState } from "@/lib/realtime";
+import { AuthBadge } from "@/components/AuthBadge";
+import { ActiveSubscriptions } from "@/components/ActiveSubscriptions";
 import { SseStatusIndicator } from "@/components/SseStatusIndicator";
 import { SubscriptionPanel } from "@/components/SubscriptionPanel";
 import { LiveFeed } from "@/components/LiveFeed";
@@ -51,15 +52,6 @@ function StatCard({ label, value, hint, icon: Icon, tone = "text-fg" }: { label:
       <p className={cn("font-mono text-2xl font-semibold", tone)}>{value}</p>
       {hint && <p className="text-[11px] text-fg-muted">{hint}</p>}
     </div>
-  );
-}
-
-export function AuthBadge({ auth }: { auth: AuthContext }) {
-  const tone = auth.kind === "anon" ? "neutral" : auth.kind === "superuser" ? "accent" : "info";
-  return (
-    <Badge tone={tone} className="font-mono">
-      {authLabel(auth)}
-    </Badge>
   );
 }
 
@@ -172,37 +164,6 @@ function EventRow({ ev, open, onToggle, fresh, collections, connections, access 
           )}
         </div>
       )}
-    </li>
-  );
-}
-
-function ConnectionRow({ conn, runtime, now, mine }: { conn: RealtimeConnection; runtime: RealtimeRuntime; now: Date; mine?: boolean }) {
-  const sinceBeat = (now.getTime() - new Date(conn.lastHeartbeatAt).getTime()) / 1000;
-  const stale = sinceBeat > runtime.heartbeatSeconds * 2;
-  return (
-    <li className={cn("space-y-1.5 border-b border-border px-3 py-2.5 text-xs last:border-b-0", mine && "bg-primary-soft/30")}>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono font-medium">{conn.id}</span>
-        <AuthBadge auth={conn.auth} />
-        {mine && <Badge tone="primary">koneksi uji</Badge>}
-        <span className="ml-auto font-mono text-fg-muted">{conn.eventsSent} event</span>
-      </div>
-      <div className="flex flex-wrap gap-1">
-        {conn.topics.map((t) => (
-          <span key={t} className="rounded-sm border border-border bg-surface-muted px-1.5 py-0.5 font-mono text-[11px]">
-            {t}
-          </span>
-        ))}
-        <span className="px-1 py-0.5 text-[11px] text-fg-muted">
-          {conn.topics.length}/{runtime.maxTopicsPerConnection} topik
-        </span>
-      </div>
-      <p className="flex flex-wrap gap-x-3 text-fg-muted">
-        <span>{conn.userAgent}</span>
-        <span className="font-mono">{conn.ip}</span>
-        <span>terhubung {durationSince(conn.connectedAt, now)}</span>
-        <span className={cn(stale && "text-danger")}>heartbeat {durationSince(conn.lastHeartbeatAt, now)} lalu</span>
-      </p>
     </li>
   );
 }
@@ -555,19 +516,7 @@ export function RealtimePage({ collections: allCollections, onOpenMenu }: { coll
             )}
           </section>
 
-          <section aria-labelledby="rt-conn-title" className="rounded-lg border border-border bg-surface">
-            <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
-              <h2 id="rt-conn-title" className="text-sm font-semibold">
-                Koneksi aktif
-              </h2>
-              <span className="text-xs text-fg-muted">{connections.length}</span>
-            </div>
-            <ul className="max-h-[32rem] overflow-auto">
-              {connections.map((c) => (
-                <ConnectionRow key={c.id} conn={c} runtime={runtime} now={now} mine={c.id === test?.id} />
-              ))}
-            </ul>
-          </section>
+          <ActiveSubscriptions connections={connections} runtime={runtime} now={now} testId={test?.id} onDisconnect={(id) => setConnections((cs) => cs.filter((c) => c.id !== id))} />
         </div>
 
         <section aria-labelledby="rt-flow-title" className="rounded-lg border border-border bg-surface p-4">

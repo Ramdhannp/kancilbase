@@ -61,7 +61,7 @@ func TestRegistryMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(users.Incoming) != 1 || users.Incoming[0] != (collections.RelationRef{Collection: "posts", Field: "owner", Required: true}) {
+	if len(users.Incoming) != 1 || users.Incoming[0] != (collections.RelationRef{Collection: "posts", Field: "owner", Required: true, Expand: "posts_via_owner"}) {
 		t.Fatalf("incoming users: %+v", users.Incoming)
 	}
 	if users.LabelField != "email" && users.LabelField != "name" {

@@ -29,6 +29,9 @@ type RelationRef struct {
 	Collection string `json:"collection"`
 	Field      string `json:"field"`
 	Required   bool   `json:"required"`
+	// Expand: nama ?expand= relasi balik ("<collection>_via_<field>"); kosong bila tidak bisa
+	// disematkan (field relation hidden, atau collection asal internal).
+	Expand string `json:"expand,omitempty"`
 }
 
 // CollectionMeta adalah entri registri: collection beserta metadata turunan yang sering dipakai.
@@ -96,7 +99,11 @@ func buildMeta(all []*schema.Collection) map[string]*CollectionMeta {
 				continue
 			}
 			if target := out[f.RelationTo]; target != nil {
-				target.Incoming = append(target.Incoming, RelationRef{Collection: c.Name, Field: f.Name, Required: f.Required})
+				ref := RelationRef{Collection: c.Name, Field: f.Name, Required: f.Required}
+				if !f.Hidden && IsRoutable(c) {
+					ref.Expand = c.Name + "_via_" + f.Name
+				}
+				target.Incoming = append(target.Incoming, ref)
 			}
 		}
 	}

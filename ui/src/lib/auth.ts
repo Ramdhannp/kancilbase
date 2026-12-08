@@ -112,7 +112,7 @@ export const LOGIN_MAX_FAILS = 5;
 export const LOGIN_WINDOW_S = 60;
 
 export const ACCESS_TTL_MS = 15 * 60 * 1000;
-const SESSION_KEY = "kb_admin_session";
+export const SESSION_KEY = "kb_admin_session";
 const failures: number[] = [];
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -321,10 +321,11 @@ export async function refreshSession(s: AdminSession, now = Date.now()): Promise
   };
 }
 
-export const SESSION_END_MESSAGE: Record<"revoked" | "expired" | "logout", string> = {
+export const SESSION_END_MESSAGE: Record<"revoked" | "expired" | "logout" | "other_tab", string> = {
   revoked: "Sesi kamu dicabut dari perangkat lain. Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
   expired: "Sesi kamu sudah berakhir (lebih dari 7 hari). Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
   logout: "Kamu sudah keluar.",
+  other_tab: "Kamu keluar dari tab lain. Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
 };
 
 /** POST /api/collections/_superusers/auth-logout: hapus refresh token dari _sessions. */

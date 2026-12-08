@@ -22,7 +22,8 @@ import { ResetPasswordPage } from "@/components/ResetPasswordPage";
 import { RegisterPage } from "@/components/RegisterPage";
 import { VerifyEmailPage } from "@/components/VerifyEmailPage";
 import { authRouteFromHash, type AuthRoute } from "@/lib/accountAuth";
-import { loadSession, logout, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
+import { isPublicHash, peekReturnTo, rememberReturnTo, returnLabel, takeReturnTo } from "@/lib/sessionRoute";
+import { loadSession, logout, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, SESSION_KEY, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
 import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
 import { AdminLayout } from "@/components/AdminLayout";
 import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
@@ -118,6 +119,44 @@ export default function App() {
   // Halaman akun publik (lupa/reset password, verifikasi email): tampil dengan atau tanpa sesi.
   const [authRoute, setAuthRoute] = useState<AuthRoute | null>(() => authRouteFromHash(window.location.hash));
 
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+
+  // Tujuan sebelum login diingat; tanpa sesi, setiap pindah ke halaman admin memperbaruinya.
+  const [returnHash, setReturnHash] = useState<string | null>(peekReturnTo);
+  const trackReturn = () => {
+    rememberReturnTo(window.location.hash);
+    setReturnHash(peekReturnTo());
+  };
+  useEffect(() => {
+    if (!session) trackReturn();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
+
+  // Sudah masuk tetapi membuka #/login: langsung ke Beranda.
+  useEffect(() => {
+    if (session && window.location.hash === "#/login") window.location.replace("#/");
+  }, [session]);
+
+  // Sesi dibagi antar tab (localStorage): masuk/keluar/perpanjangan di satu tab langsung berlaku di tab lain.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== SESSION_KEY && e.key !== null) return;
+      const next = loadSession();
+      if (next) {
+        setSession(next);
+        setLoginReason(undefined);
+        setSetupNeeded(false);
+      } else if (sessionRef.current) {
+        setSession(null);
+        setRefreshState("idle");
+        setLoginReason(SESSION_END_MESSAGE.other_tab);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
   function endSession(reason: keyof typeof SESSION_END_MESSAGE) {
     saveSession(null);
     setSession(null);
@@ -160,6 +199,8 @@ export default function App() {
 
   useEffect(() => {
     const onHash = () => {
+      if (!sessionRef.current) trackReturn();
+      else if (window.location.hash === "#/login") window.location.replace("#/");
       setAuthRoute(authRouteFromHash(window.location.hash));
       setPage(pageFromHash());
       setMigrationsView(viewFromHash());
@@ -266,6 +307,10 @@ export default function App() {
       setSession(s);
       setSetupNeeded(false);
       setLoginReason(undefined);
+      // Buka halaman yang dituju sebelum login; dari halaman publik (masuk/akun) ke Beranda.
+      const to = takeReturnTo();
+      if (to) window.location.hash = to;
+      else if (isPublicHash(window.location.hash)) window.location.hash = "#/";
     };
     if (setupNeeded) {
       return (
@@ -283,6 +328,7 @@ export default function App() {
       <LoginPage
         env={schemaSettings.env}
         reason={loginReason}
+        returnTo={returnLabel(returnHash)}
         onLogin={signIn}
         onSimulateFresh={() => {
           simulateFreshInstall();

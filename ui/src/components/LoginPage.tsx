@@ -12,11 +12,13 @@ interface LoginPageProps {
   onLogin: (session: AdminSession) => void;
   /** Pesan dari luar, mis. sesi kedaluwarsa. */
   reason?: string;
+  /** Nama halaman yang dituju sebelum login; dibuka setelah masuk. */
+  returnTo?: string | null;
   /** Hanya mode dev, data tiruan: tampilkan halaman setup seperti instalasi baru. */
   onSimulateFresh?: () => void;
 }
 
-export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPageProps) {
+export function LoginPage({ env, onLogin, reason, returnTo, onSimulateFresh }: LoginPageProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
@@ -98,6 +100,11 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
           <div className="grid size-11 place-items-center rounded-lg bg-primary font-mono text-lg font-bold text-on-primary">K</div>
           <h1 className="text-xl font-semibold">Masuk ke KancilBase</h1>
           <p className="text-[13px] text-fg-muted">Admin UI untuk superuser.</p>
+          {returnTo && (
+            <p className="rounded-md bg-surface-muted px-2.5 py-1 text-xs text-fg-muted">
+              Setelah masuk, kamu kembali ke <span className="font-medium text-fg">{returnTo}</span>.
+            </p>
+          )}
         </div>
 
         <form onSubmit={submit} noValidate className="space-y-4 rounded-lg border border-border bg-surface p-5 shadow-sm" aria-describedby={error ? "login-error" : undefined}>

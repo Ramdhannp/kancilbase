@@ -205,6 +205,7 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
           <FilterSortControls
             key={collection.id}
             collection={collection}
+            collections={collections}
             filter={filter}
             sort=""
             showSort={false}

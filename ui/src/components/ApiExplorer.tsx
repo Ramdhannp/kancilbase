@@ -385,6 +385,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                   <FilterSortControls
                     key={resetKey}
                     collection={collection}
+                    collections={collections}
                     filter={query.filter}
                     sort={query.sort}
                     onFilterChange={(filter) => setQuery((q) => ({ ...q, filter }))}

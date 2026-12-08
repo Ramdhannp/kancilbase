@@ -181,7 +181,30 @@ type runOptions struct {
 	actor Actor
 }
 
+// ErrInvalidMigrationSet: daftar migrasi tidak valid (nama kosong atau ganda).
+var ErrInvalidMigrationSet = errors.New("daftar migrasi tidak valid")
+
+// validateSet menolak nama kosong dan nama ganda sebelum lock diambil: nama ganda baru
+// ketahuan lewat unique violation di tengah jalan dan membuat file kedua gagal setelah
+// file pertama sudah dicatat.
+func validateSet(migs []Migration) error {
+	seen := make(map[string]bool, len(migs))
+	for _, m := range migs {
+		if strings.TrimSpace(m.Name) == "" {
+			return fmt.Errorf("%w: ada migrasi tanpa nama", ErrInvalidMigrationSet)
+		}
+		if seen[m.Name] {
+			return fmt.Errorf("%w: nama ganda %s", ErrInvalidMigrationSet, m.Name)
+		}
+		seen[m.Name] = true
+	}
+	return nil
+}
+
 func up(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts runOptions) ([]string, error) {
+	if err := validateSet(migs); err != nil {
+		return nil, err
+	}
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return nil, err

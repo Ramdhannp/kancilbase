@@ -81,6 +81,19 @@ func WithAuth(ctx context.Context, auth map[string]any) context.Context {
 	return context.WithValue(ctx, ctxAuthKey{}, auth)
 }
 
+type ctxSessionKey struct{}
+
+// WithSession menyimpan id sesi pemanggil. Saat password record auth diganti, semua sesi akun itu
+// dicabut kecuali yang ini, supaya orang yang mengganti password tidak ikut keluar.
+func WithSession(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, ctxSessionKey{}, id)
+}
+
+func sessionFrom(ctx context.Context) string {
+	id, _ := ctx.Value(ctxSessionKey{}).(string)
+	return id
+}
+
 func authFrom(ctx context.Context) map[string]any {
 	a, _ := ctx.Value(ctxAuthKey{}).(map[string]any)
 	return a

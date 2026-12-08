@@ -371,6 +371,7 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 func (s *Server) hookCtx(r *http.Request) context.Context {
 	ctx := hooks.WithMeta(r.Context(), hooks.RequestMeta{RequestID: requestID(r), Actor: s.actorLabel(r)})
 	ctx = files.WithActor(ctx, s.uploader(r))
+	ctx = records.WithSession(ctx, s.sessionID(r))
 	return records.WithAuth(ctx, s.authRecord(r))
 }
 

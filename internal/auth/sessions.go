@@ -53,6 +53,11 @@ type DB interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// Queryer pelengkap DB untuk query banyak baris.
+type Queryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // Session satu login (baris _sessions). Refresh token mentah tidak pernah disimpan.
 type Session struct {
 	ID              string
@@ -193,6 +198,41 @@ func RevokeByToken(ctx context.Context, db DB, token, reason string, now time.Ti
 func RevokeSession(ctx context.Context, db DB, id, reason string, now time.Time) error {
 	_, err := revoke(ctx, db, `id::text = $1`, []any{id}, reason, now)
 	return err
+}
+
+// ListActive sesi yang masih berlaku (belum dicabut, belum kedaluwarsa) milik satu record,
+// yang terakhir dipakai di urutan pertama.
+func ListActive(ctx context.Context, db Queryer, collection, recordID string, now time.Time) ([]*Session, error) {
+	rows, err := db.Query(ctx, `SELECT `+sessionCols+` FROM _sessions
+		WHERE collection = $1 AND record_id::text = $2 AND revoked_at IS NULL AND expires_at > $3
+		ORDER BY coalesce(last_refreshed_at, created_at) DESC, id`, collection, recordID, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Session
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
+// RevokeOwned mencabut satu sesi aktif hanya bila milik record itu; false = tidak ada sesi aktif
+// dengan id tersebut milik record itu (sudah dicabut, kedaluwarsa, atau milik orang lain).
+func RevokeOwned(ctx context.Context, db DB, collection, recordID, id, reason string, now time.Time) (bool, error) {
+	n, err := revoke(ctx, db, `collection = $1 AND record_id::text = $2 AND id::text = $3 AND expires_at > $4`,
+		[]any{collection, recordID, id, now}, reason, now)
+	return n > 0, err
+}
+
+// RevokeByID mencabut sesi aktif (belum dicabut, belum kedaluwarsa) berdasarkan id, milik siapa
+// pun; untuk pemanggil yang sudah terotorisasi sebagai admin. Mengembalikan jumlah baris.
+func RevokeByID(ctx context.Context, db DB, id, reason string, now time.Time) (int64, error) {
+	return revoke(ctx, db, `id::text = $1 AND expires_at > $2`, []any{id, now}, reason, now)
 }
 
 // RevokeAll mencabut semua sesi aktif milik satu record (mis. "keluarkan semua perangkat" atau

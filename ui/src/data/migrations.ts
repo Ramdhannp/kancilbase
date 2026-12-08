@@ -12,6 +12,10 @@ export interface Migration {
   /** checksum yang tercatat di _migrations saat dijalankan (null bila belum). */
   appliedChecksum: string | null;
   appliedAt: string | null;
+  /** Dijalankan lewat CLI (`kancil migrate up`) atau tombol di admin UI; null bila belum jalan. */
+  appliedVia?: "cli" | "ui" | null;
+  /** Lama eksekusi (ms) yang tercatat di `_migrations`. */
+  durationMs?: number | null;
   /** Ringkasan isi: DDL + diff metadata _collections. */
   summary: string;
   collections: string[];
@@ -29,6 +33,8 @@ export const migrations: Migration[] = [
     checksum: "9f2c1e7a4b0d63f8a1c5e2d9b7f4a6c3e8d1b0a9f7c6e5d4b3a2f1e0d9c8b7a6",
     appliedChecksum: "9f2c1e7a4b0d63f8a1c5e2d9b7f4a6c3e8d1b0a9f7c6e5d4b3a2f1e0d9c8b7a6",
     appliedAt: "2026-07-01T08:00:00.000Z",
+    appliedVia: "cli",
+    durationMs: 212,
     summary: "Tabel sistem + collection users",
     collections: ["users"],
     destructive: false,
@@ -40,6 +46,8 @@ export const migrations: Migration[] = [
     checksum: "1a7b3c9d5e0f2a4b6c8d0e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b",
     appliedChecksum: "1a7b3c9d5e0f2a4b6c8d0e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b",
     appliedAt: "2026-07-02T10:24:00.000Z",
+    appliedVia: "ui",
+    durationMs: 87,
     summary: "Collection posts dan categories",
     collections: ["posts", "categories"],
     destructive: false,
@@ -51,6 +59,8 @@ export const migrations: Migration[] = [
     checksum: "c4d2e8f1a3b5c7d9e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2d4e6f8a0b2c4d6",
     appliedChecksum: "c4d2e8f1a3b5c7d9e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8b0c2d4e6f8a0b2c4d6",
     appliedAt: "2026-07-09T14:02:00.000Z",
+    appliedVia: "ui",
+    durationMs: 41,
     summary: "Rule posts: baca publik, tulis pemilik",
     collections: ["posts"],
     destructive: false,
@@ -62,6 +72,8 @@ export const migrations: Migration[] = [
     checksum: "e7f9a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9",
     appliedChecksum: "0b8d6f4a2c0e8b6d4f2a0c8e6b4d2f0a8c6e4b2d0f8a6c4e2b0d8f6a4c2e0b8d",
     appliedAt: "2026-07-16T09:30:00.000Z",
+    appliedVia: "cli",
+    durationMs: 63,
     summary: "Tambah field views & featured di posts",
     collections: ["posts"],
     destructive: false,
@@ -73,6 +85,8 @@ export const migrations: Migration[] = [
     checksum: "5d3b1f9e7c5a3d1b9f7e5c3a1d9b7f5e3c1a9d7b5f3e1c9a7d5b3f1e9c7a5d3b",
     appliedChecksum: "5d3b1f9e7c5a3d1b9f7e5c3a1d9b7f5e3c1a9d7b5f3e1c9a7d5b3f1e9c7a5d3b",
     appliedAt: "2026-07-23T11:45:00.000Z",
+    appliedVia: "ui",
+    durationMs: 74,
     summary: "Collection comments",
     collections: ["comments"],
     destructive: false,
@@ -84,6 +98,8 @@ export const migrations: Migration[] = [
     checksum: null,
     appliedChecksum: "8a6c4e2b0d8f6a4c2e0b8d6f4a2c0e8b6d4f2a0c8e6b4d2f0a8c6e4b2d0f8a6c",
     appliedAt: "2026-07-30T16:10:00.000Z",
+    appliedVia: "cli",
+    durationMs: 58,
     summary: "Hapus field slug di posts",
     collections: ["posts"],
     destructive: true,

@@ -8,6 +8,7 @@ import { MigrationStatusBadge, STATUS_META } from "@/components/MigrationStatus"
 import { Button } from "@/components/ui/button";
 import { RiskyChangeDialog, type RiskyChange } from "@/components/RiskyChangeDialog";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { checksumInfo } from "@/lib/migrationChecksum";
 import { analyzeMigration, type Impact, type ImpactKind } from "@/lib/migrationImpact";
 import { cn } from "@/lib/utils";
 
@@ -27,6 +28,63 @@ const SEVERITY = {
   warn: "border-accent/40 bg-accent-soft/40",
   danger: "border-danger/40 bg-danger-soft/40",
 };
+
+const fmtRun = new Intl.DateTimeFormat("id-ID", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
+
+function HashRow({ label, hash, tone }: { label: string; hash: string | null; tone?: string }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <dt className="w-44 shrink-0 text-xs text-fg-muted">{label}</dt>
+      <dd className="flex min-w-0 flex-1 items-center gap-1">
+        {hash ? (
+          <>
+            <code className={cn("min-w-0 flex-1 font-mono text-[11px] break-all", tone)}>{hash}</code>
+            <CopyButton text={hash} className="shrink-0 text-fg-muted hover:bg-surface-muted hover:text-fg" checkClass="text-primary" />
+          </>
+        ) : (
+          <span className="text-xs text-fg-muted">—</span>
+        )}
+      </dd>
+    </div>
+  );
+}
+
+/** Riwayat eksekusi + perbandingan checksum untuk satu migrasi. */
+function HistoryPanel({ m }: { m: Migration }) {
+  const info = checksumInfo(m);
+  const bad = info.verdict === "mismatch" || info.verdict === "file-missing";
+  return (
+    <section aria-labelledby="history-title" className="space-y-3 rounded-md border border-border p-3">
+      <h3 id="history-title" className="text-[13px] font-medium">
+        Riwayat dan checksum
+      </h3>
+      <dl className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <dt className="w-44 shrink-0 text-xs text-fg-muted">Dijalankan</dt>
+          <dd className="text-xs">
+            {m.appliedAt ? (
+              <>
+                <time dateTime={m.appliedAt}>{fmtRun.format(new Date(m.appliedAt))} UTC</time>
+                {m.appliedVia && <> · lewat {m.appliedVia === "cli" ? "CLI (kancil migrate up)" : "admin UI"}</>}
+                {m.durationMs != null && <span className="font-mono"> · {m.durationMs} ms</span>}
+              </>
+            ) : (
+              "Belum pernah"
+            )}
+          </dd>
+        </div>
+        <HashRow label="Isi file sekarang (sha256)" hash={m.checksum} tone={info.verdict === "mismatch" ? "text-danger" : undefined} />
+        <HashRow label="Tercatat di _migrations" hash={m.appliedChecksum} />
+      </dl>
+      <p className={cn("flex gap-2 rounded-md px-3 py-2 text-xs", info.verdict === "match" ? "bg-primary-soft text-primary" : bad ? "bg-danger-soft text-danger" : "bg-surface-muted text-fg-muted")}>
+        {info.verdict === "match" ? <CheckCircle2 className="mt-px size-3.5 shrink-0" aria-hidden="true" /> : <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />}
+        <span>
+          <span className="font-semibold">Checksum {info.label.toLowerCase()}.</span> {info.hint}
+        </span>
+      </p>
+    </section>
+  );
+}
 
 function ImpactRow({ impact }: { impact: Impact }) {
   const Icon = KIND_ICON[impact.kind];
@@ -106,6 +164,8 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
                 <span>{STATUS_META[single.status].text}</span>
               </div>
             )}
+
+            {single && <HistoryPanel m={single} />}
 
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="rounded-md border border-border p-2">

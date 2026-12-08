@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Eye, FileStack, Loader2, Menu, RefreshCw, Search, ServerCrash } from "lucide-react";
+import { AlertTriangle, ArrowDownUp, CheckCircle2, CircleDashed, Eye, FileQuestion, FileStack, Loader2, Menu, RefreshCw, Search, ServerCrash, ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { MigrationPreview } from "@/components/MigrationPreview";
 import { MigrationStatusBadge } from "@/components/MigrationStatus";
 import { SchemaModeSettings } from "@/components/SchemaModeSettings";
 import { SnapshotPanel } from "@/components/SnapshotPanel";
 import type { SchemaSettings } from "@/lib/schemaMode";
+import { checksumInfo, type ChecksumVerdict } from "@/lib/migrationChecksum";
 import { fetchMigrationsStatus, migrationsLoaded, type MigrationsLoad } from "@/lib/migrationsApi";
 import { Button } from "@/components/ui/button";
 import { MIGRATIONS_DIR, type Migration, type MigrationStatus } from "@/data/migrations";
@@ -22,6 +23,13 @@ const FILTERS: { id: MigrationStatus | "all"; label: string }[] = [
   { id: "drift", label: "Checksum beda" },
   { id: "missing", label: "File hilang" },
 ];
+
+const CHECKSUM_UI: Record<ChecksumVerdict, { icon: LucideIcon; tone: string }> = {
+  match: { icon: ShieldCheck, tone: "text-primary" },
+  mismatch: { icon: ShieldAlert, tone: "text-danger" },
+  unrecorded: { icon: CircleDashed, tone: "text-fg-muted" },
+  "file-missing": { icon: FileQuestion, tone: "text-accent" },
+};
 
 function SummaryCard({ label, value, tone, onClick, active }: { label: string; value: number; tone: string; onClick: () => void; active: boolean }) {
   return (
@@ -73,16 +81,19 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
 
   function run(files: string[], opts: { force: boolean }) {
     const at = new Date().toISOString();
-    onItemsChange(items.map((m) => (files.includes(m.file) ? { ...m, status: "applied", appliedAt: at, appliedChecksum: m.checksum } : m)));
+    onItemsChange(items.map((m) => (files.includes(m.file) ? { ...m, status: "applied", appliedAt: at, appliedChecksum: m.checksum, appliedVia: "ui", durationMs: 40 + (m.sql.length % 90) } : m)));
     setPreview(null);
     setDone(`${files.length} migrasi dijalankan${opts.force ? " (--force)" : ""}.`);
   }
   const [filter, setFilter] = useState<MigrationStatus | "all">("all");
   const [query, setQuery] = useState("");
+  // Riwayat: urutan menurut nama file (awalan timestamp = urutan eksekusi).
+  const [newestFirst, setNewestFirst] = useState(false);
 
   const count = (s: MigrationStatus) => items.filter((m) => m.status === s).length;
   const q = query.trim().toLowerCase();
-  const visible = items
+  const visible = [...items]
+    .sort((a, b) => (newestFirst ? b.file.localeCompare(a.file) : a.file.localeCompare(b.file)))
     .filter((m) => filter === "all" || m.status === filter)
     .filter((m) => !q || m.file.toLowerCase().includes(q) || m.summary.toLowerCase().includes(q) || m.collections.some((c) => c.includes(q)));
   const problems = count("drift") + count("missing");
@@ -242,10 +253,13 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
                 </button>
               ))}
             </div>
+            <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setNewestFirst((v) => !v)} aria-pressed={newestFirst} title="Ubah urutan riwayat">
+              <ArrowDownUp aria-hidden="true" />
+              {newestFirst ? "Terbaru dulu" : "Terlama dulu"}
+            </Button>
             <Button
               size="sm"
               variant={count("pending") ? "primary" : "outline"}
-              className="ml-auto"
               disabled={!count("pending")}
               onClick={() => setPreview(items.filter((m) => m.status === "pending"))}
             >
@@ -314,13 +328,30 @@ export function MigrationsPage({ collections, settings, onSettingsChange, view, 
                     <td className="px-4 py-2.5 text-xs whitespace-nowrap text-fg-muted">
                       {m.appliedAt ? <time dateTime={m.appliedAt}>{fmt.format(new Date(m.appliedAt))}</time> : "—"}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-xs whitespace-nowrap text-fg-muted" title={m.checksum ?? undefined}>
-                      {m.checksum ? m.checksum.slice(0, 12) : "—"}
-                      {m.status === "drift" && m.appliedChecksum && (
-                        <span className="block text-danger" title={`tercatat: ${m.appliedChecksum}`}>
-                          db: {m.appliedChecksum.slice(0, 12)}
-                        </span>
-                      )}
+                    <td className="px-4 py-2.5 text-xs whitespace-nowrap" title={m.checksum ?? undefined}>
+                      {(() => {
+                        const info = checksumInfo(m);
+                        const ui = CHECKSUM_UI[info.verdict];
+                        return (
+                          <>
+                            <span className={cn("flex items-center gap-1 font-medium", ui.tone)} data-checksum={info.verdict}>
+                              <ui.icon className="size-3.5" aria-hidden="true" />
+                              {info.label}
+                            </span>
+                            <span className="block font-mono text-fg-muted">{m.checksum ? m.checksum.slice(0, 12) : "—"}</span>
+                            {info.verdict === "mismatch" && m.appliedChecksum && (
+                              <span className="block font-mono text-danger" title={`tercatat: ${m.appliedChecksum}`}>
+                                db: {m.appliedChecksum.slice(0, 12)}
+                              </span>
+                            )}
+                            {info.verdict === "file-missing" && m.appliedChecksum && (
+                              <span className="block font-mono text-accent" title={`tercatat: ${m.appliedChecksum}`}>
+                                db: {m.appliedChecksum.slice(0, 12)}
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}

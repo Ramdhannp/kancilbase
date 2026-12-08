@@ -52,3 +52,9 @@ export function publicAccess(c: { type: string; rules: Rules }): PublicAccess {
     signup,
   };
 }
+
+/** Akhiran teks untuk <option>: <select> tidak bisa memuat ikon, jadi status kunci ditulis. */
+export function lockedSuffix(c: { rules: Rules }, op: RuleOperation | "all" = "all"): string {
+  if (op === "all") return lockStatus(c.rules).level === "locked" ? " · terkunci" : "";
+  return c.rules[op] === null ? ` · ${op} terkunci` : "";
+}

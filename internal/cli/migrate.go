@@ -211,7 +211,12 @@ _collections, termasuk rule yang diubah di production) sebagai file migrasi baru
 	case *dry:
 		fmt.Fprintln(a.Stdout, res.Content)
 	default:
-		fmt.Fprintf(a.Stdout, "✓ %s\n  %s\n", res.File, res.Summary)
+		fmt.Fprintf(a.Stdout, "✓ %s\n  %s\n", res.Migration, res.Summary)
+		fmt.Fprintf(a.Stdout, "  %d perubahan metadata, %d perintah DDL.\n", len(res.Changes), len(res.SQL))
+		if res.Destructive {
+			fmt.Fprintln(a.Stdout, "  ⚠ Memuat perubahan destruktif; tinjau isi file sebelum di-commit.")
+		}
+		fmt.Fprintln(a.Stdout, "  Commit file ini ke repositori; instance lain menjalankannya lewat `kancil migrate up` saat deploy.")
 	}
 	return nil
 }

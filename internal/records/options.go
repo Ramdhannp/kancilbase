@@ -9,9 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// LabelFields adalah field yang dipakai sebagai label record (urutan prioritas), sama dengan
-// LABEL_FIELDS di ui/src/lib/records.ts. Bila tidak ada, label = id.
-var LabelFields = []string{"name", "title", "email", "slug", "body"}
+// LabelFields: alias schema.LabelFields (urutan prioritas field label record).
+var LabelFields = schema.LabelFields
 
 // Batas daftar opsi per request.
 const (
@@ -45,15 +44,8 @@ type OptionsQuery struct {
 	Limit int
 }
 
-// LabelField memilih field label collection: field pertama di LabelFields yang ada dan tidak hidden.
-func LabelField(c *schema.Collection) string {
-	for _, name := range LabelFields {
-		if f, ok := c.Field(name); ok && !f.Hidden {
-			return name
-		}
-	}
-	return "id"
-}
+// LabelField memilih field label collection (lihat schema.LabelField).
+func LabelField(c *schema.Collection) string { return schema.LabelField(c) }
 
 // FieldOptions mengembalikan pilihan nilai untuk field select atau relation. Untuk relation,
 // target adalah collection tujuan; hanya untuk superuser (admin UI), jadi rule tidak dievaluasi.

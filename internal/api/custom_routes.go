@@ -13,7 +13,7 @@ import (
 
 // customRoutes melayani endpoint dari routerAdd(). Path bawaan selalu menang karena sudah
 // terdaftar lebih dulu di mux dan prefix-nya ditolak registry. Tidak ada yang cocok → 404 JSON.
-func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
+func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request, builtin *http.ServeMux) {
 	// "/" tanpa route hooks: arahkan ke admin UI supaya http://localhost:8090 langsung terbuka.
 	if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		if s.Hooks == nil {
@@ -26,12 +26,12 @@ func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.Hooks == nil {
-		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
+		notFoundOrMethod(w, r, builtin)
 		return
 	}
 	route, params, found, allowed := s.Hooks.Current().MatchRoute(r.Method, r.URL.Path)
 	if !found {
-		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
+		notFoundOrMethod(w, r, builtin)
 		return
 	}
 	if !allowed {
@@ -107,4 +107,16 @@ func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, resp.Status, body)
 	}
+}
+
+// notFoundOrMethod: path yang hanya didaftarkan route bawaan untuk method lain (mis. DELETE
+// /api/health) dibalas 405 dengan header Allow; selain itu 404. Keduanya berformat JSON baku.
+func notFoundOrMethod(w http.ResponseWriter, r *http.Request, builtin *http.ServeMux) {
+	if builtin != nil {
+		if allow := allowedMethods(builtin, r, "/"); len(allow) > 0 {
+			writeMethodNotAllowed(w, r, allow)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
 }

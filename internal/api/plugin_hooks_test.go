@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -412,5 +414,212 @@ func TestPluginHooksWhenCreateRuleDenies(t *testing.T) {
 	}
 	if count() != 2 {
 		t.Fatalf("rule null tidak boleh memanggil hook: %d", count())
+	}
+}
+
+// Jaminan transaksi dan akses untuk hook plugin (sepadan dengan TestRecordHooksRollback untuk JS):
+// pre-check login sebelum hook, rule menilai data akhir termasuk perubahan hook, kegagalan apa pun
+// setelah before* (validasi, rule, unik, foreign key, panic) membatalkan tulisan hook di transaksi
+// request, dan kegagalan after* tidak membatalkan apa pun.
+func TestPluginHooksRollbackAndAccess(t *testing.T) {
+	e := newEnv(t)
+	alice, bob := seedRead(e)
+	if _, err := e.pool.Exec(context.Background(), `CREATE TABLE plugin_tx_log (msg text NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	e.setRule("posts", "list", "@public")
+	e.setRule("posts", "view", "@public")
+	e.setRule("posts", "create", `@request.auth.id != "" && owner = @request.auth.id`)
+	e.setRule("posts", "update", `owner = @request.auth.id`)
+	e.setRule("posts", "delete", `owner = @request.auth.id`)
+	e.setRule("users", "view", `@request.auth.id != ""`)
+
+	write := func(ctx context.Context, db records.DB, msg string) error {
+		_, err := db.Exec(ctx, `INSERT INTO plugin_tx_log (msg) VALUES ($1)`, msg)
+		return err
+	}
+	title := func(ev *records.HookEvent) string { s, _ := ev.Record["title"].(string); return s }
+	hook := func(event, collection string, run plugins.Handler) plugins.Hook {
+		return plugins.Hook{Event: event, Collection: collection, Run: run}
+	}
+	reg := plugins.NewRegistry()
+	reg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	err := reg.Register("tx",
+		hook("onRecordBeforeCreate", "posts", func(ctx context.Context, ev *records.HookEvent) error {
+			if err := write(ctx, ev.DB, "before-create:"+title(ev)); err != nil {
+				return err
+			}
+			switch title(ev) {
+			case "panik":
+				panic("plugin rusak")
+			case "kolom-asing":
+				ev.Record["bukan_field"] = 1
+			case "curi-owner":
+				ev.Record["owner"] = bob
+			case "savepoint":
+				// Perintah gagal di dalam Scope: hanya Scope yang batal, hook dan request lanjut.
+				if err := plugins.Scope(ctx, ev.DB, func(d records.DB) error {
+					_, _ = d.Exec(ctx, `INSERT INTO plugin_tx_log (msg) VALUES ('dalam-scope')`)
+					_, err := d.Exec(ctx, `INSERT INTO tabel_tidak_ada VALUES (1)`)
+					return err
+				}); err == nil {
+					return errors.New("Scope harus mengembalikan error")
+				}
+			}
+			return nil
+		}),
+		hook("onRecordAfterCreate", "posts", func(ctx context.Context, ev *records.HookEvent) error {
+			if err := write(ctx, ev.DB, "after-create:"+title(ev)); err != nil {
+				return err
+			}
+			if title(ev) == "after-gagal" {
+				return errors.New("notifikasi gagal")
+			}
+			return nil
+		}),
+		hook("onRecordBeforeUpdate", "posts", func(ctx context.Context, ev *records.HookEvent) error {
+			if err := write(ctx, ev.DB, "before-update"); err != nil {
+				return err
+			}
+			if title(ev) == "status-salah" {
+				ev.Record["status"] = "arsip" // bukan opsi select
+			}
+			return nil
+		}),
+		hook("onRecordAfterUpdate", "posts", func(ctx context.Context, ev *records.HookEvent) error {
+			return write(ctx, ev.DB, "after-update")
+		}),
+		hook("onRecordBeforeCreate", "users", func(ctx context.Context, ev *records.HookEvent) error {
+			return write(ctx, ev.DB, "before-user")
+		}),
+		hook("onRecordBeforeDelete", "users", func(ctx context.Context, ev *records.HookEvent) error {
+			return write(ctx, ev.DB, "before-delete-user")
+		}),
+		hook("onRecordAfterDelete", "users", func(ctx context.Context, ev *records.HookEvent) error {
+			return write(ctx, ev.DB, "after-delete-user")
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.SetEnabled("tx", true)
+	e.api.Records.Hooks = reg
+
+	logs := func() string {
+		rows, err := e.pool.Query(context.Background(), `SELECT msg FROM plugin_tx_log ORDER BY msg`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var m string
+			_ = rows.Scan(&m)
+			out = append(out, m)
+		}
+		return strings.Join(out, ",")
+	}
+	posts := func() (n int) {
+		_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM posts`).Scan(&n)
+		return n
+	}
+	base := posts()
+	create := func(user string, body map[string]any) (int, map[string]any) {
+		if user == "" {
+			return e.anon("POST", "/api/collections/posts/records", body)
+		}
+		return e.as(user, "POST", "/api/collections/posts/records", body)
+	}
+	expect := func(what string, code, want int, out map[string]any, wantLogs string, wantPosts int) {
+		t.Helper()
+		if code != want {
+			t.Fatalf("%s: status %d, harus %d (%v)", what, code, want, out)
+		}
+		if got := logs(); got != wantLogs {
+			t.Fatalf("%s: log %q, harus %q", what, got, wantLogs)
+		}
+		if got := posts(); got != wantPosts {
+			t.Fatalf("%s: jumlah post %d, harus %d", what, got, wantPosts)
+		}
+	}
+
+	// Pre-check login: anonim ditolak 401 sebelum hook apa pun.
+	code, out := create("", map[string]any{"title": "anon"})
+	expect("anonim", code, 401, out, "", base)
+
+	// Rule dinilai terhadap data akhir: hook yang mengganti owner ke orang lain ditolak 403 dan
+	// seluruh tulisannya (INSERT + log hook) dibatalkan; after* tidak jalan.
+	code, out = create(alice, map[string]any{"title": "curi-owner", "owner": alice})
+	expect("owner diganti hook", code, 403, out, "", base)
+
+	// Data hasil hook tidak valid: field tak dikenal -> 400, dibatalkan.
+	code, out = create(alice, map[string]any{"title": "kolom-asing", "owner": alice})
+	expect("field asing dari hook", code, 400, out, "", base)
+
+	// Panic setelah menulis: 500 generik, dibatalkan.
+	code, out = create(alice, map[string]any{"title": "panik", "owner": alice})
+	expect("panic", code, 500, out, "", base)
+	if strings.Contains(toJSON(out), "plugin rusak") {
+		t.Errorf("pesan panic bocor ke klien: %v", out)
+	}
+
+	// Sukses: before dan after tercatat; Scope yang gagal tidak merusak transaksi dan tidak
+	// meninggalkan jejaknya.
+	code, out = create(alice, map[string]any{"title": "savepoint", "owner": alice})
+	expect("scope", code, 200, out, "after-create:savepoint,before-create:savepoint", base+1)
+
+	// after* gagal: operasi tetap sukses dan tersimpan; tulisan after* yang sudah commit bertahan.
+	code, out = create(alice, map[string]any{"title": "after-gagal", "owner": alice})
+	expect("after gagal", code, 200, out,
+		"after-create:after-gagal,after-create:savepoint,before-create:after-gagal,before-create:savepoint", base+2)
+	id := out["id"].(string)
+
+	// Update: nilai tidak valid dari hook -> 400, log before-update dibatalkan dan data utuh.
+	path := "/api/collections/posts/records/" + id
+	before := logs()
+	if code, out := e.as(alice, "PATCH", path, map[string]any{"title": "status-salah"}); code != 400 {
+		t.Fatalf("update tidak valid: %d %v", code, out)
+	}
+	if logs() != before {
+		t.Fatalf("rollback update: %q", logs())
+	}
+	// Pre-check rule update: bukan pemilik -> hook tidak jalan sama sekali.
+	if code, _ := e.as(bob, "PATCH", path, map[string]any{"title": "x"}); code != 403 && code != 404 {
+		t.Fatalf("bukan pemilik: %d", code)
+	}
+	if logs() != before {
+		t.Fatalf("hook jalan untuk update yang ditolak rule: %q", logs())
+	}
+	if code, out := e.as(alice, "PATCH", path, map[string]any{"title": "baru"}); code != 200 || out["title"] != "baru" {
+		t.Fatalf("update sah: %d %v", code, out)
+	}
+	if got := logs(); !strings.Contains(got, "after-update") || !strings.Contains(got, "before-update") {
+		t.Fatalf("update sah harus mencatat before dan after: %q", got)
+	}
+
+	// Unik: email kembar ditolak setelah before* menulis -> tulisan hook batal.
+	before = logs()
+	dup := map[string]any{"email": "alice@contoh.id", "password": "rahasia123", "passwordConfirm": "rahasia123", "name": "Kembar"}
+	if code, out := e.do("POST", "/api/collections/users/records", dup); code != 400 {
+		t.Fatalf("email kembar: %d %v", code, out)
+	}
+	if logs() != before {
+		t.Fatalf("rollback unik: %q", logs())
+	}
+	if code, out := e.do("POST", "/api/collections/users/records", map[string]any{"email": "baru@contoh.id", "password": "rahasia123", "passwordConfirm": "rahasia123", "name": "Baru"}); code != 200 {
+		t.Fatalf("user baru: %d %v", code, out)
+	}
+	if !strings.Contains(logs(), "before-user") {
+		t.Fatalf("user baru harus tercatat: %q", logs())
+	}
+
+	// Foreign key: alice masih dirujuk post -> hapus ditolak 409 setelah before* menulis -> batal,
+	// after* tidak jalan.
+	before = logs()
+	if code, out := e.do("DELETE", "/api/collections/users/records/"+alice, nil); code != 409 {
+		t.Fatalf("hapus user yang dirujuk: %d %v", code, out)
+	}
+	if logs() != before {
+		t.Fatalf("rollback FK: %q", logs())
 	}
 }

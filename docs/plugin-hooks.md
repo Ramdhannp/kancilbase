@@ -46,6 +46,40 @@ reg.SetEnabled("midtrans", true)             // plugin baru NONAKTIF
 - Registri aman dipakai bersamaan (RWMutex); `List()` mengembalikan ringkasan hook (plugin, event,
   collection, order, aktif) dalam urutan eksekusi untuk admin UI.
 
+## Rollback dan cek akses
+
+Urutan satu request (sama dengan hook JS, PRD 5.2): pre-check login → transaksi dibuka →
+`before*` → INSERT/UPDATE/DELETE dengan rule → COMMIT → `after*`.
+
+- **Pre-check.** Rule yang mewajibkan login menolak anonim dengan 401 (403 untuk pre-check lain)
+  sebelum body dibaca; hook tidak berjalan. Update/delete: baris dikunci hanya bila lolos rule, jadi
+  `before*` tidak berjalan untuk pemanggil yang tidak berhak. Create: rule dinilai terhadap baris
+  baru, jadi `before*` sempat berjalan lalu ROLLBACK.
+- **Rule menilai data akhir**, termasuk perubahan hook. Hook yang mengganti `owner` ke orang lain
+  membuat rule create gagal (403) dan semuanya dibatalkan.
+- **Perubahan hook divalidasi ulang** sebagai kode server tepercaya: field tersembunyi boleh
+  diisi, field tidak dikenal atau nilai tidak valid memberi 400 (`id`, `created_at`, `updated_at`
+  diabaikan). Tulisan hook batal bersama operasinya.
+- **Semua yang gagal setelah `before*` membatalkan tulisan `ev.DB`**: validasi ulang, rule, unik
+  (mis. email kembar), foreign key (hapus record yang masih dirujuk, 409), panic, dan error
+  hook berikutnya. `after*` tidak berjalan untuk operasi yang gagal.
+- **`after*` tidak membatalkan apa pun.** Operasi sudah COMMIT; error atau panic hanya dicatat.
+  Tulisan `after*` lewat `ev.DB` (pool) ter-commit per perintah, bukan satu transaksi.
+- **Satu perintah SQL yang gagal di `before*` membuat seluruh transaksi abort** (perilaku
+  PostgreSQL), tidak seperti `$app.db()` di JS yang memakai SAVEPOINT per perintah. Untuk mencoba
+  sesuatu yang boleh gagal, bungkus dengan `plugins.Scope`:
+
+```go
+err := plugins.Scope(ctx, ev.DB, func(db records.DB) error {
+    _, err := db.Exec(ctx, `INSERT INTO audit ...`)
+    return err
+})
+// err != nil: hanya isi Scope yang dibatalkan; hook boleh lanjut.
+```
+
+  `Scope` memakai SAVEPOINT pada transaksi request (`before*`) dan membuka transaksi sendiri pada
+  pool (`after*`). Panic di dalam `fn` dibatalkan lalu diteruskan.
+
 ## Batas waktu
 
 Setiap handler berjalan dengan deadline context `Registry.Timeout` (default `plugins.DefaultTimeout`

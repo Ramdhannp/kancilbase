@@ -15,6 +15,7 @@ import { recordLabel } from "@/lib/records";
 import { cn } from "@/lib/utils";
 import { redactSecrets } from "@/lib/errors";
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { explorerHref, parseExplorerHash } from "@/lib/explorerLink";
 
 const AUTH_MODES: { id: AuthMode; label: string; hint: string }[] = [
   { id: "superuser", label: "Superuser", hint: "Melewati semua rule" },
@@ -103,11 +104,36 @@ interface ApiExplorerProps {
 }
 
 export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: ApiExplorerProps) {
-  const [collectionId, setCollectionId] = useState(collections.find((c) => c.name === "posts")?.id ?? collections[0].id);
+  // Collection & endpoint awal dibaca dari hash (#/api-explorer/<collection>/<endpoint>).
+  const fromHash = () => {
+    const link = parseExplorerHash(window.location.hash);
+    const c = collections.find((x) => x.name === link.collection) ?? collections.find((x) => x.name === "posts") ?? collections[0];
+    return { collectionId: c.id, endpointId: link.collection === c.name && link.endpoint ? link.endpoint : "list" };
+  };
+  const [collectionId, setCollectionId] = useState(() => fromHash().collectionId);
   const collection = collections.find((c) => c.id === collectionId) ?? collections[0];
   const endpoints = useMemo(() => buildEndpoints(collection), [collection]);
-  const [endpointId, setEndpointId] = useState("list");
+  const [endpointId, setEndpointId] = useState(() => fromHash().endpointId);
   const endpoint = endpoints.find((e) => e.id === endpointId) ?? endpoints[0];
+
+  // Hash diubah dari luar (tautan "Coba di API Explorer", tombol back) → ikuti.
+  useEffect(() => {
+    const onHash = () => {
+      if (!window.location.hash.startsWith("#/api-explorer")) return;
+      const next = fromHash();
+      setCollectionId(next.collectionId);
+      setEndpointId(next.endpointId);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collections]);
+
+  // Pilihan sekarang → hash, tanpa menambah riwayat browser untuk tiap klik.
+  useEffect(() => {
+    const href = explorerHref(collection.name, endpoint.id);
+    if (window.location.hash !== href) window.history.replaceState(null, "", href);
+  }, [collection.name, endpoint.id]);
 
   const [auth, setAuth] = useState<AuthMode>("superuser");
   const [query, setQuery] = useState(DEFAULT_QUERY);

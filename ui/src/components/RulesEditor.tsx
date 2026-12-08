@@ -8,6 +8,37 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { caretExcerpt, checkRule, type RuleCheck } from "@/lib/ruleCheck";
+
+/** Error (memblokir simpan) dan peringatan untuk satu rule. */
+function RuleProblems({ id, rule, check }: { id?: string; rule: string | null; check: RuleCheck }) {
+  if (!check.error && check.warnings.length === 0) return null;
+  return (
+    <div id={id} className="space-y-1">
+      {check.error && (
+        <div role="alert" className="rounded-sm bg-danger-soft px-2 py-1.5 text-xs text-danger">
+          <p className="font-medium">
+            {check.error.message}
+            {check.error.pos !== undefined && <span className="ml-1 font-normal opacity-75">(karakter {check.error.pos + 1})</span>}
+          </p>
+          {check.error.pos !== undefined && rule && (
+            <pre className="mt-1 overflow-x-auto font-mono text-[11px] leading-snug">
+              {(() => {
+                const { line, caret } = caretExcerpt(rule, check.error.pos);
+                return `${line}\n${caret}`;
+              })()}
+            </pre>
+          )}
+        </div>
+      )}
+      {check.warnings.map((w) => (
+        <p key={w.message} className="rounded-sm bg-accent-soft px-2 py-1 text-xs text-accent">
+          {w.message}
+        </p>
+      ))}
+    </div>
+  );
+}
 
 export const OPERATIONS: { op: RuleOperation; label: string; hint: string }[] = [
   { op: "list", label: "List", hint: "Gagal → 200, baris yang tidak lolos tersaring diam-diam" },
@@ -84,6 +115,8 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
   );
 
   const changed = OPERATIONS.filter(({ op }) => (draft[op] ?? null) !== (collection.rules[op] ?? null));
+  const checks = Object.fromEntries(OPERATIONS.map(({ op }) => [op, checkRule(draft[op], op, collection, collections)])) as Record<RuleOperation, RuleCheck>;
+  const invalid = OPERATIONS.filter(({ op }) => checks[op].error);
 
   function setMode(op: RuleOperation, mode: Mode) {
     const value: string | null =
@@ -141,7 +174,11 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
       {/* Bar aksi */}
       <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border bg-bg/95 px-4 py-2.5 backdrop-blur">
         <p className="text-[13px] text-fg-muted">
-          {changed.length ? (
+          {invalid.length ? (
+            <span className="font-medium text-danger">
+              {invalid.length} rule tidak valid ({invalid.map((o) => o.op).join(", ")}) — perbaiki dulu sebelum menyimpan
+            </span>
+          ) : changed.length ? (
             <>
               <span className="font-medium text-accent">{changed.length} rule berubah</span> — belum disimpan
             </>
@@ -154,7 +191,7 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
             <RotateCcw aria-hidden="true" />
             Batalkan
           </Button>
-          <Button variant="primary" onClick={() => setConfirming(true)} disabled={!changed.length}>
+          <Button variant="primary" onClick={() => setConfirming(true)} disabled={!changed.length || invalid.length > 0}>
             <Save aria-hidden="true" />
             Simpan rule
           </Button>
@@ -187,6 +224,7 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
               draft={draft}
               saved={collection.rules}
               owner={owner}
+              checks={checks}
               onChange={(op, value) => {
                 setCustomText((t) => ({ ...t, [op]: value ?? "" }));
                 setForcedCustom((f) => ({ ...f, [op]: false }));
@@ -257,14 +295,25 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
                       rows={Math.max(2, customText[op].split("\n").length)}
                       spellCheck={false}
                       placeholder='@request.auth.id != "" && status = "published"'
-                      className="w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-[13px] leading-relaxed focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-primary-soft"
+                      aria-invalid={checks[op].error ? true : undefined}
+                      aria-describedby={`rule-${op}-problems`}
+                      className={cn(
+                        "w-full rounded-md border bg-surface px-3 py-2 font-mono text-[13px] leading-relaxed focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-primary-soft",
+                        checks[op].error ? "border-danger" : "border-border",
+                      )}
                     />
+                    <RuleProblems id={`rule-${op}-problems`} rule={customText[op]} check={checks[op]} />
                     <p className="mt-1 text-xs text-fg-muted">Kosongkan untuk mengunci kembali (hanya superuser).</p>
                   </div>
                 ) : (
-                  <code className="mt-3 block rounded-md bg-surface-muted px-3 py-2 font-mono text-xs break-all">
-                    {rule ?? <span className="text-fg-muted italic">kosong — hanya superuser</span>}
-                  </code>
+                  <>
+                    <code className="mt-3 block rounded-md bg-surface-muted px-3 py-2 font-mono text-xs break-all">
+                      {rule ?? <span className="text-fg-muted italic">kosong — hanya superuser</span>}
+                    </code>
+                    <div className="mt-1.5">
+                      <RuleProblems rule={rule} check={checks[op]} />
+                    </div>
+                  </>
                 )}
               </article>
             );
@@ -391,11 +440,13 @@ function RuleForm({
   draft,
   saved,
   owner,
+  checks,
   onChange,
 }: {
   draft: Rules;
   saved: Rules;
   owner: string | null;
+  checks: Record<RuleOperation, RuleCheck>;
   onChange: (op: RuleOperation, value: string | null) => void;
 }) {
   const presets: { label: string; value: string | null; icon: typeof Lock }[] = [
@@ -428,8 +479,12 @@ function RuleForm({
                   onChange={(e) => onChange(op, e.target.value.trim() === "" ? null : e.target.value)}
                   placeholder="kosong — hanya superuser"
                   spellCheck={false}
-                  aria-describedby={`form-rule-${op}-hint`}
-                  className="h-9 w-full rounded-md border border-border bg-surface pr-24 pl-3 font-mono text-[13px] placeholder:font-sans placeholder:text-fg-muted focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-primary-soft"
+                  aria-describedby={`form-rule-${op}-hint form-rule-${op}-problems`}
+                  aria-invalid={checks[op].error ? true : undefined}
+                  className={cn(
+                    "h-9 w-full rounded-md border bg-surface pr-24 pl-3 font-mono text-[13px] placeholder:font-sans placeholder:text-fg-muted focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-primary-soft",
+                    checks[op].error ? "border-danger" : "border-border",
+                  )}
                 />
                 <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
                   {dirty ? <Badge tone="accent">diubah</Badge> : <ModeBadge mode={access} />}
@@ -455,6 +510,7 @@ function RuleForm({
                   {hint}
                 </span>
               </div>
+              <RuleProblems id={`form-rule-${op}-problems`} rule={value} check={checks[op]} />
               <div className="space-y-1">
                 {ops.map((o) => (
                   <RuleOutcomes key={o} op={o} rule={draft[o]} prefix={ops.length > 1 ? o : undefined} />

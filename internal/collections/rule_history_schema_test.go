@@ -6,7 +6,7 @@ import (
 )
 
 // TestRuleHistorySchema: baris _logs jenis rule_change wajib berbentuk sah (0009), baris log lain
-// bebas, dan riwayat lintas collection punya index sendiri.
+// bebas, dan riwayat lintas collection punya index sendiri (di _rule_changes sejak 0010).
 func TestRuleHistorySchema(t *testing.T) {
 	svc, ctx, _ := newFieldTypeSvc(t)
 	const id = "00000000-0000-4000-8000-000000000001"
@@ -42,7 +42,7 @@ func TestRuleHistorySchema(t *testing.T) {
 		}
 	}
 	var n int
-	if err := svc.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE tablename = '_logs' AND indexname = '_logs_rule_changes_recent_idx'`).Scan(&n); err != nil || n != 1 {
+	if err := svc.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE tablename = '_rule_changes' AND indexname = '_rule_changes_recent_idx'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("index riwayat lintas collection: %d %v", n, err)
 	}
 }

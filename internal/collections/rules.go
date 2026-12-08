@@ -18,7 +18,8 @@ import (
 // RuleOps adalah operasi yang punya rule, sesuai urutan tampilan.
 var RuleOps = []string{"list", "view", "create", "update", "delete"}
 
-// RuleChangeKind menandai baris _logs yang berisi perubahan rule.
+// RuleChangeKind menandai baris _logs yang berisi perubahan rule. Riwayat permanennya ada di
+// tabel _rule_changes (migrasi 0010); _logs hanya salinan log umum yang ikut retensi.
 const RuleChangeKind = "rule_change"
 
 // MaxRuleLength sama dengan batas parser.
@@ -235,13 +236,26 @@ func (s *Service) UpdateRulesWithMigration(ctx context.Context, idOrName string,
 		if actor.ID != "" {
 			actorID = actor.ID
 		}
+		// Satu baris di _logs (log umum, ikut retensi) dan satu di _rule_changes (riwayat
+		// permanen, sumber riwayat & pulihkan).
+		var logID int64
 		if err := tx.QueryRow(ctx,
 			`INSERT INTO _logs (level, message, collection, actor_collection, actor_id, method, path, ip, data)
 			 VALUES ($1, $2, $3, NULLIF($4, ''), $5::uuid, NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''), $9)
-			 RETURNING id::text, created_at`,
+			 RETURNING id, created_at`,
 			level, fmt.Sprintf("Rule %s collection %s diubah", ch.Op, c.Name), c.Name, actor.Collection, actorID,
 			actor.Method, actor.Path, actor.IP, data,
-		).Scan(&ch.ID, &ch.At); err != nil {
+		).Scan(&logID, &ch.At); err != nil {
+			return nil, nil, "", err
+		}
+		if err := tx.QueryRow(ctx,
+			`INSERT INTO _rule_changes (collection_id, collection, op, before, after, actor, actor_collection, actor_id,
+			                            env, reason, recorded_in, ip, user_agent, log_id, created_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8::uuid, $9, $10, $11, NULLIF($12, ''), NULLIF($13, ''), $14, $15)
+			 RETURNING id::text`,
+			ch.CollectionID, c.Name, ch.Op, ch.Before, ch.After, ch.Actor, actor.Collection, actorID,
+			env, reason, ch.RecordedIn, actor.IP, actor.UserAgent, logID, ch.At,
+		).Scan(&ch.ID); err != nil {
 			return nil, nil, "", err
 		}
 	}
@@ -280,9 +294,9 @@ func (s *Service) RuleHistory(ctx context.Context, idOrName string, limit int) (
 		limit = 50
 	}
 	rows, err := s.Pool.Query(ctx,
-		`SELECT id::text, data, created_at, coalesce(ip, '') FROM _logs
-		 WHERE data ->> 'kind' = $1 AND data ->> 'collectionId' = $2
-		 ORDER BY created_at DESC, id DESC LIMIT $3`, RuleChangeKind, c.ID, limit)
+		`SELECT `+ruleChangeCols+` FROM _rule_changes
+		 WHERE collection_id = $1::uuid
+		 ORDER BY created_at DESC, id DESC LIMIT $2`, c.ID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -290,16 +304,22 @@ func (s *Service) RuleHistory(ctx context.Context, idOrName string, limit int) (
 	out := []RuleChange{}
 	for rows.Next() {
 		var ch RuleChange
-		var data []byte
-		if err := rows.Scan(&ch.ID, &data, &ch.At, &ch.IP); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(data, &ch); err != nil {
+		var name string
+		if err := scanRuleChange(rows, &ch, &name); err != nil {
 			return nil, err
 		}
 		out = append(out, ch)
 	}
 	return out, rows.Err()
+}
+
+// ruleChangeCols dan scanRuleChange membaca satu baris _rule_changes.
+const ruleChangeCols = `id::text, collection_id::text, collection, op, before, after, actor, env, reason,
+	recorded_in, coalesce(ip, ''), created_at`
+
+func scanRuleChange(row pgx.Row, ch *RuleChange, collection *string) error {
+	return row.Scan(&ch.ID, &ch.CollectionID, collection, &ch.Op, &ch.Before, &ch.After, &ch.Actor, &ch.Env,
+		&ch.Reason, &ch.RecordedIn, &ch.IP, &ch.At)
 }
 
 // RuleAuditQuery menyaring riwayat perubahan rule semua collection.
@@ -323,11 +343,9 @@ func (s *Service) RuleAudit(ctx context.Context, q RuleAuditQuery) ([]RuleAuditE
 		q.Limit = 50
 	}
 	rows, err := s.Pool.Query(ctx,
-		`SELECT id::text, data, created_at, coalesce(ip, '') FROM _logs
-		 WHERE data ->> 'kind' = $1
-		   AND ($2 = '' OR data ->> 'env' = $2)
-		   AND (NOT $3 OR coalesce(data ->> 'recordedIn', '') = '')
-		 ORDER BY created_at DESC, id DESC LIMIT $4`, RuleChangeKind, q.Env, q.Unrecorded, q.Limit)
+		`SELECT `+ruleChangeCols+` FROM _rule_changes
+		 WHERE ($1 = '' OR env = $1) AND (NOT $2 OR recorded_in = '')
+		 ORDER BY created_at DESC, id DESC LIMIT $3`, q.Env, q.Unrecorded, q.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -335,11 +353,7 @@ func (s *Service) RuleAudit(ctx context.Context, q RuleAuditQuery) ([]RuleAuditE
 	out := []RuleAuditEntry{}
 	for rows.Next() {
 		var e RuleAuditEntry
-		var data []byte
-		if err := rows.Scan(&e.ID, &data, &e.At, &e.IP); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(data, &e); err != nil {
+		if err := scanRuleChange(rows, &e.RuleChange, &e.Collection); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Ramdhannp/kancilbase/internal/plugins"
 	"github.com/Ramdhannp/kancilbase/internal/plugins/midtrans"
+	"github.com/Ramdhannp/kancilbase/internal/plugins/xendit"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 )
 
@@ -442,5 +443,53 @@ func TestMidtransEndpointsOverHTTP(t *testing.T) {
 	raw := e.rawBody("GET", "/api/admin/plugins")
 	if !strings.Contains(raw, "/api/plugins/midtrans/checkout") || strings.Contains(raw, key) {
 		t.Fatalf("daftar: %s", raw)
+	}
+}
+
+// Xendit lewat HTTP penuh: header X-Callback-Token sampai ke plugin, login untuk invoice.
+func TestXenditEndpointsOverHTTP(t *testing.T) {
+	e, reg := newPluginEnv(t)
+	xen := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"id":"inv-http","invoice_url":"https://checkout.xendit.co/web/inv-http","expiry_date":"2026-12-09T00:00:00Z"}`))
+	}))
+	defer xen.Close()
+	if err := reg.Load(xendit.New(xendit.Options{InvoiceURL: xen.URL})); err != nil {
+		t.Fatal(err)
+	}
+	const secret, token = "xnd_development_HTTPkey1", "token-callback-http"
+	t.Setenv(plugins.EnvName("xendit", "secret_key"), secret)
+	t.Setenv(plugins.EnvName("xendit", "callback_token"), token)
+	e.installPlugin("xendit", xendit.Version, `{}`, false)
+	if st, out := e.do("PATCH", "/api/admin/plugins/xendit", map[string]any{"enabled": true}); st != 200 {
+		t.Fatalf("aktifkan: %d %v", st, out)
+	}
+	body := []byte(`{"order_id":"INV-8","amount":50000}`)
+	if st, _, _ := e.pluginReq("POST", "/api/plugins/xendit/invoice", body, nil); st != 401 {
+		t.Fatalf("invoice anonim = %d", st)
+	}
+	st, _, out := e.pluginReq("POST", "/api/plugins/xendit/invoice", body, map[string]string{userHeader: "u1"})
+	if st != 201 || !strings.Contains(out, `"invoice_url":"https://checkout.xendit.co/web/inv-http"`) || strings.Contains(out, secret) {
+		t.Fatalf("invoice = %d %s", st, out)
+	}
+	var id string
+	if err := e.pool.QueryRow(context.Background(), `SELECT id::text FROM _payment_transactions WHERE order_id='INV-8'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	cb := []byte(fmt.Sprintf(`{"id":"inv-http","external_id":%q,"status":"PAID","amount":50000,"paid_amount":50000,"payment_method":"QR_CODE"}`, id))
+	if st, _, _ := e.pluginReq("POST", "/api/plugins/xendit/callback", cb, map[string]string{"X-Callback-Token": "salah-salah"}); st != 401 {
+		t.Fatalf("token salah = %d", st)
+	}
+	if st, _, _ := e.pluginReq("POST", "/api/plugins/xendit/callback", cb, nil); st != 401 {
+		t.Fatalf("tanpa token = %d", st)
+	}
+	// Header ditulis dengan huruf kecil oleh pengirim: tetap sampai ke plugin (kanonikalisasi Go).
+	if st, _, o := e.pluginReq("POST", "/api/plugins/xendit/callback", cb, map[string]string{"x-callback-token": token}); st != 200 || !strings.Contains(o, `"status":"paid"`) {
+		t.Fatalf("callback = %d %s", st, o)
+	}
+	var status string
+	_ = e.pool.QueryRow(context.Background(), `SELECT status FROM _payment_transactions WHERE id=$1::uuid`, id).Scan(&status)
+	if status != "paid" {
+		t.Fatalf("status = %s", status)
 	}
 }

@@ -39,8 +39,10 @@ func TestBuiltinPluginsLoadTogetherDisabled(t *testing.T) {
 			t.Fatalf("%s harus nonaktif", n)
 		}
 	}
-	if _, ok := reg.Version("midtrans"); !ok {
-		t.Fatal("midtrans belum terdaftar")
+	for _, n := range []string{"midtrans", "xendit"} {
+		if _, ok := reg.Version(n); !ok {
+			t.Fatalf("%s belum terdaftar", n)
+		}
 	}
 }
 

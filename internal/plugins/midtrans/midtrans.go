@@ -20,7 +20,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/mail"
 	"regexp"
 	"strconv"
 	"strings"
@@ -31,6 +30,7 @@ import (
 
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/plugins"
+	"github.com/Ramdhannp/kancilbase/internal/plugins/paykit"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 )
 
@@ -45,14 +45,12 @@ const (
 	snapProduction = "https://app.midtrans.com/snap/v1/transactions"
 
 	maxAmount       = 99_999_999_999 // batas gross_amount Midtrans (rupiah)
-	maxOrderID      = 100
 	maxProviderBody = 1 << 20
 )
 
 var (
 	serverKeyFormat = regexp.MustCompile(`^(SB-)?Mid-server-[A-Za-z0-9_-]+$`)
 	clientKeyFormat = regexp.MustCompile(`^(SB-)?Mid-client-[A-Za-z0-9_-]+$`)
-	uuidFormat      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 // Options mengatur plugin. Nilai nol cukup untuk produksi.
@@ -152,62 +150,6 @@ func (p *plug) loadSettings(ctx context.Context, db records.DB) (settings, error
 
 // ---- checkout ----
 
-type checkoutRequest struct {
-	OrderID  string    `json:"order_id"`
-	Amount   *int64    `json:"amount"`
-	Customer *customer `json:"customer"`
-}
-
-type customer struct {
-	Name  string `json:"name"`
-	Email string `json:"email"`
-	Phone string `json:"phone"`
-}
-
-func badRequest(msg, field string) error {
-	return &plugins.Error{Status: http.StatusBadRequest, Message: msg, Data: map[string]any{"code": "invalid_request", "field": field}}
-}
-
-func hasControl(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
-}
-
-func (c *checkoutRequest) validate() error {
-	if c.OrderID == "" || utf8.RuneCountInString(c.OrderID) > maxOrderID || hasControl(c.OrderID) || strings.TrimSpace(c.OrderID) != c.OrderID {
-		return badRequest("order_id wajib diisi (maksimal 100 karakter, tanpa karakter kontrol).", "order_id")
-	}
-	if c.Amount == nil || *c.Amount <= 0 || *c.Amount > maxAmount {
-		return badRequest("amount wajib berupa bilangan bulat rupiah lebih dari 0.", "amount")
-	}
-	if cu := c.Customer; cu != nil {
-		if utf8.RuneCountInString(cu.Name) > 100 || hasControl(cu.Name) {
-			return badRequest("customer.name maksimal 100 karakter.", "customer.name")
-		}
-		if cu.Email != "" {
-			if a, err := mail.ParseAddress(cu.Email); err != nil || a.Address != cu.Email || len(cu.Email) > 254 {
-				return badRequest("customer.email tidak valid.", "customer.email")
-			}
-		}
-		if len(cu.Phone) > 19 || hasControl(cu.Phone) {
-			return badRequest("customer.phone tidak valid.", "customer.phone")
-		}
-	}
-	return nil
-}
-
-// decodeStrict menolak field yang tidak dikenal dan lebih dari satu nilai JSON.
-func decodeStrict(body []byte, dst any) error {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("lebih dari satu nilai JSON")
-	}
-	return nil
-}
-
 type snapResponse struct {
 	Token         string   `json:"token"`
 	RedirectURL   string   `json:"redirect_url"`
@@ -215,11 +157,8 @@ type snapResponse struct {
 }
 
 func (p *plug) checkout(ctx context.Context, req *plugins.Request) (*plugins.Response, error) {
-	var in checkoutRequest
-	if err := decodeStrict(req.Body, &in); err != nil {
-		return nil, badRequest("Body harus JSON yang valid: {order_id, amount, customer?}.", "body")
-	}
-	if err := in.validate(); err != nil {
+	in, err := paykit.ParseCheckout(req.Body, maxAmount)
+	if err != nil {
 		return nil, err
 	}
 	st, err := p.loadSettings(ctx, req.DB)
@@ -240,7 +179,7 @@ func (p *plug) checkout(ctx context.Context, req *plugins.Request) (*plugins.Res
 	// Baris dibuat dan Midtrans dipanggil dalam satu transaksi: bila Midtrans gagal, baris ikut
 	// dibatalkan sehingga tidak ada transaksi pending yatim.
 	err = plugins.Scope(ctx, req.DB, func(db records.DB) error {
-		id, err := insertTransaction(ctx, db, in.OrderID, amount)
+		id, err := paykit.InsertTransaction(ctx, db, Name, in.OrderID, amount, "snap")
 		if err != nil {
 			return err
 		}
@@ -260,23 +199,7 @@ func (p *plug) checkout(ctx context.Context, req *plugins.Request) (*plugins.Res
 	return plugins.JSONResponse(http.StatusCreated, out), nil
 }
 
-func insertTransaction(ctx context.Context, db records.DB, orderID string, amount int64) (string, error) {
-	rows, err := db.Query(ctx, `INSERT INTO _payment_transactions (plugin, order_id, amount, method)
-		VALUES ($1, $2, $3, 'snap') RETURNING id::text`, Name, orderID, amount)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var id string
-	if rows.Next() {
-		if err := rows.Scan(&id); err != nil {
-			return "", err
-		}
-	}
-	return id, rows.Err()
-}
-
-func (p *plug) createSnap(ctx context.Context, st settings, id string, in checkoutRequest, amount int64) (*snapResponse, error) {
+func (p *plug) createSnap(ctx context.Context, st settings, id string, in *paykit.Checkout, amount int64) (*snapResponse, error) {
 	payload := map[string]any{
 		"transaction_details": map[string]any{"order_id": id, "gross_amount": amount},
 		"custom_field1":       in.OrderID,
@@ -397,21 +320,10 @@ func mapStatus(n notification) (status, note string, ok bool) {
 	return "", "", false
 }
 
-// allowed transisi dari status akhir atau paid: paid hanya ke refunded; sisanya akhir.
-func allowed(from, to string) bool {
-	switch from {
-	case "pending":
-		return true
-	case "paid":
-		return to == "refunded"
-	}
-	return false
-}
-
 func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Response, error) {
 	var n notification
 	if err := json.Unmarshal(req.Body, &n); err != nil || n.OrderID == "" || n.SignatureKey == "" {
-		return nil, badRequest("Notifikasi tidak valid.", "body")
+		return nil, paykit.BadRequest("Notifikasi tidak valid.", "body")
 	}
 	st, err := p.loadSettings(ctx, req.DB)
 	if err != nil {
@@ -421,7 +333,7 @@ func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Res
 		p.flagInvalid(ctx, req.DB, n.OrderID)
 		return nil, &plugins.Error{Status: http.StatusUnauthorized, Message: "Tanda tangan tidak valid.", Data: map[string]any{"code": "invalid_signature"}}
 	}
-	if !uuidFormat.MatchString(n.OrderID) {
+	if !paykit.IsUUID(n.OrderID) {
 		return nil, &plugins.Error{Status: http.StatusNotFound, Message: "Transaksi tidak ditemukan.", Data: map[string]any{"code": "transaction_not_found"}}
 	}
 	newStatus, note, known := mapStatus(n)
@@ -433,7 +345,7 @@ func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Res
 
 	var result map[string]any
 	err = plugins.Scope(ctx, req.DB, func(db records.DB) error {
-		cur, amount, found, err := lockTransaction(ctx, db, n.OrderID)
+		locked, found, err := paykit.LockTransaction(ctx, db, Name, n.OrderID)
 		if err != nil {
 			return err
 		}
@@ -441,6 +353,7 @@ func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Res
 			return &plugins.Error{Status: http.StatusNotFound, Message: "Transaksi tidak ditemukan.", Data: map[string]any{"code": "transaction_not_found"}}
 		}
 		// Notifikasi bertanda tangan dengan nominal berbeda dari tagihan: jangan dipercaya.
+		cur, amount := locked.Status, locked.Amount
 		if !okAmount || gross != amount {
 			p.logger().Error("midtrans: nominal notifikasi tidak cocok dengan transaksi", "transaction", n.OrderID)
 			return &plugins.Error{Status: http.StatusConflict, Message: "Nominal notifikasi tidak cocok dengan transaksi.", Data: map[string]any{"code": "amount_mismatch"}}
@@ -448,16 +361,16 @@ func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Res
 		result = map[string]any{"ok": true, "status": cur}
 		// Transaksi pending boleh diperbarui oleh notifikasi apa pun (juga pending lagi, untuk
 		// mencatat id penyedia dan metode); paid hanya bisa menjadi refunded; sisanya akhir.
-		if cur != "pending" && (newStatus == cur || !allowed(cur, newStatus)) {
+		if paykit.Settled(cur, newStatus) {
 			result["ignored"] = newStatus != cur
 			return nil // status akhir, duplikat, atau mundur: tidak mengubah apa pun
 		}
 		method := n.PaymentType
-		if method == "" || len(method) > 60 || hasControl(method) {
+		if method == "" || len(method) > 60 || paykit.HasControl(method) {
 			method = "snap"
 		}
 		ref := n.TransactionID
-		if ref == "" || len(ref) > 100 || hasControl(ref) {
+		if ref == "" || len(ref) > 100 || paykit.HasControl(ref) {
 			ref = ""
 		}
 		msg := note
@@ -487,33 +400,10 @@ func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Res
 	return plugins.JSONResponse(http.StatusOK, result), nil
 }
 
-// lockTransaction membaca dan mengunci baris transaksi Midtrans, jadi notifikasi ganda berurutan.
-func lockTransaction(ctx context.Context, db records.DB, id string) (status string, amount int64, found bool, err error) {
-	rows, err := db.Query(ctx, `SELECT status, amount FROM _payment_transactions
-		WHERE id = $1::uuid AND plugin = $2 FOR UPDATE`, id, Name)
-	if err != nil {
-		return "", 0, false, err
-	}
-	defer rows.Close()
-	if rows.Next() {
-		if err := rows.Scan(&status, &amount); err != nil {
-			return "", 0, false, err
-		}
-		found = true
-	}
-	return status, amount, found, rows.Err()
-}
-
-// flagInvalid menandai transaksi yang masih pending bahwa ada notifikasi bertanda tangan palsu.
-// Transaksi paid/refunded tidak disentuh (schema mewajibkan callback_check=verified untuk keduanya);
-// kegagalan di sini tidak boleh mengubah jawaban 401.
+// flagInvalid menandai transaksi pending bahwa ada notifikasi bertanda tangan palsu; kegagalan di
+// sini tidak boleh mengubah jawaban 401.
 func (p *plug) flagInvalid(ctx context.Context, db records.DB, id string) {
-	if !uuidFormat.MatchString(id) {
-		return
-	}
-	if _, err := db.Exec(ctx, `UPDATE _payment_transactions SET callback_check = 'invalid_signature',
-			message = 'notifikasi dengan tanda tangan tidak valid ditolak', updated_at = now()
-		WHERE id = $1::uuid AND plugin = $2 AND status = 'pending'`, id, Name); err != nil {
+	if err := paykit.FlagInvalid(ctx, db, Name, id); err != nil {
 		p.logger().Warn("midtrans: gagal menandai notifikasi tidak valid", "err", err)
 	}
 	p.logger().Warn("midtrans: notifikasi dengan tanda tangan tidak valid ditolak")

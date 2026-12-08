@@ -252,3 +252,27 @@ func TestRecordFiles(t *testing.T) {
 		t.Errorf("menghapus berkas yatim: %v", err)
 	}
 }
+
+// 0012: indeks untuk penandaan per tujuan dan purge baris deleted; parsial agar kecil dan idempoten.
+func TestFilesLifecycleIndexes(t *testing.T) {
+	ctx, pool := filesDB(t)
+	want := map[string][]string{
+		"_files_target_idx":     {"target_collection", "target_field", "'pending'", "'attached'"},
+		"_files_deleted_at_idx": {"deleted_at", "'deleted'"},
+	}
+	for name, parts := range want {
+		var def string
+		if err := pool.QueryRow(ctx, `SELECT indexdef FROM pg_indexes WHERE tablename = '_files' AND indexname = $1`, name).Scan(&def); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, p := range parts {
+			if !strings.Contains(def, p) {
+				t.Errorf("%s tidak memuat %s: %s", name, p, def)
+			}
+		}
+	}
+	// Menjalankan ulang tidak mengubah apa pun.
+	if res, err := migrate.Up(ctx, pool, migrate.System()); err != nil || len(res) != 0 {
+		t.Fatalf("ulang: %v %+v", err, res)
+	}
+}

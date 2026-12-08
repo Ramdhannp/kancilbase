@@ -175,6 +175,8 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Pembersihan berkas berkala (isi pending_delete, upload yatim, purge). Aman di banyak instance: kunci advisory.
+	go (&files.Cleaner{Service: srv.Files, Logger: log}).Run(runCtx)
 	var store *hooks.Store
 	hooksActive := false
 	if st, err := os.Stat(hooksDir); err == nil && st.IsDir() {

@@ -18,6 +18,7 @@ import (
 	"io"
 	"mime"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -113,6 +114,9 @@ type Service struct {
 	Signer *Signer
 	// SignedTTL umur token URL berkas (0 = DefaultSignedTTL, maksimum MaxSignedTTL).
 	SignedTTL time.Duration
+
+	// ttlOverride TTL pending dari _settings (files.orphan_ttl_hours); 0 = pakai PendingTTL.
+	ttlOverride atomic.Int64
 }
 
 // UploadParams adalah tujuan dan batas satu upload.
@@ -137,6 +141,9 @@ func (s *Service) quota() int {
 }
 
 func (s *Service) ttl() time.Duration {
+	if n := s.ttlOverride.Load(); n > 0 {
+		return time.Duration(n) // files.orphan_ttl_hours dari _settings
+	}
 	if s.PendingTTL <= 0 {
 		return DefaultPendingTTL
 	}

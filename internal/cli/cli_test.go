@@ -398,3 +398,58 @@ func TestServeRealtimeAnonymousLimit(t *testing.T) {
 		})
 	}
 }
+
+// Batas topik per koneksi bisa diatur lewat env dan flag pada server sungguhan.
+func TestServeRealtimeMaxTopics(t *testing.T) {
+	for _, mode := range []string{"env", "flag"} {
+		t.Run(mode, func(t *testing.T) {
+			env := dbEnv(t)
+			addr := freeAddr(t)
+			args := []string{"serve", "--http", addr}
+			if mode == "env" {
+				env["KANCIL_REALTIME_MAX_TOPICS"] = "1"
+			} else {
+				args = append(args, "--realtime-max-topics", "1")
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan result, 1)
+			go func() { done <- runCtx(t, ctx, env, "", args...) }()
+			t.Cleanup(func() { cancel(); <-done })
+
+			var err error
+			for i := 0; i < 100; i++ {
+				var resp *http.Response
+				if resp, err = http.Get("http://" + addr + "/api/health"); err == nil {
+					resp.Body.Close()
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if err != nil {
+				t.Fatalf("server tidak menyala: %v", err)
+			}
+			conn, err := pgx.Connect(context.Background(), env["DATABASE_URL"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(context.Background())
+			if _, err := conn.Exec(context.Background(), `UPDATE _collections SET rules = jsonb_set(rules, '{view}', '"@public"') WHERE name = 'users'`); err != nil {
+				t.Fatal(err)
+			}
+
+			two, err := http.Get("http://" + addr + "/api/realtime?topics=users,users/00000000-0000-0000-0000-000000000001")
+			if err != nil {
+				t.Fatal(err)
+			}
+			two.Body.Close()
+			if two.StatusCode != 400 {
+				t.Fatalf("dua topik: %d", two.StatusCode)
+			}
+			one, err := http.Get("http://" + addr + "/api/realtime?topics=users")
+			if err != nil || one.StatusCode != 200 {
+				t.Fatalf("satu topik: %v %v", err, one)
+			}
+			one.Body.Close()
+		})
+	}
+}

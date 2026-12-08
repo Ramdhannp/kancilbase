@@ -3,6 +3,7 @@ package realtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -221,4 +222,69 @@ func TestAnonymousLimitDefaultsAndUnlimited(t *testing.T) {
 	}
 	_, err = subIP(noIP, Auth{}, "")
 	wantLimit(t, err, false, 2)
+}
+
+// Batas topik per koneksi: tepat di batas masih diterima, melebihi ditolak dengan Limit/Got,
+// duplikat dihitung sekali, penghitungan berhenti begitu batas terlewati (daftar panjang tidak
+// diperiksa satu per satu), 0 = bawaan 25, negatif = tanpa batas, dan Subscribe memagari sendiri.
+func TestTopicLimitPerConnection(t *testing.T) {
+	ctx := context.Background()
+	checked := 0
+	exists := func(_ context.Context, n string) bool { checked++; return true }
+	uuid := func(i int) string { return fmt.Sprintf("0b9f3f86-5a52-4a63-9c43-%012d", i) }
+	list := func(n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = "posts/" + uuid(i)
+		}
+		return strings.Join(parts, ",")
+	}
+
+	b := &Broker{MaxTopics: 3, CollectionExists: exists}
+	if got, err := b.ParseTopics(ctx, list(3)); err != nil || len(got) != 3 {
+		t.Fatalf("tepat di batas: %v %v", got, err)
+	}
+	// Duplikat tidak menambah hitungan.
+	if got, err := b.ParseTopics(ctx, list(3)+","+list(3)); err != nil || len(got) != 3 {
+		t.Fatalf("duplikat: %v %v", got, err)
+	}
+	_, err := b.ParseTopics(ctx, list(4))
+	var te *TopicError
+	if !errors.As(err, &te) || te.Limit != 3 || te.Got != 4 || !strings.Contains(te.Error(), "Maksimal 3 topik") {
+		t.Fatalf("melebihi batas: %#v", err)
+	}
+	// Penghitungan berhenti di batas+1; sisa daftar tidak diperiksa.
+	checked = 0
+	if _, err := b.ParseTopics(ctx, list(5000)); err == nil || checked > 4 {
+		t.Fatalf("daftar panjang: err=%v diperiksa=%d", err, checked)
+	}
+	// Topik tidak valid bukan pelanggaran batas.
+	if _, err := b.ParseTopics(ctx, "_x"); !errors.As(err, &te) || te.Limit != 0 {
+		t.Fatalf("topik tidak valid: %#v", err)
+	}
+
+	// Bawaan 25 dan tanpa batas.
+	def := &Broker{CollectionExists: exists}
+	if _, err := def.ParseTopics(ctx, list(25)); err != nil {
+		t.Fatalf("bawaan 25: %v", err)
+	}
+	if _, err := def.ParseTopics(ctx, list(26)); err == nil {
+		t.Fatal("26 harus ditolak")
+	}
+	unl := &Broker{MaxTopics: -1, CollectionExists: exists}
+	if got, err := unl.ParseTopics(ctx, list(100)); err != nil || len(got) != 100 {
+		t.Fatalf("tanpa batas: %d %v", len(got), err)
+	}
+
+	// Subscribe memagari pemanggil yang melewati ParseTopics; yang ditolak tidak terdaftar.
+	c, err := b.Subscribe(ctx, Auth{Superuser: true}, strings.Split(list(4), ","), "", "")
+	if !errors.As(err, &te) || te.Limit != 3 || c != nil {
+		t.Fatalf("subscribe melebihi batas: %v %v", c, err)
+	}
+	if len(b.clients) != 0 || len(b.byTopic) != 0 {
+		t.Fatalf("klien tertolak terdaftar: %d %d", len(b.clients), len(b.byTopic))
+	}
+	if c, err := b.Subscribe(ctx, Auth{Superuser: true}, strings.Split(list(3), ","), "", ""); err != nil || c == nil {
+		t.Fatalf("subscribe di batas: %v", err)
+	}
 }

@@ -37,7 +37,7 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 	}
 	topics, err := s.Realtime.ParseTopics(r.Context(), r.URL.Query().Get("topics"))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error(), map[string]any{"topics": err.Error()})
+		writeTopicError(w, err)
 		return
 	}
 	auth := realtime.Auth{Superuser: s.superuser(r)}
@@ -61,6 +61,11 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 	bound := s.bindStream(r)
 	client, err := s.Realtime.Subscribe(r.Context(), auth, topics, clientIP(r), r.UserAgent())
 	if err != nil {
+		var topicErr *realtime.TopicError
+		if errors.As(err, &topicErr) {
+			writeTopicError(w, err)
+			return
+		}
 		var lim *realtime.ErrAnonLimit
 		if errors.As(err, &lim) {
 			w.Header().Set("Retry-After", "30")
@@ -415,4 +420,15 @@ func (s *Server) RealtimeAuthorizer(ctx context.Context, ev *realtime.Event, gro
 		out[key] = ok
 	}
 	return out, nil
+}
+
+// writeTopicError menjawab 400 untuk topik tidak valid atau melebihi batas per koneksi. Pelanggaran
+// batas membawa code "realtime_topic_limit" dan "limit" supaya klien bisa memecah langganannya.
+func writeTopicError(w http.ResponseWriter, err error) {
+	data := map[string]any{"topics": err.Error()}
+	var te *realtime.TopicError
+	if errors.As(err, &te) && te.Limit > 0 {
+		data["code"], data["limit"] = "realtime_topic_limit", te.Limit
+	}
+	writeError(w, http.StatusBadRequest, err.Error(), data)
 }

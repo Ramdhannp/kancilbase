@@ -1,8 +1,8 @@
 # Kanal realtime SSE
 
 `GET /api/realtime?topics=posts,posts/<uuid>` membuka stream `text/event-stream`. Topik adalah
-`<collection>` (semua perubahan) atau `<collection>/<uuid>` (satu record); maksimal sejumlah topik per
-koneksi (400 bila lebih), collection internal (`_*`) dan collection tak dikenal ditolak. Peramban tidak
+`<collection>` (semua perubahan) atau `<collection>/<uuid>` (satu record); maksimal 25 topik per
+koneksi (lihat "Batas topik per koneksi"), collection internal (`_*`) dan collection tak dikenal ditolak. Peramban tidak
 bisa mengirim header pada `EventSource`, jadi token boleh lewat `?token=` (tidak dicatat di `_logs`).
 
 ## Event
@@ -70,6 +70,23 @@ semacam itu hanya bisa disiarkan ke superuser: langganan pengguna lain ditolak `
 (`code: realtime_hidden_rule`, `fields` berisi nama field), dan stream yang sudah terbuka tidak menerima
 apa pun setelah rule diganti. Field hidden yang dipakai lewat relasi (`owner.secret`) dinilai dari
 database, bukan snapshot, jadi tidak terpengaruh.
+
+## Batas topik per koneksi
+
+Satu koneksi boleh berlangganan paling banyak **25 topik** (bawaan). Topik yang sama ditulis dua kali
+dihitung sekali; superuser tidak dikecualikan. Melebihinya dijawab `400` sebelum stream dibuka dan
+sebelum apa pun dicatat di `_realtime_connections`:
+
+```json
+{ "message": "Maksimal 25 topik per koneksi (minta 26 atau lebih).",
+  "data": { "code": "realtime_topic_limit", "limit": 25, "topics": "…" } }
+```
+
+Angka "minta" berhenti di batas + 1: daftar sangat panjang tidak diperiksa seluruhnya. Klien yang butuh
+lebih banyak sebaiknya membuka beberapa koneksi (koneksi anonim punya batasnya sendiri, lihat di bawah)
+atau berlangganan topik collection, bukan satu per satu record. Atur dengan `--realtime-max-topics` /
+`KANCIL_REALTIME_MAX_TOPICS` (0 = bawaan, negatif = tanpa batas; tanpa batas membuat satu koneksi bisa
+memakai pemeriksaan hak sebanyak topiknya, jadi hati-hati di server publik).
 
 ## Field sensitif tidak pernah disiarkan
 

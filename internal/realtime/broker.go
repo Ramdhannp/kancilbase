@@ -180,8 +180,13 @@ type Broker struct {
 	stats      struct{ delivered, filtered, events atomic.Int64 }
 }
 
-// TopicError topik tidak valid atau melebihi batas (→ HTTP 400).
-type TopicError struct{ Message string }
+// TopicError topik tidak valid atau melebihi batas (→ HTTP 400). Limit > 0 berarti penyebabnya
+// batas topik per koneksi (Got = jumlah yang diminta, bisa lebih kecil dari yang sebenarnya dikirim
+// karena penghitungan berhenti begitu batas terlewati).
+type TopicError struct {
+	Message    string
+	Limit, Got int
+}
 
 func (e *TopicError) Error() string { return e.Message }
 
@@ -202,12 +207,8 @@ func limitOf(v, def int) int {
 	return v
 }
 
-func (b *Broker) maxTopics() int {
-	if b.MaxTopics > 0 {
-		return b.MaxTopics
-	}
-	return DefaultMaxTopics
-}
+// maxTopics batas topik per koneksi; 0 = tanpa batas (MaxTopics negatif).
+func (b *Broker) maxTopics() int { return limitOf(b.MaxTopics, DefaultMaxTopics) }
 
 // HeartbeatInterval jarak heartbeat yang dipakai.
 func (b *Broker) HeartbeatInterval() time.Duration {
@@ -236,21 +237,26 @@ func (b *Broker) ParseTopics(ctx context.Context, raw string) ([]string, error) 
 		}
 		col, id, hasID := strings.Cut(t, "/")
 		if col == "" || strings.HasPrefix(col, "_") || (hasID && !isUUID(id)) || strings.Contains(id, "/") {
-			return nil, &TopicError{fmt.Sprintf("Topik %q tidak valid: pakai \"collection\" atau \"collection/<id>\".", t)}
+			return nil, &TopicError{Message: fmt.Sprintf("Topik %q tidak valid: pakai \"collection\" atau \"collection/<id>\".", t)}
 		}
 		if b.CollectionExists != nil && !b.CollectionExists(ctx, col) {
-			return nil, &TopicError{fmt.Sprintf("Collection %q tidak ditemukan.", col)}
+			return nil, &TopicError{Message: fmt.Sprintf("Collection %q tidak ditemukan.", col)}
 		}
 		seen[t] = true
 		out = append(out, t)
+		// Berhenti begitu batas terlewati: daftar sangat panjang tidak perlu diperiksa satu per satu.
+		if max := b.maxTopics(); max > 0 && len(out) > max {
+			return nil, topicLimit(max, len(out))
+		}
 	}
 	if len(out) == 0 {
-		return nil, &TopicError{"Minimal satu topik, mis. ?topics=posts atau ?topics=posts/<id>."}
-	}
-	if len(out) > b.maxTopics() {
-		return nil, &TopicError{fmt.Sprintf("Maksimal %d topik per koneksi (dapat %d).", b.maxTopics(), len(out))}
+		return nil, &TopicError{Message: "Minimal satu topik, mis. ?topics=posts atau ?topics=posts/<id>."}
 	}
 	return out, nil
+}
+
+func topicLimit(max, got int) *TopicError {
+	return &TopicError{Message: fmt.Sprintf("Maksimal %d topik per koneksi (minta %d atau lebih).", max, got), Limit: max, Got: got}
 }
 
 // Subscribe mendaftarkan klien baru. Panggil Unsubscribe saat koneksi ditutup.
@@ -259,6 +265,10 @@ func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, 
 	buf := b.Buffer
 	if buf <= 0 {
 		buf = DefaultBuffer
+	}
+	// ParseTopics sudah membatasi; ini pagar kedua bila ada pemanggil yang melewatinya.
+	if max := b.maxTopics(); max > 0 && len(topics) > max {
+		return nil, topicLimit(max, len(topics))
 	}
 	c := &Client{
 		ID: newClientID(), Auth: auth, Topics: topics,

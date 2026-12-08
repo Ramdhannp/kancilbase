@@ -52,7 +52,7 @@ type serverFlags struct {
 	// storageDir folder isi berkas untuk driver lokal.
 	storageDir string
 	// Batas koneksi realtime anonim bersamaan: 0 = bawaan broker (1000 per instance, 20 per alamat), negatif = tanpa batas.
-	rtAnonMax, rtAnonPerIP int
+	rtAnonMax, rtAnonPerIP, rtMaxTopics int
 }
 
 func (a *App) registerServerFlags(fs *flag.FlagSet, f *serverFlags) {
@@ -61,6 +61,7 @@ func (a *App) registerServerFlags(fs *flag.FlagSet, f *serverFlags) {
 	fs.StringVar(&f.hooksDir, "hooks-dir", firstNonEmpty(a.env("KANCIL_HOOKS_DIR"), hooks.DefaultDir), "folder JS hooks (bawaan: KANCIL_HOOKS_DIR, lalu ./kb_hooks)")
 	fs.StringVar(&f.storageDir, "storage-dir", firstNonEmpty(a.env("KANCIL_STORAGE_DIR"), DefaultStorageDir), "folder penyimpanan berkas driver lokal (bawaan: KANCIL_STORAGE_DIR, lalu ./kb_storage)")
 	fs.IntVar(&f.rtAnonMax, "realtime-anon-max", envInt(a.env("KANCIL_REALTIME_ANON_MAX")), "batas koneksi realtime tanpa login per instance (bawaan: KANCIL_REALTIME_ANON_MAX, lalu 1000; negatif = tanpa batas)")
+	fs.IntVar(&f.rtMaxTopics, "realtime-max-topics", envInt(a.env("KANCIL_REALTIME_MAX_TOPICS")), "batas topik langganan realtime per koneksi (bawaan: KANCIL_REALTIME_MAX_TOPICS, lalu 25; negatif = tanpa batas)")
 	fs.IntVar(&f.rtAnonPerIP, "realtime-anon-per-ip", envInt(a.env("KANCIL_REALTIME_ANON_PER_IP")), "batas koneksi realtime tanpa login per alamat (bawaan: KANCIL_REALTIME_ANON_PER_IP, lalu 20; naikkan di belakang proxy yang tidak meneruskan alamat klien; negatif = tanpa batas)")
 	fs.StringVar(&f.publicURL, "public-url", a.env("KANCIL_PUBLIC_URL"), "URL publik server, untuk callback OAuth2 dan contoh API (bawaan: KANCIL_PUBLIC_URL)")
 }
@@ -211,6 +212,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 
 	broker := srv.NewRealtimeBroker()
 	broker.AnonMax, broker.AnonMaxPerIP = f.rtAnonMax, f.rtAnonPerIP
+	broker.MaxTopics = f.rtMaxTopics
 	srv.Realtime = broker
 	go func() {
 		if err := broker.Run(runCtx); err != nil && runCtx.Err() == nil {

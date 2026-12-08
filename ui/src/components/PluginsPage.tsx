@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { PluginConfigSheet } from "@/components/PluginConfigForm";
 import { cn } from "@/lib/utils";
 
 const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
@@ -107,6 +108,10 @@ function LogicCard({ label, icon: Icon, href, idleHint, count, extra }: { label:
 
 interface PluginsPageProps {
   plugins: Plugin[];
+  /** Mode server; memengaruhi peringatan di form konfigurasi (mis. kunci production di dev). */
+  env: "dev" | "production";
+  /** Menyimpan konfigurasi plugin (nanti PATCH /api/admin/plugins/{name}/config); ditolak bila server gagal. */
+  onSaveConfig: (name: string, patch: Record<string, string>) => Promise<void>;
   /** File dan log eksekusi kb_hooks, untuk panel ringkasan logika. */
   hookFiles: HookFile[];
   hookRuns: HookExecution[];
@@ -115,13 +120,14 @@ interface PluginsPageProps {
   onOpenMenu: () => void;
 }
 
-export function PluginsPage({ plugins, hookFiles, hookRuns, onToggle, onOpenMenu }: PluginsPageProps) {
+export function PluginsPage({ plugins, env, hookFiles, hookRuns, onToggle, onSaveConfig, onOpenMenu }: PluginsPageProps) {
   const [now] = useState(() => new Date());
   const logic = useMemo(() => summarizeLogic({ files: hookFiles, executions: hookRuns, plugins, now }), [hookFiles, hookRuns, plugins, now]);
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [selectedName, setSelectedName] = useState(plugins[0]?.name ?? "");
   const [confirming, setConfirming] = useState<Plugin | null>(null);
+  const [configuring, setConfiguring] = useState<string | null>(null);
   // Plugin yang perubahannya sedang dikirim, dan kegagalan terakhir per plugin (status lama tetap berlaku).
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [failed, setFailed] = useState<Record<string, string>>({});
@@ -314,12 +320,13 @@ export function PluginsPage({ plugins, hookFiles, hookRuns, onToggle, onOpenMenu
                 )}
               </section>
 
-              {selected && <PluginDetail plugin={selected} busy={busy.has(selected.name)} failure={failed[selected.name]} onToggle={() => toggle(selected)} />}
+              {selected && <PluginDetail plugin={selected} busy={busy.has(selected.name)} failure={failed[selected.name]} onToggle={() => toggle(selected)} onConfigure={() => setConfiguring(selected.name)} />}
             </div>
           </>
         )}
       </div>
 
+      <PluginConfigSheet plugin={plugins.find((p) => p.name === configuring) ?? null} env={env} onClose={() => setConfiguring(null)} onSave={onSaveConfig} />
       <DisableDialog
         plugin={confirming}
         onClose={() => setConfirming(null)}
@@ -332,7 +339,7 @@ export function PluginsPage({ plugins, hookFiles, hookRuns, onToggle, onOpenMenu
   );
 }
 
-function PluginDetail({ plugin: p, busy, failure, onToggle }: { plugin: Plugin; busy: boolean; failure?: string; onToggle: () => void }) {
+function PluginDetail({ plugin: p, busy, failure, onToggle, onConfigure }: { plugin: Plugin; busy: boolean; failure?: string; onToggle: () => void; onConfigure: () => void }) {
   const missing = missingSettings(p);
   return (
     <section aria-labelledby="plugin-detail-title" className="min-w-0 space-y-4">
@@ -409,6 +416,12 @@ function PluginDetail({ plugin: p, busy, failure, onToggle }: { plugin: Plugin; 
         <div className="flex items-center gap-2 border-b border-border px-4 py-2.5">
           <h3 className="text-[13px] font-semibold">Pengaturan</h3>
           <span className="font-mono text-xs text-fg-muted">{p.settings.length}</span>
+          {p.settings.length > 0 && (
+            <Button size="sm" className="ml-auto" onClick={onConfigure}>
+              <Settings2 aria-hidden="true" />
+              Atur
+            </Button>
+          )}
         </div>
         {p.settings.length === 0 ? (
           <p className="px-4 py-5 text-xs text-fg-muted">Plugin ini tidak punya pengaturan.</p>
@@ -420,6 +433,7 @@ function PluginDetail({ plugin: p, busy, failure, onToggle }: { plugin: Plugin; 
                   <span className="block text-[13px]">{s.label}</span>
                   <span className="block font-mono text-xs text-fg-muted">{s.key}</span>
                 </span>
+                {!s.secret && s.filled && s.value !== undefined && s.type !== "textarea" && <span className="max-w-40 truncate font-mono text-xs" title={s.value}>{s.type === "boolean" ? (s.value === "true" ? "nyala" : "mati") : s.value}</span>}
                 {s.secret && (
                   <Badge tone="neutral">
                     <KeyRound className="size-3" aria-hidden="true" />
@@ -432,7 +446,7 @@ function PluginDetail({ plugin: p, busy, failure, onToggle }: { plugin: Plugin; 
             ))}
           </ul>
         )}
-        <p className="border-t border-border px-4 py-2.5 text-xs text-fg-muted">Nilai rahasia tidak pernah ditampilkan. Mengisi dan mengubah pengaturan dikerjakan di halaman pengaturan plugin.</p>
+        <p className="border-t border-border px-4 py-2.5 text-xs text-fg-muted">Nilai rahasia tidak pernah ditampilkan. Ubah lewat tombol Atur.</p>
       </div>
     </section>
   );

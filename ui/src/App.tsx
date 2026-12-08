@@ -16,6 +16,7 @@ import { RealtimePage } from "@/components/RealtimePage";
 import { PluginsPage } from "@/components/PluginsPage";
 import { initialPlugins, type Plugin } from "@/data/plugins";
 import { missingSettings } from "@/lib/plugins";
+import { applyPatch } from "@/lib/pluginConfig";
 import { QuickstartPage } from "@/components/QuickstartPage";
 import { OverviewPage } from "@/components/OverviewPage";
 import { LoginPage } from "@/components/LoginPage";
@@ -461,6 +462,14 @@ export default function App() {
       ) : page === "plugins" ? (
         <PluginsPage
           plugins={plugins}
+          env={schemaSettings.env}
+          onSaveConfig={async (name, patch) => {
+            // Tiruan: nanti PATCH /api/admin/plugins/{name}/config. ?plugins=fail meniru server yang menolak.
+            await new Promise((r) => setTimeout(r, 500));
+            if (new URLSearchParams(window.location.search).get("plugins") === "fail") throw new Error("server tidak menjawab.");
+            setPlugins((ps) => ps.map((p) => (p.name === name ? applyPatch(p, patch) : p)));
+            setNotice(`Konfigurasi plugin ${name} disimpan.`);
+          }}
           hookFiles={hookFiles}
           hookRuns={hookRuns}
           onToggle={async (name, enabled) => {

@@ -1,6 +1,9 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, CircleSlash, Globe, KeyRound, Menu, Power, Puzzle, Search, Settings2, ShieldCheck, Webhook, XCircle, type LucideIcon } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleSlash, Clock, Globe, KeyRound, Menu, Power, Puzzle, Search, Settings2, ShieldCheck, Webhook, XCircle, type LucideIcon } from "lucide-react";
 import type { Plugin, PluginContributionKind } from "@/data/plugins";
+import type { HookExecution, HookFile } from "@/data/hooks";
+import { relativeIn } from "@/lib/hooks";
+import { summarizeLogic, type LogicCount } from "@/lib/logicSummary";
 import { countContributions, disableImpact, missingSettings, needsAttention, pluginStatus, type PluginStatus } from "@/lib/plugins";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -55,14 +58,66 @@ function SummaryCard({ label, value, tone, icon: Icon }: { label: string; value:
   );
 }
 
+const LOGIC_CARDS: { id: "hooks" | "endpoints" | "jobs"; label: string; icon: LucideIcon; href: string; idleHint: string }[] = [
+  { id: "hooks", label: "Hook data", icon: Webhook, href: "#/hooks/records", idleHint: "dari plugin nonaktif atau gagal dimuat" },
+  { id: "endpoints", label: "Endpoint", icon: Globe, href: "#/hooks/routes", idleHint: "tertutup route lain atau dari plugin tidak aktif" },
+  { id: "jobs", label: "Job terjadwal", icon: Clock, href: "#/hooks/cron", idleHint: "jadwal tidak valid atau nama ganda" },
+];
+
+function LogicCard({ label, icon: Icon, href, idleHint, count, extra }: { label: string; icon: LucideIcon; href: string; idleHint: string; count: LogicCount; extra?: string }) {
+  const empty = count.running === 0 && count.idle === 0;
+  return (
+    <div className="flex flex-col rounded-lg border border-border bg-surface px-4 py-3">
+      <p className="flex items-center gap-1.5 text-xs text-fg-muted">
+        <Icon className="size-3.5" aria-hidden="true" />
+        {label}
+        <a href={href} className="ml-auto text-primary underline-offset-2 hover:underline" aria-label={`Lihat ${label.toLowerCase()}`}>
+          Lihat
+        </a>
+      </p>
+      <p className="font-mono text-2xl font-semibold" aria-label={`${count.running} ${label.toLowerCase()} berjalan`}>
+        {count.running}
+        <span className="ml-1.5 font-sans text-xs font-normal text-fg-muted">berjalan</span>
+      </p>
+      {empty ? (
+        <p className="mt-1 text-xs text-fg-muted">Belum ada yang terdaftar.</p>
+      ) : (
+        <ul className="mt-1 space-y-0.5 text-xs text-fg-muted">
+          <li>
+            {count.fromFiles} dari file <span className="font-mono">kb_hooks</span> · {count.fromPlugins} dari plugin
+          </li>
+          {extra && <li>{extra}</li>}
+          {count.idle > 0 && (
+            <li className="text-accent">
+              {count.idle} tidak berjalan ({idleHint})
+            </li>
+          )}
+          {count.failed24h > 0 && (
+            <li className="text-danger">
+              <a href="#/hooks/logs" className="underline-offset-2 hover:underline">
+                {count.failed24h} gagal dalam 24 jam
+              </a>
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 interface PluginsPageProps {
   plugins: Plugin[];
+  /** File dan log eksekusi kb_hooks, untuk panel ringkasan logika. */
+  hookFiles: HookFile[];
+  hookRuns: HookExecution[];
   /** Mengubah kolom `enabled` plugin (nanti PATCH /api/admin/plugins/{name}); ditolak bila server gagal. */
   onToggle: (name: string, enabled: boolean) => Promise<void>;
   onOpenMenu: () => void;
 }
 
-export function PluginsPage({ plugins, onToggle, onOpenMenu }: PluginsPageProps) {
+export function PluginsPage({ plugins, hookFiles, hookRuns, onToggle, onOpenMenu }: PluginsPageProps) {
+  const [now] = useState(() => new Date());
+  const logic = useMemo(() => summarizeLogic({ files: hookFiles, executions: hookRuns, plugins, now }), [hookFiles, hookRuns, plugins, now]);
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [selectedName, setSelectedName] = useState(plugins[0]?.name ?? "");
@@ -143,6 +198,36 @@ export function PluginsPage({ plugins, onToggle, onOpenMenu }: PluginsPageProps)
           </section>
         ) : (
           <>
+            <section aria-labelledby="logic-summary-title" className="space-y-2">
+              <h2 id="logic-summary-title" className="text-sm font-semibold">
+                Logika yang berjalan
+              </h2>
+              <div className="grid gap-3 md:grid-cols-3">
+                {LOGIC_CARDS.map((c) => (
+                  <LogicCard
+                    key={c.id}
+                    label={c.label}
+                    icon={c.icon}
+                    href={c.href}
+                    idleHint={c.idleHint}
+                    count={logic[c.id]}
+                    extra={c.id === "jobs" && logic.jobs.next ? `berikutnya ${logic.jobs.next.name}, ${relativeIn(logic.jobs.next.at, now)}` : undefined}
+                  />
+                ))}
+              </div>
+              {logic.brokenFiles.length > 0 && (
+                <p className="flex gap-2 text-xs text-danger" role="status">
+                  <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {logic.brokenFiles.length} file hooks gagal dimuat dan tidak ikut terhitung:{" "}
+                    <a href="#/hooks" className="font-mono underline-offset-2 hover:underline">
+                      {logic.brokenFiles.join(", ")}
+                    </a>
+                  </span>
+                </p>
+              )}
+            </section>
+
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <SummaryCard label="Terpasang" value={plugins.length} tone="text-fg" icon={Puzzle} />
               <SummaryCard label="Aktif" value={active.length} tone="text-primary" icon={CheckCircle2} />

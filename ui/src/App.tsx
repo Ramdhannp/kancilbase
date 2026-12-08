@@ -461,6 +461,8 @@ export default function App() {
       ) : page === "plugins" ? (
         <PluginsPage
           plugins={plugins}
+          hookFiles={hookFiles}
+          hookRuns={hookRuns}
           onToggle={async (name, enabled) => {
             // Tiruan: nanti PATCH /api/admin/plugins/{name} { enabled }. ?plugins=fail meniru server yang menolak.
             await new Promise((r) => setTimeout(r, 400));

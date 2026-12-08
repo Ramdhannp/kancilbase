@@ -5,6 +5,7 @@ import { countContributions, disableImpact, missingSettings, needsAttention, plu
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
@@ -56,8 +57,8 @@ function SummaryCard({ label, value, tone, icon: Icon }: { label: string; value:
 
 interface PluginsPageProps {
   plugins: Plugin[];
-  /** Mengubah kolom `enabled` plugin (nanti PATCH /api/admin/plugins/{name}). */
-  onToggle: (name: string, enabled: boolean) => void;
+  /** Mengubah kolom `enabled` plugin (nanti PATCH /api/admin/plugins/{name}); ditolak bila server gagal. */
+  onToggle: (name: string, enabled: boolean) => Promise<void>;
   onOpenMenu: () => void;
 }
 
@@ -66,6 +67,27 @@ export function PluginsPage({ plugins, onToggle, onOpenMenu }: PluginsPageProps)
   const [query, setQuery] = useState("");
   const [selectedName, setSelectedName] = useState(plugins[0]?.name ?? "");
   const [confirming, setConfirming] = useState<Plugin | null>(null);
+  // Plugin yang perubahannya sedang dikirim, dan kegagalan terakhir per plugin (status lama tetap berlaku).
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [failed, setFailed] = useState<Record<string, string>>({});
+
+  async function apply(p: Plugin, enabled: boolean) {
+    if (busy.has(p.name)) return;
+    setBusy((b) => new Set(b).add(p.name));
+    setFailed(({ [p.name]: _drop, ...rest }) => rest);
+    try {
+      await onToggle(p.name, enabled);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : "kesalahan tidak diketahui";
+      setFailed((f) => ({ ...f, [p.name]: `${enabled ? "Gagal mengaktifkan" : "Gagal menonaktifkan"} ${p.title}: ${why} Statusnya tidak berubah.` }));
+    } finally {
+      setBusy((b) => {
+        const next = new Set(b);
+        next.delete(p.name);
+        return next;
+      });
+    }
+  }
 
   const attention = plugins.filter(needsAttention);
   const active = plugins.filter((p) => pluginStatus(p) === "active");
@@ -89,7 +111,7 @@ export function PluginsPage({ plugins, onToggle, onOpenMenu }: PluginsPageProps)
   function toggle(p: Plugin) {
     // Menonaktifkan plugin yang sedang melayani endpoint atau hook perlu konfirmasi; mengaktifkan langsung.
     if (p.enabled && p.contributions.some((c) => c.kind === "route" || c.kind === "hook")) setConfirming(p);
-    else onToggle(p.name, !p.enabled);
+    else void apply(p, !p.enabled);
   }
 
   return (
@@ -176,12 +198,8 @@ export function PluginsPage({ plugins, onToggle, onOpenMenu }: PluginsPageProps)
                     {visible.map((p) => {
                       const isActive = p.name === selected?.name;
                       return (
-                        <li key={p.name} role="option" aria-selected={isActive}>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedName(p.name)}
-                            className={cn("w-full px-3 py-2.5 text-left hover:bg-surface-muted", isActive && "bg-primary-soft/50 shadow-[inset_3px_0_0_var(--color-primary)]")}
-                          >
+                        <li key={p.name} role="option" aria-selected={isActive} className={cn("flex items-start gap-2 hover:bg-surface-muted", isActive && "bg-primary-soft/50 shadow-[inset_3px_0_0_var(--color-primary)]")}>
+                          <button type="button" onClick={() => setSelectedName(p.name)} className="min-w-0 flex-1 px-3 py-2.5 text-left">
                             <span className="flex items-center gap-2">
                               <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{p.title}</span>
                               <span className="font-mono text-[11px] text-fg-muted">v{p.version}</span>
@@ -195,7 +213,15 @@ export function PluginsPage({ plugins, onToggle, onOpenMenu }: PluginsPageProps)
                                 </Badge>
                               )}
                             </span>
+                            {failed[p.name] && <span className="mt-1 block text-xs text-danger">{failed[p.name]}</span>}
                           </button>
+                          <Switch
+                            checked={p.enabled}
+                            busy={busy.has(p.name)}
+                            onCheckedChange={() => toggle(p)}
+                            aria-label={`${p.enabled ? "Nonaktifkan" : "Aktifkan"} plugin ${p.title}`}
+                            className="mt-3 mr-3"
+                          />
                         </li>
                       );
                     })}
@@ -203,7 +229,7 @@ export function PluginsPage({ plugins, onToggle, onOpenMenu }: PluginsPageProps)
                 )}
               </section>
 
-              {selected && <PluginDetail plugin={selected} onToggle={() => toggle(selected)} />}
+              {selected && <PluginDetail plugin={selected} busy={busy.has(selected.name)} failure={failed[selected.name]} onToggle={() => toggle(selected)} />}
             </div>
           </>
         )}
@@ -213,15 +239,15 @@ export function PluginsPage({ plugins, onToggle, onOpenMenu }: PluginsPageProps)
         plugin={confirming}
         onClose={() => setConfirming(null)}
         onConfirm={(p) => {
-          onToggle(p.name, false);
           setConfirming(null);
+          void apply(p, false);
         }}
       />
     </main>
   );
 }
 
-function PluginDetail({ plugin: p, onToggle }: { plugin: Plugin; onToggle: () => void }) {
+function PluginDetail({ plugin: p, busy, failure, onToggle }: { plugin: Plugin; busy: boolean; failure?: string; onToggle: () => void }) {
   const missing = missingSettings(p);
   return (
     <section aria-labelledby="plugin-detail-title" className="min-w-0 space-y-4">
@@ -235,7 +261,7 @@ function PluginDetail({ plugin: p, onToggle }: { plugin: Plugin; onToggle: () =>
           </span>
           <StatusBadge plugin={p} />
           <Badge tone={p.official ? "info" : "neutral"}>{p.official ? "Resmi" : "Komunitas"}</Badge>
-          <Button size="sm" variant={p.enabled ? "outline" : "primary"} className="ml-auto" onClick={onToggle}>
+          <Button size="sm" variant={p.enabled ? "outline" : "primary"} className="ml-auto" onClick={onToggle} disabled={busy}>
             <Power aria-hidden="true" />
             {p.enabled ? "Nonaktifkan" : "Aktifkan"}
           </Button>
@@ -245,6 +271,11 @@ function PluginDetail({ plugin: p, onToggle }: { plugin: Plugin; onToggle: () =>
           Oleh {p.author} · terpasang {fmt.format(new Date(p.installedAt))} UTC
         </p>
 
+        {failure && (
+          <p className="mt-3 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">
+            {failure}
+          </p>
+        )}
         {p.error && (
           <p className="mt-3 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">
             {p.error.message} <span className="font-mono">({fmt.format(new Date(p.error.at))} UTC)</span>

@@ -15,6 +15,7 @@ import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
 import { PluginsPage } from "@/components/PluginsPage";
 import { initialPlugins, type Plugin } from "@/data/plugins";
+import { missingSettings } from "@/lib/plugins";
 import { QuickstartPage } from "@/components/QuickstartPage";
 import { OverviewPage } from "@/components/OverviewPage";
 import { LoginPage } from "@/components/LoginPage";
@@ -460,10 +461,18 @@ export default function App() {
       ) : page === "plugins" ? (
         <PluginsPage
           plugins={plugins}
-          onToggle={(name, enabled) => {
-            // Tiruan: nanti PATCH /api/admin/plugins/{name} { enabled }.
+          onToggle={async (name, enabled) => {
+            // Tiruan: nanti PATCH /api/admin/plugins/{name} { enabled }. ?plugins=fail meniru server yang menolak.
+            await new Promise((r) => setTimeout(r, 400));
+            if (new URLSearchParams(window.location.search).get("plugins") === "fail") throw new Error("server tidak menjawab.");
             setPlugins((ps) => ps.map((p) => (p.name === name ? { ...p, enabled } : p)));
-            setNotice(`Plugin ${name} ${enabled ? "diaktifkan" : "dinonaktifkan"}.`);
+            const target = plugins.find((p) => p.name === name);
+            const missing = target ? missingSettings(target).length : 0;
+            setNotice(
+              enabled && missing > 0
+                ? `Plugin ${name} diaktifkan, tetapi ${missing} pengaturan wajib belum terisi.`
+                : `Plugin ${name} ${enabled ? "diaktifkan" : "dinonaktifkan"}.`,
+            );
           }}
           onOpenMenu={() => setMenuOpen(true)}
         />

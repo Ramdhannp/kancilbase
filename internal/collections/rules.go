@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -290,27 +291,15 @@ func (s *Service) RuleHistory(ctx context.Context, idOrName string, limit int) (
 	if err != nil {
 		return nil, err
 	}
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
-	rows, err := s.Pool.Query(ctx,
-		`SELECT `+ruleChangeCols+` FROM _rule_changes
-		 WHERE collection_id = $1::uuid
-		 ORDER BY created_at DESC, id DESC LIMIT $2`, c.ID, limit)
+	page, err := s.QueryRuleChanges(ctx, RuleChangeQuery{CollectionID: c.ID, Limit: limit})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []RuleChange{}
-	for rows.Next() {
-		var ch RuleChange
-		var name string
-		if err := scanRuleChange(rows, &ch, &name); err != nil {
-			return nil, err
-		}
-		out = append(out, ch)
+	out := make([]RuleChange, len(page.Items))
+	for i, e := range page.Items {
+		out[i] = e.RuleChange
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // ruleChangeCols dan scanRuleChange membaca satu baris _rule_changes.
@@ -322,12 +311,36 @@ func scanRuleChange(row pgx.Row, ch *RuleChange, collection *string) error {
 		&ch.Reason, &ch.RecordedIn, &ch.IP, &ch.At)
 }
 
-// RuleAuditQuery menyaring riwayat perubahan rule semua collection.
-type RuleAuditQuery struct {
-	Env string // "" = semua mode
+// RuleChangeQuery menyaring riwayat perubahan rule. Semua saringan bersifat AND; yang kosong
+// diabaikan.
+type RuleChangeQuery struct {
+	// CollectionID membatasi ke satu collection (mengikuti id, tahan rename).
+	CollectionID string
+	// CollectionName membatasi ke nama collection saat perubahan terjadi (mis. collection yang
+	// sudah dihapus). Diabaikan bila CollectionID terisi.
+	CollectionName string
+	Ops            []string  // salah satu dari RuleOps
+	Actor          string    // nama pelaku persis seperti tercatat
+	Since, Until   time.Time // Since inklusif, Until eksklusif; nol = tanpa batas
+	Search         string    // teks di rule sebelum/sesudah, alasan, pelaku, atau nama collection
+	Env            string    // "" = semua mode
 	// Unrecorded: hanya perubahan yang belum termuat di file migrasi.
 	Unrecorded bool
 	Limit      int
+	// Cursor: NextCursor dari halaman sebelumnya; kosong = halaman pertama.
+	Cursor string
+}
+
+// RuleAuditQuery adalah nama lama RuleChangeQuery.
+type RuleAuditQuery = RuleChangeQuery
+
+// RuleChangePage adalah satu halaman hasil QueryRuleChanges.
+type RuleChangePage struct {
+	Items []RuleAuditEntry `json:"items"`
+	// Total: jumlah semua perubahan yang cocok dengan saringan (tanpa memperhitungkan Cursor).
+	Total int `json:"total"`
+	// NextCursor kosong bila tidak ada halaman berikutnya.
+	NextCursor string `json:"nextCursor,omitempty"`
 }
 
 // RuleAuditEntry adalah satu perubahan rule beserta nama collection saat itu.
@@ -336,27 +349,130 @@ type RuleAuditEntry struct {
 	Collection string `json:"collection"`
 }
 
-// RuleAudit mengembalikan perubahan rule di semua collection (terbaru dulu), mis. untuk
-// meninjau rule yang diubah langsung di production dan belum masuk file migrasi.
-func (s *Service) RuleAudit(ctx context.Context, q RuleAuditQuery) ([]RuleAuditEntry, error) {
+// ErrBadCursor: cursor tidak dikenal (bukan dari QueryRuleChanges, atau barisnya sudah dihapus).
+var ErrBadCursor = &schema.ValidationError{Field: "cursor", Message: "Cursor tidak valid."}
+
+// QueryRuleChanges membaca _rule_changes (terbaru dulu) dengan saringan dan halaman berbasis
+// cursor. Urutan stabil (created_at, id) sehingga perubahan baru tidak menggeser halaman.
+func (s *Service) QueryRuleChanges(ctx context.Context, q RuleChangeQuery) (*RuleChangePage, error) {
 	if q.Limit <= 0 || q.Limit > 200 {
 		q.Limit = 50
 	}
+	for _, op := range q.Ops {
+		if !isRuleOp(op) {
+			return nil, &schema.ValidationError{Field: "op", Message: "Operasi rule tidak dikenal: " + op + "."}
+		}
+	}
+	var (
+		where []string
+		args  []any
+	)
+	add := func(cond string, v any) {
+		args = append(args, v)
+		where = append(where, strings.ReplaceAll(cond, "?", fmt.Sprintf("$%d", len(args))))
+	}
+	switch {
+	case q.CollectionID != "":
+		add("collection_id = ?::uuid", q.CollectionID)
+	case q.CollectionName != "":
+		add("collection = ?", q.CollectionName)
+	}
+	if len(q.Ops) > 0 {
+		add("op = ANY(?)", q.Ops)
+	}
+	if q.Actor != "" {
+		add("actor = ?", q.Actor)
+	}
+	if !q.Since.IsZero() {
+		add("created_at >= ?", q.Since)
+	}
+	if !q.Until.IsZero() {
+		add("created_at < ?", q.Until)
+	}
+	if q.Env != "" {
+		add("env = ?", q.Env)
+	}
+	if q.Unrecorded {
+		where = append(where, "recorded_in = ''")
+	}
+	if needle := strings.TrimSpace(q.Search); needle != "" {
+		add(`(coalesce(before, '') ILIKE ? ESCAPE '\' OR coalesce(after, '') ILIKE ? ESCAPE '\' OR reason ILIKE ? ESCAPE '\'
+		      OR actor ILIKE ? ESCAPE '\' OR collection ILIKE ? ESCAPE '\')`, "%"+escapeLike(needle)+"%")
+	}
+	filterSQL := ""
+	if len(where) > 0 {
+		filterSQL = " WHERE " + strings.Join(where, " AND ")
+	}
+	page := &RuleChangePage{Items: []RuleAuditEntry{}}
+	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM _rule_changes`+filterSQL, args...).Scan(&page.Total); err != nil {
+		return nil, err
+	}
+	pageWhere := filterSQL
+	if q.Cursor != "" {
+		id, err := strconv.ParseInt(q.Cursor, 10, 64)
+		if err != nil || id < 1 {
+			return nil, ErrBadCursor
+		}
+		args = append(args, id)
+		cond := fmt.Sprintf("(created_at, id) < (SELECT created_at, id FROM _rule_changes WHERE id = $%d)", len(args))
+		if pageWhere == "" {
+			pageWhere = " WHERE " + cond
+		} else {
+			pageWhere += " AND " + cond
+		}
+		var exists bool
+		if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM _rule_changes WHERE id = $1)`, id).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, ErrBadCursor
+		}
+	}
+	args = append(args, q.Limit+1)
 	rows, err := s.Pool.Query(ctx,
-		`SELECT `+ruleChangeCols+` FROM _rule_changes
-		 WHERE ($1 = '' OR env = $1) AND (NOT $2 OR recorded_in = '')
-		 ORDER BY created_at DESC, id DESC LIMIT $3`, q.Env, q.Unrecorded, q.Limit)
+		`SELECT `+ruleChangeCols+` FROM _rule_changes`+pageWhere+
+			fmt.Sprintf(" ORDER BY created_at DESC, id DESC LIMIT $%d", len(args)), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []RuleAuditEntry{}
 	for rows.Next() {
 		var e RuleAuditEntry
 		if err := scanRuleChange(rows, &e.RuleChange, &e.Collection); err != nil {
 			return nil, err
 		}
-		out = append(out, e)
+		page.Items = append(page.Items, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(page.Items) > q.Limit {
+		page.Items = page.Items[:q.Limit]
+		page.NextCursor = page.Items[q.Limit-1].ID
+	}
+	return page, nil
+}
+
+func isRuleOp(op string) bool {
+	for _, o := range RuleOps {
+		if o == op {
+			return true
+		}
+	}
+	return false
+}
+
+// escapeLike meng-escape % _ \ agar teks pencarian dicari apa adanya.
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// RuleAudit mengembalikan perubahan rule di semua collection (terbaru dulu), mis. untuk
+// meninjau rule yang diubah langsung di production dan belum masuk file migrasi.
+func (s *Service) RuleAudit(ctx context.Context, q RuleAuditQuery) ([]RuleAuditEntry, error) {
+	page, err := s.QueryRuleChanges(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return page.Items, nil
 }

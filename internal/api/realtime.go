@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ramdhannp/kancilbase/internal/auth"
 	"github.com/Ramdhannp/kancilbase/internal/filter"
 	"github.com/Ramdhannp/kancilbase/internal/realtime"
 	"github.com/Ramdhannp/kancilbase/internal/records"
@@ -53,6 +54,8 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 			auth.Collection = "users"
 		}
 	}
+	// Stream terikat ke sesi pemanggilnya: berakhir saat access token habis atau sesi dicabut.
+	bound := s.bindStream(r)
 	client := s.Realtime.Subscribe(r.Context(), auth, topics, clientIP(r), r.UserAgent())
 	defer s.Realtime.Unsubscribe(client)
 
@@ -109,9 +112,23 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 	}
 	ticker := time.NewTicker(s.Realtime.HeartbeatInterval())
 	defer ticker.Stop()
+	var expiry <-chan time.Time // nil (tidak pernah menyala) untuk stream anonim
+	if bound != nil {
+		timer := time.NewTimer(time.Until(bound.expires))
+		defer timer.Stop()
+		expiry = timer.C
+	}
+	end := func(reason string) {
+		data, _ := json.Marshal(map[string]string{"reason": reason})
+		_ = writeSSE(w, realtime.Message{Event: "disconnect", Data: data})
+		_ = rc.Flush()
+	}
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-expiry:
+			end("token_expired")
 			return
 		case <-client.Done():
 			// Kirim dulu event yang sudah antre (mis. event delete sebelum langganan berakhir).
@@ -148,11 +165,57 @@ func (s *Server) realtimeStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ticker.C:
+			if bound != nil {
+				if reason := s.streamEnded(r.Context(), bound, time.Now()); reason != "" {
+					end(reason)
+					return
+				}
+			}
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil || rc.Flush() != nil {
 				return
 			}
 		}
 	}
+}
+
+// streamBinding mengikat stream SSE ke access token dan sesi pemanggil. Tanpanya, koneksi yang sudah
+// terbuka tetap menerima event dengan identitas saat sambung walau pengguna logout, sesinya dicabut,
+// akunnya dihapus, atau token-nya habis.
+type streamBinding struct {
+	sessionID string
+	expires   time.Time
+}
+
+// bindStream nil untuk stream anonim, atau bila identitas tidak berasal dari access token (mode callback).
+func (s *Server) bindStream(r *http.Request) *streamBinding {
+	if !s.jwtMode() || r.Header.Get("Authorization") == "" {
+		return nil
+	}
+	claims, err := s.bearerClaims(r)
+	if err != nil {
+		return nil
+	}
+	return &streamBinding{sessionID: claims.SessionID, expires: time.Unix(claims.ExpiresAt, 0)}
+}
+
+// streamEnded alasan stream harus diakhiri ("" = masih berlaku): "token_expired" bila access token
+// habis, "session_revoked" bila sesinya dicabut, kedaluwarsa, atau hilang (akun dihapus). Galat
+// database sesaat tidak memutus stream.
+func (s *Server) streamEnded(ctx context.Context, b *streamBinding, now time.Time) string {
+	if !now.Before(b.expires) {
+		return "token_expired"
+	}
+	_, err := auth.GetSession(ctx, s.Pool, b.sessionID, now)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, auth.ErrSessionNotFound), errors.Is(err, auth.ErrSessionRevoked), errors.Is(err, auth.ErrSessionExpired):
+		return "session_revoked"
+	}
+	if ctx.Err() == nil {
+		s.logger().Warn("realtime: gagal memeriksa sesi stream", "err", err)
+	}
+	return ""
 }
 
 func firstNonEmpty(xs ...string) string {

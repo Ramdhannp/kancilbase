@@ -182,13 +182,48 @@ export function remainingAttempts(now = Date.now()): number {
   return Math.max(0, LOGIN_MAX_FAILS - recent);
 }
 
+function isValidSession(x: unknown): x is AdminSession {
+  if (!x || typeof x !== "object") return false;
+  const s = x as Partial<AdminSession>;
+  const date = (v: unknown) => typeof v === "string" && !Number.isNaN(new Date(v).getTime());
+  return (
+    typeof s.token === "string" &&
+    s.token.length > 0 &&
+    typeof s.refreshToken === "string" &&
+    (s.collection === "_superusers" || s.collection === "users") &&
+    !!s.record &&
+    typeof s.record.email === "string" &&
+    date(s.issuedAt) &&
+    date(s.expiresAt) &&
+    (s.refreshExpiresAt === undefined || date(s.refreshExpiresAt))
+  );
+}
+
+/** Sesi tersimpan; isi yang rusak atau bentuknya salah dibuang supaya panel tidak pernah dirender dari data tak sah. */
 export function loadSession(): AdminSession | null {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
-    return raw ? (JSON.parse(raw) as AdminSession) : null;
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (isValidSession(parsed)) return parsed;
   } catch {
-    return null;
+    // JSON rusak: dibuang di bawah
   }
+  saveSession(null);
+  return null;
+}
+
+/**
+ * Sesi saat halaman dibuka. Refresh token yang sudah habis tidak perlu menunggu permintaan perpanjangan:
+ * panel tidak dirender sama sekali dan login menampilkan alasannya.
+ */
+export function restoreSession(now = Date.now()): { session: AdminSession | null; reason?: "expired" } {
+  const s = loadSession();
+  if (!s) return { session: null };
+  const refreshExp = new Date(s.refreshExpiresAt ?? new Date(new Date(s.issuedAt).getTime() + REFRESH_TTL_MS)).getTime();
+  // Tanpa efek samping (React dev memanggil inisialisasi state dua kali); pemanggil membuang sesinya.
+  if (now >= refreshExp) return { session: null, reason: "expired" };
+  return { session: s };
 }
 
 export function saveSession(s: AdminSession | null) {

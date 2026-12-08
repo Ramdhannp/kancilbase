@@ -23,7 +23,7 @@ import { RegisterPage } from "@/components/RegisterPage";
 import { VerifyEmailPage } from "@/components/VerifyEmailPage";
 import { authRouteFromHash, type AuthRoute } from "@/lib/accountAuth";
 import { isPublicHash, peekReturnTo, rememberReturnTo, returnLabel, takeReturnTo } from "@/lib/sessionRoute";
-import { loadSession, logout, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, SESSION_KEY, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
+import { loadSession, logout, restoreSession, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, SESSION_KEY, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
 import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
 import { AdminLayout } from "@/components/AdminLayout";
 import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
@@ -112,12 +112,17 @@ export default function App() {
   const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
   const [deleting, setDeleting] = useState<Collection | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [session, setSession] = useState<AdminSession | null>(loadSession);
+  const [restored] = useState(restoreSession);
+  const [session, setSession] = useState<AdminSession | null>(restored.session);
   const [setupNeeded, setSetupNeeded] = useState(needsSetup);
-  const [loginReason, setLoginReason] = useState<string | undefined>(undefined);
+  const [loginReason, setLoginReason] = useState<string | undefined>(restored.reason ? SESSION_END_MESSAGE[restored.reason] : undefined);
   const [refreshState, setRefreshState] = useState<RefreshState>("idle");
   // Halaman akun publik (lupa/reset password, verifikasi email): tampil dengan atau tanpa sesi.
   const [authRoute, setAuthRoute] = useState<AuthRoute | null>(() => authRouteFromHash(window.location.hash));
+
+  useEffect(() => {
+    if (restored.reason) saveSession(null);
+  }, [restored.reason]);
 
   const sessionRef = useRef(session);
   sessionRef.current = session;

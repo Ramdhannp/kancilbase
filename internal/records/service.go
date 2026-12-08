@@ -184,8 +184,13 @@ func ParseSort(c *schema.Collection, sort string) (string, error) {
 	for _, f := range visibleFields(c) {
 		visible[f.Name] = true
 	}
+	var current string // item sort yang sedang diperiksa, ikut dikirim di data.sort.item
 	invalid := func(format string, a ...any) error {
-		return &schema.ValidationError{Field: "sort", Message: fmt.Sprintf(format, a...)}
+		detail := map[string]any{"code": "invalid_sort"}
+		if current != "" {
+			detail["item"] = current
+		}
+		return &schema.ValidationError{Field: "sort", Message: fmt.Sprintf(format, a...), Detail: detail}
 	}
 	var parts []string
 	seen := map[string]bool{}
@@ -195,11 +200,20 @@ func ParseSort(c *schema.Collection, sort string) (string, error) {
 		if item == "" {
 			continue
 		}
+		current = item
 		dir := "ASC"
 		if strings.HasPrefix(item, "-") {
 			dir, item = "DESC", strings.TrimSpace(item[1:])
 		} else if strings.HasPrefix(item, "+") {
 			item = strings.TrimSpace(item[1:])
+		}
+		switch {
+		case item == "":
+			return "", invalid("Tanda “%s” harus diikuti nama field.", current)
+		case strings.HasPrefix(item, "-") || strings.HasPrefix(item, "+"):
+			return "", invalid("Tanda arah urutan hanya boleh satu: “%s”.", current)
+		case strings.Contains(item, "."):
+			return "", invalid("Mengurutkan lewat relasi (“%s”) belum didukung; urutkan dengan field collection ini.", item)
 		}
 		if item == "@random" {
 			if random {
@@ -222,6 +236,7 @@ func ParseSort(c *schema.Collection, sort string) (string, error) {
 		parts = append(parts, Alias+"."+schema.Ident(item)+" "+dir+" NULLS LAST")
 	}
 	if len(parts) > MaxSortFields {
+		current = ""
 		return "", invalid("Maksimal %d kolom pengurutan.", MaxSortFields)
 	}
 	if len(parts) == 0 {
@@ -248,6 +263,15 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 	if q.PerPage < 1 || q.PerPage > MaxPerPage {
 		return nil, &schema.ValidationError{Field: "perPage", Message: fmt.Sprintf("perPage harus 1–%d.", MaxPerPage)}
 	}
+	res := &ListResult{Page: q.Page, PerPage: q.PerPage, Items: []Record{}}
+	if q.SkipTotal {
+		res.TotalItems, res.TotalPages = -1, -1
+	}
+	// Ditolak rule list: kosong tanpa memeriksa sort/fields/expand, sama seperti filter, supaya
+	// pemanggil tanpa akses tidak bisa menebak nama field dari pesan validasi.
+	if where.none() {
+		return res, nil
+	}
 	orderBy, err := ParseSort(c, q.Sort)
 	if err != nil {
 		return nil, err
@@ -257,13 +281,6 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 		return nil, err
 	}
 
-	res := &ListResult{Page: q.Page, PerPage: q.PerPage, Items: []Record{}}
-	if q.SkipTotal {
-		res.TotalItems, res.TotalPages = -1, -1
-	}
-	if where.none() {
-		return res, nil
-	}
 	from := ` FROM ` + schema.Ident(c.Name) + ` ` + Alias + ` WHERE ` + where.sql()
 	offset := int64(q.Page-1) * int64(q.PerPage)
 	args := append(append([]any{}, where.Args...), q.PerPage, offset)
@@ -469,6 +486,13 @@ func prepare(c *schema.Collection, body map[string]any, create, superuser bool) 
 	known := map[string]bool{}
 
 	for _, f := range c.Fields {
+		if f.Hidden && !superuser && f.Name != "password_hash" {
+			// Field hidden hanya bisa diisi superuser (atau hook, yang memanggil prepare sebagai
+			// superuser). Bagi pemanggil lain field ini diperlakukan seperti tidak ada, termasuk
+			// pesannya, supaya keberadaannya tidak bocor dan nilainya tidak bisa dipalsukan
+			// (mis. field "role" yang dipakai rule akses).
+			continue
+		}
 		known[f.Name] = true
 		raw, present := body[f.Name]
 		if !writable(c, f, superuser) {

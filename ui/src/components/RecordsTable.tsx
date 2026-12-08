@@ -8,6 +8,7 @@ import { RecordCell } from "@/components/RecordCell";
 import { RecordFormSheet, type RecordFormMode } from "@/components/RecordFormSheet";
 import { DeleteRecordsDialog } from "@/components/DeleteRecordsDialog";
 import { FilterSortControls } from "@/components/FilterSortControls";
+import { ColumnPicker, useHiddenColumns } from "@/components/ColumnPicker";
 import { evalRule, parseRule, RuleSyntaxError, type Node } from "@/lib/ruleEval";
 import { cn } from "@/lib/utils";
 
@@ -46,6 +47,9 @@ interface RecordsTableProps {
 export function RecordsTable({ collection, collections, onChange, onNotice }: RecordsTableProps) {
   // Field hidden (mis. password_hash) tidak pernah dikirim API, jadi tidak ditampilkan.
   const columns = useMemo(() => collection.fields.filter((f) => !f.hidden), [collection.fields]);
+  // Kolom yang ditampilkan (pencarian tetap memakai semua kolom).
+  const [hiddenColumns, setHiddenColumns] = useHiddenColumns(collection.name, columns);
+  const shownColumns = columns.filter((f) => !hiddenColumns.includes(f.name));
 
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortState>({ field: "created_at", dir: "desc" });
@@ -170,6 +174,7 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
           Filter
           {filterNode && <span className="rounded-full bg-primary-soft px-1.5 font-mono text-[11px]">aktif</span>}
         </Button>
+        <ColumnPicker fields={columns} hidden={hiddenColumns} onChange={setHiddenColumns} />
         <p className="text-xs text-fg-muted">
           {query || filterNode ? (
             <>
@@ -205,6 +210,7 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
           <FilterSortControls
             key={collection.id}
             collection={collection}
+            collections={collections}
             filter={filter}
             sort=""
             showSort={false}
@@ -257,7 +263,7 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
                   className="size-3.5 accent-primary align-middle"
                 />
               </th>
-              {columns.map((f) => {
+              {shownColumns.map((f) => {
                 const sorted = sort.field === f.name;
                 return (
                   <th
@@ -323,7 +329,7 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
                     className="size-3.5 accent-primary align-middle"
                   />
                 </td>
-                {columns.map((f) => (
+                {shownColumns.map((f) => (
                   <td key={f.name} className="border-r border-b border-border px-3 py-2 whitespace-nowrap last:border-r-0">
                     <RecordCell field={f} value={record[f.name]} />
                   </td>
@@ -339,6 +345,37 @@ export function RecordsTable({ collection, collections, onChange, onNotice }: Re
             <p className="text-xs text-fg-muted">
               {query || filterNode ? "Coba kata kunci atau filter lain, atau kosongkan keduanya." : `Collection ${collection.name} masih kosong.`}
             </p>
+            <div className="mt-2 flex flex-wrap justify-center gap-2">
+              {query && (
+                <Button
+                  onClick={() => {
+                    setQuery("");
+                    setPage(1);
+                  }}
+                >
+                  <X aria-hidden="true" />
+                  Kosongkan pencarian
+                </Button>
+              )}
+              {filterNode && (
+                <Button
+                  onClick={() => {
+                    setFilter("");
+                    setFilterOpen(false);
+                    setPage(1);
+                  }}
+                >
+                  <ListFilter aria-hidden="true" />
+                  Hapus filter
+                </Button>
+              )}
+              {!query && !filterNode && (
+                <Button variant="primary" onClick={() => setFormMode({ kind: "create" })}>
+                  <Plus aria-hidden="true" />
+                  Buat record pertama
+                </Button>
+              )}
+            </div>
           </div>
         )}
       </div>

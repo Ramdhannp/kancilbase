@@ -150,8 +150,9 @@ func TestRealtimeSSE(t *testing.T) {
 	al := e.sse("posts", map[string]string{userHeader: alice})
 	su := e.sse("posts", map[string]string{superuserHeader: "1"})
 
-	// Draft milik alice: hanya alice & superuser.
-	_, rec := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "rahasia", "status": "draft", "owner": alice, "secret": "s9"})
+	// Draft milik alice: hanya alice & superuser. Dibuat superuser karena field hidden hanya
+	// bisa diisi superuser; nilainya tetap tidak boleh ikut di event.
+	_, rec := e.do("POST", "/api/collections/posts/records", map[string]any{"title": "rahasia", "status": "draft", "owner": alice, "secret": "s9"})
 	id := rec["id"].(string)
 	for name, c := range map[string]*sseConn{"alice": al, "superuser": su} {
 		ev := c.next()

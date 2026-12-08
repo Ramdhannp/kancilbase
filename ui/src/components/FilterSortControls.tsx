@@ -4,10 +4,15 @@ import type { Collection, Field } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { RelationPicker } from "@/components/RelationPicker";
+import { quote as quoteString } from "@/lib/search";
 
 // --- filter -----------------------------------------------------------------------------
 
-type Op = "=" | "!=" | ">" | ">=" | "<" | "<=" | "~" | "!~";
+type Op = "=" | "!=" | ">" | ">=" | "<" | "<=" | "~" | "!~" | "empty" | "filled";
+
+/** Operator tanpa nilai: dikirim sebagai `= null` / `!= null`. */
+const NO_VALUE: Op[] = ["empty", "filled"];
 
 const OP_LABEL: Record<Op, string> = {
   "=": "sama dengan",
@@ -18,19 +23,24 @@ const OP_LABEL: Record<Op, string> = {
   "<=": "maksimal",
   "~": "mengandung",
   "!~": "tidak mengandung",
+  empty: "kosong",
+  filled: "terisi",
 };
+
+const OP_SYMBOL: Partial<Record<Op, string>> = { empty: "∅", filled: "≠∅" };
 
 function opsFor(f: Field | undefined): Op[] {
   switch (f?.type) {
     case "bool":
+      return ["=", "!="];
     case "select":
     case "relation":
-      return ["=", "!="];
+      return ["=", "!=", "empty", "filled"];
     case "number":
     case "date":
-      return ["=", "!=", ">", ">=", "<", "<="];
+      return ["=", "!=", ">", ">=", "<", "<=", "empty", "filled"];
     default:
-      return ["=", "!=", "~", "!~"];
+      return ["=", "!=", "~", "!~", "empty", "filled"];
   }
 }
 
@@ -46,14 +56,28 @@ let condKey = 1;
 function quote(f: Field | undefined, v: string): string {
   if (f?.type === "number" && v.trim() !== "" && Number.isFinite(Number(v))) return v.trim();
   if (f?.type === "bool") return v === "true" ? "true" : "false";
-  return v.includes("'") ? `"${v.replace(/"/g, "")}"` : `'${v}'`;
+  return quoteString(v);
+}
+
+/** Pesan bila nilai kondisi tidak cocok dengan tipe field (kondisi itu tidak ikut dikirim). */
+function valueError(f: Field | undefined, c: Condition): string | null {
+  if (NO_VALUE.includes(c.op) || c.value.trim() === "") return null;
+  if (f?.type === "number" && !Number.isFinite(Number(c.value))) return "Harus angka.";
+  if (f?.type === "date" && Number.isNaN(Date.parse(c.value))) return "Tanggal tidak valid.";
+  return null;
 }
 
 function toFilter(fields: Field[], conds: Condition[], join: "&&" | "||"): string {
   const parts = conds
-    .filter((c) => c.field && (c.value !== "" || fields.find((f) => f.name === c.field)?.type === "bool"))
+    .filter((c) => {
+      const f = fields.find((x) => x.name === c.field);
+      if (!c.field || valueError(f, c)) return false;
+      return NO_VALUE.includes(c.op) || c.value !== "" || f?.type === "bool";
+    })
     .map((c) => {
       const f = fields.find((x) => x.name === c.field);
+      if (c.op === "empty") return `${c.field} = null`;
+      if (c.op === "filled") return `${c.field} != null`;
       return `${c.field} ${c.op} ${quote(f, c.value)}`;
     });
   if (parts.length === 0) return "";
@@ -74,7 +98,11 @@ function fromFilter(fields: Field[], filter: string): { conds: Condition[]; join
     const m = part.trim().match(/^([a-zA-Z_]\w*)\s*(!=|>=|<=|!~|=|>|<|~)\s*(.+)$/);
     if (!m || !fields.some((f) => f.name === m[1])) return null;
     const raw = m[3].trim();
-    const value = /^'.*'$|^".*"$/.test(raw) ? raw.slice(1, -1) : raw;
+    if (raw === "null" && (m[2] === "=" || m[2] === "!=")) {
+      conds.push({ key: condKey++, field: m[1], op: m[2] === "=" ? "empty" : "filled", value: "" });
+      continue;
+    }
+    const value = /^'.*'$|^".*"$/.test(raw) ? raw.slice(1, -1).replace(/\\(.)/g, "$1") : raw;
     conds.push({ key: condKey++, field: m[1], op: m[2] as Op, value });
   }
   return { conds, join };
@@ -102,11 +130,48 @@ const toSort = (items: SortItem[]) =>
     .map((i) => (i.desc ? `-${i.field}` : i.field))
     .join(",");
 
+/** Label arah urutan sesuai tipe field: A→Z untuk teks, terkecil/terlama dulu untuk angka/tanggal. */
+function directionLabel(f: Field | undefined, desc: boolean): string {
+  switch (f?.type) {
+    case "number":
+      return desc ? "terbesar dulu" : "terkecil dulu";
+    case "date":
+      return desc ? "terbaru dulu" : "terlama dulu";
+    case "bool":
+      return desc ? "true dulu" : "false dulu";
+    default:
+      return desc ? "Z→A" : "A→Z";
+  }
+}
+
 // --- komponen ---------------------------------------------------------------------------
 
 const selectClass = "h-8 rounded-md border border-border bg-surface px-2 font-mono text-[13px]";
 
-function ValueInput({ field, value, onChange, id }: { field: Field | undefined; value: string; onChange: (v: string) => void; id: string }) {
+function ValueInput({
+  field,
+  value,
+  onChange,
+  id,
+  collections,
+  error,
+}: {
+  field: Field | undefined;
+  value: string;
+  onChange: (v: string) => void;
+  id: string;
+  collections?: Collection[];
+  error?: string | null;
+}) {
+  if (field?.type === "relation" && collections?.some((c) => c.name === field.relationTo)) {
+    return <RelationPicker collections={collections} field={field} value={value} onChange={onChange} id={id} ariaLabel="Nilai" className="flex-1" />;
+  }
+  if (field?.type === "date") {
+    // Nilai disimpan sebagai YYYY-MM-DD; filter manual dengan jam tetap dibiarkan apa adanya.
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value) || value === "";
+    if (dateOnly)
+      return <Input id={id} type="date" value={value} onChange={(e) => onChange(e.target.value)} className="min-w-0 flex-1 font-mono" aria-label="Nilai" />;
+  }
   if (field?.type === "bool") {
     return (
       <select id={id} value={value || "true"} onChange={(e) => onChange(e.target.value)} className={cn(selectClass, "min-w-0 flex-1")} aria-label="Nilai">
@@ -132,8 +197,10 @@ function ValueInput({ field, value, onChange, id }: { field: Field | undefined; 
       onChange={(e) => onChange(e.target.value)}
       placeholder={field?.type === "date" ? "2026-01-01" : field?.type === "number" ? "0" : "nilai"}
       inputMode={field?.type === "number" ? "decimal" : undefined}
-      className="min-w-0 flex-1 font-mono"
+      className={cn("min-w-0 flex-1 font-mono", error && "border-danger")}
       aria-label="Nilai"
+      aria-invalid={error ? true : undefined}
+      title={error ?? undefined}
     />
   );
 }
@@ -144,11 +211,13 @@ interface FilterSortControlsProps {
   sort: string;
   onFilterChange: (v: string) => void;
   onSortChange: (v: string) => void;
+  /** Untuk memilih record tujuan pada kondisi field relation. */
+  collections?: Collection[];
   /** Sembunyikan bagian sort (mis. di grid record yang mengurutkan lewat header kolom). */
   showSort?: boolean;
 }
 
-export function FilterSortControls({ collection, filter, sort, onFilterChange, onSortChange, showSort = true }: FilterSortControlsProps) {
+export function FilterSortControls({ collection, collections, filter, sort, onFilterChange, onSortChange, showSort = true }: FilterSortControlsProps) {
   const fields = collection.fields.filter((f) => !f.hidden);
   const parsed = fromFilter(fields, filter);
   const [manual, setManual] = useState(parsed === null);
@@ -231,6 +300,7 @@ export function FilterSortControls({ collection, filter, sort, onFilterChange, o
             <ul className="space-y-2">
               {conds.map((c, i) => {
                 const f = fields.find((x) => x.name === c.field);
+                const err = valueError(f, c);
                 const set = (patch: Partial<Condition>) => updateConds(conds.map((x) => (x.key === c.key ? { ...x, ...patch } : x)));
                 return (
                   <li key={c.key} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
@@ -249,17 +319,26 @@ export function FilterSortControls({ collection, filter, sort, onFilterChange, o
                         <option key={x.name}>{x.name}</option>
                       ))}
                     </select>
-                    <select value={c.op} onChange={(e) => set({ op: e.target.value as Op })} className={cn(selectClass, "font-sans")} aria-label={`Operator kondisi ${i + 1}`}>
+                    <select value={c.op} onChange={(e) => set({ op: e.target.value as Op, ...(NO_VALUE.includes(e.target.value as Op) ? { value: "" } : {}) })} className={cn(selectClass, "font-sans")} aria-label={`Operator kondisi ${i + 1}`}>
                       {opsFor(f).map((op) => (
                         <option key={op} value={op}>
-                          {op} {OP_LABEL[op]}
+                          {OP_SYMBOL[op] ?? op} {OP_LABEL[op]}
                         </option>
                       ))}
                     </select>
-                    <ValueInput id={`cond-${c.key}`} field={f} value={c.value} onChange={(value) => set({ value })} />
+                    {NO_VALUE.includes(c.op) ? (
+                      <span className="min-w-0 flex-1 font-mono text-xs text-fg-muted">{c.op === "empty" ? "= null" : "!= null"}</span>
+                    ) : (
+                      <ValueInput id={`cond-${c.key}`} field={f} value={c.value} onChange={(value) => set({ value })} collections={collections} error={err} />
+                    )}
                     <Button size="icon" variant="ghost" onClick={() => updateConds(conds.filter((x) => x.key !== c.key))} aria-label={`Hapus kondisi ${i + 1}`}>
                       <X />
                     </Button>
+                    {err && (
+                      <span role="alert" className="w-full text-xs text-danger sm:w-auto sm:shrink-0">
+                        {err}
+                      </span>
+                    )}
                   </li>
                 );
               })}
@@ -312,10 +391,10 @@ export function FilterSortControls({ collection, filter, sort, onFilterChange, o
                 type="button"
                 onClick={() => updateSort(sortItems.map((x) => (x.key === s.key ? { ...x, desc: !x.desc } : x)))}
                 className="inline-flex h-7 items-center gap-1 rounded-sm px-1.5 text-xs text-fg-muted hover:bg-surface hover:text-fg"
-                aria-label={`Arah urutan ${s.field}: ${s.desc ? "menurun" : "menaik"}. Klik untuk membalik.`}
+                aria-label={`Arah urutan ${s.field}: ${directionLabel(fields.find((f) => f.name === s.field), s.desc)}. Klik untuk membalik.`}
               >
                 {s.desc ? <ArrowDownWideNarrow className="size-3.5" aria-hidden="true" /> : <ArrowUpNarrowWide className="size-3.5" aria-hidden="true" />}
-                {s.desc ? "Z→A" : "A→Z"}
+                {directionLabel(fields.find((f) => f.name === s.field), s.desc)}
               </button>
               <button
                 type="button"

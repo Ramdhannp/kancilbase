@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -140,6 +141,7 @@ func (s *Server) Handler() http.Handler {
 
 	admin := http.NewServeMux()
 	admin.HandleFunc("GET /api/admin/collections", s.listCollections)
+	admin.HandleFunc("GET /api/admin/registry", s.registry)
 	admin.HandleFunc("POST /api/admin/collections", s.createCollection)
 	admin.HandleFunc("GET /api/admin/collections/{id}", s.getCollection)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}", s.updateCollection)
@@ -171,7 +173,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/hooks/logs", s.hookLogs)
 	admin.HandleFunc("GET /api/admin/hooks/cron/{name}/runs", s.cronRuns)
 	admin.HandleFunc("POST /api/admin/hooks/cron/{name}/run", s.runCronNow)
-	mux.Handle("/api/admin/", s.adminGuard(withConfirmation(admin)))
+	mux.Handle("/api/admin/", s.adminGuard(withConfirmation(withJSONFallback(admin))))
 	// Setup superuser pertama: terbuka tanpa sesi, hanya selama belum ada superuser.
 	mux.HandleFunc("GET /api/admin/setup", s.setupStatus)
 	mux.HandleFunc("POST /api/admin/setup", s.setupSuperuser)
@@ -191,8 +193,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /_", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, webui.Prefix, http.StatusMovedPermanently)
 	})
-	mux.HandleFunc("/", s.customRoutes)
-	return withSecurityHeaders(withRequestID(withIdentityCache(mux)))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { s.customRoutes(w, r, mux) })
+	return withSecurityHeaders(withRequestID(s.withRecover(withIdentityCache(mux))))
 }
 
 type requestIDKey struct{}
@@ -318,7 +320,11 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		}
 		writeError(w, http.StatusBadRequest, "Data tidak valid: "+ferrs.Error(), data)
 	case errors.As(err, &verr):
-		writeError(w, http.StatusBadRequest, verr.Message, map[string]any{verr.Field: map[string]string{"message": verr.Message}})
+		detail := map[string]any{"message": verr.Message}
+		for k, v := range verr.Detail {
+			detail[k] = v
+		}
+		writeError(w, http.StatusBadRequest, verr.Message, map[string]any{verr.Field: detail})
 	case errors.As(err, &conflict):
 		writeError(w, http.StatusConflict, conflict.Message, nil)
 	case errors.Is(err, collections.ErrNotFound), errors.Is(err, collections.ErrFieldNotFound), errors.Is(err, records.ErrNotFound):
@@ -331,6 +337,8 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 			reason = s.identity(r).reason
 		}
 		writeUnauthorized(w, err.Error(), reason)
+	case errors.Is(err, errBodyTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, err.Error(), map[string]any{"maxBytes": maxBodyBytes})
 	case errors.Is(err, errRuleDenied):
 		writeError(w, http.StatusForbidden, err.Error(), nil)
 	case errors.Is(err, collections.ErrSchemaLocked), errors.Is(err, collections.ErrMigrationFilesDisabled):
@@ -343,9 +351,26 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 
 const maxBodyBytes = 1 << 20
 
+var (
+	errBodyTooLarge = errors.New("Body terlalu besar (maksimal 1 MB).")
+	errTrailingJSON = errors.New("body berisi lebih dari satu nilai JSON")
+)
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+	dec := json.NewDecoder(r.Body)
+	err := dec.Decode(dst)
+	if err == nil {
+		// Satu body = satu nilai JSON; sisa data setelahnya (mis. dua objek berurutan) ditolak.
+		if _, extra := dec.Token(); extra != io.EOF {
+			err = errTrailingJSON
+		}
+	}
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return errBodyTooLarge
+		}
 		return &schema.ValidationError{Field: "body", Message: "Body harus JSON yang valid."}
 	}
 	return nil

@@ -36,10 +36,20 @@ function tokenize(src: string): (Tok & { pos: number })[] {
       continue;
     }
     if (ch === '"' || ch === "'") {
-      const end = src.indexOf(ch, i + 1);
-      if (end < 0) throw new RuleSyntaxError("Tanda kutip tidak ditutup.", i);
-      out.push({ t: "str", v: src.slice(i + 1, end), pos: i });
-      i = end + 1;
+      // Sama dengan lexer server: escape \' \" \\ di dalam string.
+      let j = i + 1;
+      let v = "";
+      while (j < src.length && src[j] !== ch) {
+        if (src[j] === "\\" && j + 1 < src.length) {
+          v += src[j + 1];
+          j += 2;
+          continue;
+        }
+        v += src[j++];
+      }
+      if (j >= src.length) throw new RuleSyntaxError("Tanda kutip tidak ditutup.", i);
+      out.push({ t: "str", v, pos: i });
+      i = j + 1;
       continue;
     }
     const op = OPS.find((o) => src.startsWith(o, i));

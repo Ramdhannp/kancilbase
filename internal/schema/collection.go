@@ -73,6 +73,20 @@ func (c *Collection) Field(name string) (Field, bool) {
 	return Field{}, false
 }
 
+// LabelFields adalah field yang dipakai sebagai label record (urutan prioritas), sama dengan
+// LABEL_FIELDS di ui/src/lib/records.ts. Bila tidak ada, label = id.
+var LabelFields = []string{"name", "title", "email", "slug", "body"}
+
+// LabelField memilih field label collection: field pertama di LabelFields yang ada dan tidak hidden.
+func LabelField(c *Collection) string {
+	for _, name := range LabelFields {
+		if f, ok := c.Field(name); ok && !f.Hidden {
+			return name
+		}
+	}
+	return "id"
+}
+
 // MaxNameLen adalah batas panjang identifier Postgres.
 const MaxNameLen = 63
 
@@ -82,6 +96,9 @@ var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 type ValidationError struct {
 	Field   string
 	Message string
+	// Detail (opsional) ikut dikirim di data.<Field> respons error, mis. posisi kesalahan
+	// filter, supaya klien bisa menandai bagian yang salah.
+	Detail map[string]any
 }
 
 func (e *ValidationError) Error() string { return e.Message }

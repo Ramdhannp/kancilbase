@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
 import { friendlyError, safeMessage } from "@/lib/errors";
@@ -17,10 +18,12 @@ interface ErrorNoticeProps {
   fields?: Record<string, unknown>;
   requestId?: string;
   className?: string;
+  /** Aksi pemulihan (mis. tombol kirim ulang), tampil di bawah saran. */
+  children?: ReactNode;
 }
 
 /** Kotak error seragam: judul ramah + saran, pesan server yang aman, dan request id untuk dilaporkan. */
-export function ErrorNotice({ status, message, fields, requestId, className }: ErrorNoticeProps) {
+export function ErrorNotice({ status, message, fields, requestId, className, children }: ErrorNoticeProps) {
   const f = friendlyError(status);
   const detail = safeMessage(status, message);
   const fieldEntries = Object.entries(fields ?? {}).filter(([k]) => k !== "requestId");
@@ -43,6 +46,7 @@ export function ErrorNotice({ status, message, fields, requestId, className }: E
           </ul>
         )}
         <p className="opacity-80">{f.hint}</p>
+        {children && <div className="flex flex-wrap gap-2 pt-1">{children}</div>}
         {requestId && (
           <p className="flex items-center gap-1.5 opacity-80">
             Request id <span className="font-mono">{requestId}</span>

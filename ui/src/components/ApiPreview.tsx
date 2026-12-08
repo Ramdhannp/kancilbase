@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
-import { Lock } from "lucide-react";
+import { FlaskConical, Lock } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
 import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/ApiParts";
 import { BASE_URL, buildEndpoints, LIST_PARAMS, ruleAccess, type Endpoint } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { explorerHref } from "@/lib/explorerLink";
 
 type SnippetLang = "curl" | "fetch" | "sdk";
 
@@ -72,6 +73,15 @@ export function ApiPreview({ collection }: { collection: Collection }) {
               </h3>
               {access && <AccessBadge access={access} rule={rule} />}
               {!active.op && <Badge>Auth</Badge>}
+              {active.op && (
+                <a
+                  href={explorerHref(collection.name, active.id)}
+                  className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-fg-muted hover:bg-surface-muted hover:text-fg"
+                >
+                  <FlaskConical className="size-3.5" aria-hidden="true" />
+                  Coba di API Explorer
+                </a>
+              )}
             </div>
             <p className="flex min-w-0 items-center gap-2">
               <MethodBadge method={active.method} />

@@ -7,6 +7,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { FieldTypeIcon } from "@/components/FieldTypeIcon";
 import { RecordCell } from "@/components/RecordCell";
 import { fromFormValue, recordLabel, toFormValue, validateValue, type FormValues } from "@/lib/records";
+import { RelationPicker } from "@/components/RelationPicker";
 import { cn } from "@/lib/utils";
 
 export type RecordFormMode = { kind: "create" } | { kind: "edit"; record: CollectionRecord };
@@ -355,16 +356,16 @@ function FieldInput({ field, value, error, collections, onChange, onFile }: Fiel
       );
       break;
     case "relation": {
-      const target = collections.find((c) => c.name === field.relationTo);
       control = (
-        <select {...common} value={String(value)} onChange={(e) => onChange(e.target.value)} className={cn(inputClass, errClass)}>
-          <option value="">— kosong —</option>
-          {target?.records.map((r) => (
-            <option key={r.id} value={r.id}>
-              {recordLabel(r)} · {r.id.slice(0, 8)}
-            </option>
-          ))}
-        </select>
+        <RelationPicker
+          collections={collections}
+          field={field}
+          value={String(value ?? "")}
+          onChange={onChange}
+          id={id}
+          invalid={!!error}
+          describedBy={hintId}
+        />
       );
       hint = `Merujuk ke ${field.relationTo}.`;
       break;

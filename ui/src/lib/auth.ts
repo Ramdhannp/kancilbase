@@ -64,6 +64,21 @@ function writeSuperusers(list: MockSuperuser[]) {
   }
 }
 
+/** Email superuser yang terdaftar (untuk alur reset password tiruan). */
+export function superuserEmails(): string[] {
+  return readSuperusers().map((u) => u.email);
+}
+
+/** Ganti password superuser tiruan setelah reset; di server: hash argon2id baru + semua sesi dicabut. */
+export function setSuperuserPassword(email: string, password: string): boolean {
+  const list = readSuperusers();
+  const user = list.find((u) => u.email === email.trim().toLowerCase());
+  if (!user) return false;
+  user.password = password;
+  writeSuperusers(list);
+  return true;
+}
+
 export const DEMO_CREDENTIALS = { email: DEFAULT_SUPERUSER.email, password: DEFAULT_SUPERUSER.password };
 
 /** Rate limit login: per instance (memori), 5 percobaan gagal per 60 detik per IP + email. */

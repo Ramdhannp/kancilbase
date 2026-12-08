@@ -198,7 +198,10 @@ export function LoginPage({ env, onLogin, reason, onSimulateFresh }: LoginPagePr
 
         <div className="space-y-2 text-center text-xs text-fg-muted">
           <p>
-            Lupa password? Buat ulang lewat CLI di server: <code className="rounded-sm bg-surface-muted px-1 py-0.5 font-mono text-fg">kancil superuser create</code>
+            <a href="#/auth/forgot" className="font-medium text-primary underline underline-offset-2">
+              Lupa password?
+            </a>{" "}
+            Atau buat ulang lewat CLI di server: <code className="rounded-sm bg-surface-muted px-1 py-0.5 font-mono text-fg">kancil superuser create</code>
           </p>
           {env === "dev" && (
             <p className="rounded-md border border-dashed border-border px-3 py-2">

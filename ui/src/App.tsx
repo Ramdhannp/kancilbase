@@ -17,6 +17,10 @@ import { QuickstartPage } from "@/components/QuickstartPage";
 import { OverviewPage } from "@/components/OverviewPage";
 import { LoginPage } from "@/components/LoginPage";
 import { SetupPage } from "@/components/SetupPage";
+import { ForgotPasswordPage } from "@/components/ForgotPasswordPage";
+import { ResetPasswordPage } from "@/components/ResetPasswordPage";
+import { VerifyEmailPage } from "@/components/VerifyEmailPage";
+import { authRouteFromHash, type AuthRoute } from "@/lib/accountAuth";
 import { loadSession, logout, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
 import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
 import { AdminLayout } from "@/components/AdminLayout";
@@ -110,6 +114,8 @@ export default function App() {
   const [setupNeeded, setSetupNeeded] = useState(needsSetup);
   const [loginReason, setLoginReason] = useState<string | undefined>(undefined);
   const [refreshState, setRefreshState] = useState<RefreshState>("idle");
+  // Halaman akun publik (lupa/reset password, verifikasi email): tampil dengan atau tanpa sesi.
+  const [authRoute, setAuthRoute] = useState<AuthRoute | null>(() => authRouteFromHash(window.location.hash));
 
   function endSession(reason: keyof typeof SESSION_END_MESSAGE) {
     saveSession(null);
@@ -153,6 +159,7 @@ export default function App() {
 
   useEffect(() => {
     const onHash = () => {
+      setAuthRoute(authRouteFromHash(window.location.hash));
       setPage(pageFromHash());
       setMigrationsView(viewFromHash());
       setHooksView(hooksViewFromHash());
@@ -241,6 +248,13 @@ export default function App() {
     }
     setDeleting(null);
     setNotice(`Collection ${target.name} dihapus.`);
+  }
+
+  if (authRoute) {
+    const env = schemaSettings.env;
+    if (authRoute.view === "forgot") return <ForgotPasswordPage env={env} initialEmail={authRoute.email} />;
+    if (authRoute.view === "reset") return <ResetPasswordPage env={env} token={authRoute.token} />;
+    return <VerifyEmailPage env={env} token={authRoute.token} initialEmail={authRoute.email} />;
   }
 
   // Semua halaman admin butuh sesi superuser; hash tujuan dipertahankan sampai login berhasil.

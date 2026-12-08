@@ -486,6 +486,13 @@ func prepare(c *schema.Collection, body map[string]any, create, superuser bool) 
 	known := map[string]bool{}
 
 	for _, f := range c.Fields {
+		if f.Hidden && !superuser && f.Name != "password_hash" {
+			// Field hidden hanya bisa diisi superuser (atau hook, yang memanggil prepare sebagai
+			// superuser). Bagi pemanggil lain field ini diperlakukan seperti tidak ada, termasuk
+			// pesannya, supaya keberadaannya tidak bocor dan nilainya tidak bisa dipalsukan
+			// (mis. field "role" yang dipakai rule akses).
+			continue
+		}
 		known[f.Name] = true
 		raw, present := body[f.Name]
 		if !writable(c, f, superuser) {

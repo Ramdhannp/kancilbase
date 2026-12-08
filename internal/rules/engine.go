@@ -5,6 +5,7 @@ package rules
 
 import (
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 
@@ -161,6 +162,36 @@ func (e *Engine) Eval(c *schema.Collection, rule *string, req Request, rec map[s
 		return false, false
 	}
 	return res, true
+}
+
+// HiddenFields nama field hidden milik c yang dibaca langsung oleh rule (bukan lewat relasi), terurut.
+// Realtime tidak bisa menilai rule seperti ini: snapshot event tidak pernah memuat field hidden.
+func (e *Engine) HiddenFields(c *schema.Collection, rule *string) []string {
+	if rule == nil {
+		return nil
+	}
+	p := e.parse(*rule)
+	if p.err != nil || p.node == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	filter.Walk(p.node, func(cmp filter.Compare) {
+		for _, o := range []filter.Operand{cmp.Left, cmp.Right} {
+			f, ok := o.(filter.Field)
+			if !ok || len(f.Path) == 0 {
+				continue
+			}
+			if def, ok := c.Field(f.Path[0]); ok && def.Hidden {
+				seen[def.Name] = true
+			}
+		}
+	})
+	out := make([]string, 0, len(seen))
+	for n := range seen {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Forget mengosongkan cache AST (mis. setelah banyak rule berubah). Tidak wajib: cache

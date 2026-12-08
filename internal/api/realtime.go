@@ -257,6 +257,12 @@ func (s *Server) precheckTopics(w http.ResponseWriter, r *http.Request, topics [
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("Collection %q tidak ditemukan.", name), nil)
 			return false
 		}
+		if hidden := s.rules().HiddenFields(c, c.Rules.View); len(hidden) > 0 && !s.superuser(r) {
+			writeError(w, http.StatusForbidden, fmt.Sprintf(
+				"Rule view collection %q membaca field hidden (%s), jadi realtime hanya untuk superuser. Ubah rule agar tidak memakainya, atau ambil data lewat REST.",
+				name, strings.Join(hidden, ", ")), map[string]any{"code": "realtime_hidden_rule", "fields": hidden})
+			return false
+		}
 		var args filter.Args
 		switch s.rule(r, c, c.Rules.View, nil, &args).Verdict {
 		case rules.NeedsLogin:
@@ -358,10 +364,17 @@ func (s *Server) RealtimeAuthorizer(ctx context.Context, ev *realtime.Event, gro
 		return out, nil // collection sudah dihapus: tidak ada yang menerima
 	}
 	ev.Data = records.Snapshot(c, ev.Data)
+	// Rule view yang membaca field hidden tidak bisa dinilai dari snapshot (field hidden tidak pernah
+	// ditulis ke outbox): hasilnya akan menyimpang dari REST, bahkan membuka event yang REST sembunyikan
+	// (mis. secret != "x"). Tolak untuk selain superuser.
+	hiddenRule := len(s.rules().HiddenFields(c, c.Rules.View)) > 0
 	var snapshot []byte
 	for key, a := range groups {
 		if a.Superuser {
 			out[key] = true
+			continue
+		}
+		if hiddenRule {
 			continue
 		}
 		req := rules.Request{Auth: a.Record, Ctx: filter.Context{Auth: a.Record, Now: time.Now()}}

@@ -44,3 +44,19 @@ Stream anonim tidak terikat. Galat database sesaat saat memeriksa sesi tidak mem
   `Last-Event-ID`, dan snapshot-nya lolos rule `view` klien itu, koneksi diterima, event delete
   dikirim ulang (`replay: true`), lalu stream ditutup `record_deleted`. Tanpa `Last-Event-ID`, atau bila
   klien sudah menerima delete-nya, atau snapshot-nya tidak boleh dilihat klien → 404.
+
+## Filter akses pada siaran
+
+Event dikirim ke klien hanya bila rule `view` collection meloloskannya, dinilai terhadap snapshot
+event (juga untuk delete) sekali per kelompok konteks auth. Rule sederhana dinilai di memori, sisanya
+(relasi, json) lewat query dengan compiler SQL yang sama dengan REST. Superuser menerima semua event;
+anonim tidak pernah cocok dengan rule yang membandingkan `@request.auth.*`. Gagal menilai = tidak
+dikirim.
+
+**Rule yang membaca field hidden** (mis. `secret != "x"`) tidak bisa dinilai karena field hidden tidak
+pernah ada di snapshot (PRD 2.2). Menilainya terhadap snapshot menghasilkan jawaban yang berbeda dari
+REST dan, untuk negasi, membuka event record yang REST sembunyikan. Karena itu collection dengan rule
+semacam itu hanya bisa disiarkan ke superuser: langganan pengguna lain ditolak `403`
+(`code: realtime_hidden_rule`, `fields` berisi nama field), dan stream yang sudah terbuka tidak menerima
+apa pun setelah rule diganti. Field hidden yang dipakai lewat relasi (`owner.secret`) dinilai dari
+database, bukan snapshot, jadi tidak terpengaruh.

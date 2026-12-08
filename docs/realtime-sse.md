@@ -30,3 +30,17 @@ dicabut, stream yang dibuka dengan access token berakhir dengan `disconnect`:
   dihapus. Diperiksa setiap heartbeat (bawaan 30 dtk), jadi paling lambat satu interval setelah kejadian.
 
 Stream anonim tidak terikat. Galat database sesaat saat memeriksa sesi tidak memutus stream.
+
+## Topik satu record (`posts/<uuid>`)
+
+- Saat sambung, record harus ada dan lolos rule `view` pemanggil; bila tidak → 404 (sama dengan
+  `GET` record, jadi keberadaan record yang tak boleh dilihat tidak bocor).
+- Setiap perubahan record itu dikirim bila lolos rule `view` terhadap snapshot event. Event
+  delete membawa isi terakhir record.
+- Setelah event delete, topik dilepas. Koneksi tanpa topik lain ditutup dengan
+  `disconnect` `record_deleted`; koneksi dengan topik lain (mis. collection-nya) tetap jalan.
+- Record yang dihapus **selagi klien terputus**: sambung ulang dengan `Last-Event-ID` (atau
+  `?lastEventId=`) tidak dijawab 404. Selama event delete-nya masih ada di outbox, lebih baru dari
+  `Last-Event-ID`, dan snapshot-nya lolos rule `view` klien itu, koneksi diterima, event delete
+  dikirim ulang (`replay: true`), lalu stream ditutup `record_deleted`. Tanpa `Last-Event-ID`, atau bila
+  klien sudah menerima delete-nya, atau snapshot-nya tidak boleh dilihat klien → 404.

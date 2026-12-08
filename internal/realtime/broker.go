@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -397,6 +398,7 @@ func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Me
 		authorize = SuperuserOnly
 	}
 	group := map[string]Auth{c.Auth.Key(): c.Auth}
+	ended := map[string]bool{}
 	for _, ev := range evs {
 		allowed, err := authorize(ctx, ev, group)
 		if err != nil {
@@ -405,8 +407,29 @@ func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Me
 		if allowed[c.Auth.Key()] {
 			msgs = append(msgs, eventMessage(ev, true))
 		}
+		if topic := ev.Collection + "/" + ev.RecordID; ev.Action == "delete" && slices.Contains(recs, topic) {
+			ended[topic] = true
+		}
+	}
+	// Record yang dihapus selagi klien terputus: lepas topiknya seperti pada delete live (klien tanpa
+	// topik lain diputus "record_deleted" setelah pesan replay terkirim), supaya tidak menunggu selamanya.
+	for topic := range ended {
+		b.endRecordTopic(ctx, topic)
 	}
 	return msgs, complete, nil
+}
+
+// DeleteSince event delete terbaru untuk record itu dengan id outbox > lastID, atau nil bila tidak
+// ada (atau sudah dibersihkan). Dipakai saat klien menyambung ulang ke topik record yang dihapus
+// selagi ia terputus: tanpa ini ia hanya mendapat 404 dan tidak pernah tahu record-nya dihapus.
+func (b *Broker) DeleteSince(ctx context.Context, collection, recordID string, lastID int64) (*Event, error) {
+	ev, err := scanEvent(b.Pool.QueryRow(ctx, `SELECT `+outboxCols+` FROM _realtime_outbox
+		WHERE collection = $1 AND record_id = $2::uuid AND action = 'delete' AND id > $3 ORDER BY id DESC LIMIT 1`,
+		collection, recordID, lastID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return ev, err
 }
 
 // endRecordTopic melepas langganan ke record yang sudah dihapus (setelah event delete-nya

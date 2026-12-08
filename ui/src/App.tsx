@@ -13,7 +13,8 @@ import { PublicBadge } from "@/components/PublicMarker";
 import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
-import { PluginsPage } from "@/components/PluginsPage";
+import { PluginsPage, type PluginsView } from "@/components/PluginsPage";
+import { otpLogs, paymentLogs } from "@/data/pluginLogs";
 import { initialPlugins, type Plugin } from "@/data/plugins";
 import { missingSettings } from "@/lib/plugins";
 import { applyPatch } from "@/lib/pluginConfig";
@@ -90,6 +91,10 @@ function collectionLinkFromHash(): { name?: string; tab?: Tab } {
   } catch {
     return {};
   }
+}
+
+function pluginsViewFromHash(): PluginsView {
+  return window.location.hash.startsWith("#/plugins/logs") ? "logs" : "plugins";
 }
 
 function pageFromHash(): Page {
@@ -210,6 +215,7 @@ export default function App() {
   collectionsRef.current = collections;
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
+  const [pluginsView, setPluginsView] = useState<PluginsView>(pluginsViewFromHash);
   const [plugins, setPlugins] = useState<Plugin[]>(() => (new URLSearchParams(window.location.search).get("plugins") === "empty" ? [] : initialPlugins));
   const [hookRuns, setHookRuns] = useState<HookExecution[]>(hookExecutions);
   const [reloadLog, setReloadLog] = useState<ReloadEvent[]>(reloadEvents);
@@ -227,6 +233,7 @@ export default function App() {
       setPage(pageFromHash());
       setMigrationsView(viewFromHash());
       setHooksView(hooksViewFromHash());
+      setPluginsView(pluginsViewFromHash());
       setRulesView(rulesViewFromHash(window.location.hash));
       setFilesView(filesViewFromHash(window.location.hash));
       const link = collectionLinkFromHash();
@@ -461,7 +468,10 @@ export default function App() {
         />
       ) : page === "plugins" ? (
         <PluginsPage
+          view={pluginsView}
           plugins={plugins}
+          paymentLogs={paymentLogs}
+          otpLogs={otpLogs}
           env={schemaSettings.env}
           onSaveConfig={async (name, patch) => {
             // Tiruan: nanti PATCH /api/admin/plugins/{name}/config. ?plugins=fail meniru server yang menolak.

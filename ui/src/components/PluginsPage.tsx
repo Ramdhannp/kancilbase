@@ -11,6 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { PluginConfigSheet } from "@/components/PluginConfigForm";
+import { PluginLogView } from "@/components/PluginLogView";
+import { PLUGIN_LOG_NOW, type OtpLog, type PaymentLog } from "@/data/pluginLogs";
 import { cn } from "@/lib/utils";
 
 const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
@@ -106,8 +108,19 @@ function LogicCard({ label, icon: Icon, href, idleHint, count, extra }: { label:
   );
 }
 
+export type PluginsView = "plugins" | "logs";
+
+const VIEWS: { id: PluginsView; label: string; href: string }[] = [
+  { id: "plugins", label: "Plugin", href: "#/plugins" },
+  { id: "logs", label: "Log OTP & pembayaran", href: "#/plugins/logs" },
+];
+
 interface PluginsPageProps {
+  view: PluginsView;
   plugins: Plugin[];
+  /** Log transaksi pembayaran dan pengiriman OTP dari plugin Indonesia. */
+  paymentLogs: PaymentLog[];
+  otpLogs: OtpLog[];
   /** Mode server; memengaruhi peringatan di form konfigurasi (mis. kunci production di dev). */
   env: "dev" | "production";
   /** Menyimpan konfigurasi plugin (nanti PATCH /api/admin/plugins/{name}/config); ditolak bila server gagal. */
@@ -120,7 +133,7 @@ interface PluginsPageProps {
   onOpenMenu: () => void;
 }
 
-export function PluginsPage({ plugins, env, hookFiles, hookRuns, onToggle, onSaveConfig, onOpenMenu }: PluginsPageProps) {
+export function PluginsPage({ view, plugins, paymentLogs, otpLogs, env, hookFiles, hookRuns, onToggle, onSaveConfig, onOpenMenu }: PluginsPageProps) {
   const [now] = useState(() => new Date());
   const logic = useMemo(() => summarizeLogic({ files: hookFiles, executions: hookRuns, plugins, now }), [hookFiles, hookRuns, plugins, now]);
   const [filter, setFilter] = useState<Filter>("all");
@@ -184,8 +197,25 @@ export function PluginsPage({ plugins, env, hookFiles, hookRuns, onToggle, onSav
         <Puzzle className="size-5 text-fg-muted" aria-hidden="true" />
         <h1 className="text-xl font-semibold">Plugin</h1>
         <span className="font-mono text-xs text-fg-muted">{plugins.length} terpasang</span>
+        <nav aria-label="Bagian Plugin" className="-mb-3 flex w-full gap-1">
+          {VIEWS.map((v) => (
+            <a
+              key={v.id}
+              href={v.href}
+              aria-current={view === v.id ? "page" : undefined}
+              className={cn("border-b-2 px-3 py-2 text-[13px] font-medium whitespace-nowrap", view === v.id ? "border-primary text-primary" : "border-transparent text-fg-muted hover:text-fg")}
+            >
+              {v.label}
+            </a>
+          ))}
+        </nav>
       </header>
 
+      {view === "logs" ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <PluginLogView payments={paymentLogs} otps={otpLogs} now={new Date(PLUGIN_LOG_NOW)} />
+        </div>
+      ) : (
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
         <p className="max-w-3xl text-[13px] text-fg-muted">
           Plugin menambah endpoint di <span className="font-mono">/api/plugins/&lt;nama&gt;/…</span>, hook, dan pengaturan tanpa mengubah inti KancilBase. Plugin yang gagal dimuat tidak
@@ -325,6 +355,7 @@ export function PluginsPage({ plugins, env, hookFiles, hookRuns, onToggle, onSav
           </>
         )}
       </div>
+      )}
 
       <PluginConfigSheet plugin={plugins.find((p) => p.name === configuring) ?? null} env={env} onClose={() => setConfiguring(null)} onSave={onSaveConfig} />
       <DisableDialog

@@ -165,6 +165,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
+	admin.HandleFunc("GET /api/admin/collections/{id}/fields/{field}/options", s.fieldOptions)
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
 	admin.HandleFunc("POST /api/admin/hooks/reload", s.reloadHooks)
 	admin.HandleFunc("GET /api/admin/hooks/logs", s.hookLogs)

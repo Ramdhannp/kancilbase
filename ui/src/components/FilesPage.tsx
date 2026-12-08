@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DRIVER_LABEL, KIND_LABEL, STATUS_LABEL, cleanupPlan, filterFiles, fileKind, fileStats, formatSize, paginate, sortFiles, statusHint, type FileFilter, type FileKind, type SortDir, type SortKey } from "@/lib/files";
+import { FileDetailPanel } from "@/components/FileDetailPanel";
 import { UploadDialog } from "@/components/UploadDialog";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
@@ -297,39 +298,7 @@ export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesP
           </div>
         </div>
 
-        {open && (
-          <aside aria-label={`Detail ${open.name}`} className="w-80 shrink-0 overflow-auto border-l border-border bg-surface p-4 max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-30 max-lg:w-full max-lg:max-w-sm max-lg:shadow-xl">
-            <div className="flex items-start gap-2">
-              <h2 className="min-w-0 flex-1 text-sm font-semibold break-words">{open.name}</h2>
-              <Button variant="ghost" size="icon" onClick={() => setOpenId(null)} aria-label="Tutup detail">
-                <X />
-              </Button>
-            </div>
-            <Badge tone={STATUS_TONE[open.status]} className="mt-2">
-              {STATUS_LABEL[open.status]}
-            </Badge>
-            <dl className="mt-4 space-y-3 text-[13px]">
-              {[
-                ["Jenis", `${KIND_LABEL[fileKind(open.mime)]} · ${open.mime}`],
-                ["Ukuran", `${formatSize(open.size)} (${open.size.toLocaleString("id-ID")} byte)`],
-                ["Penyimpanan", DRIVER_LABEL[open.driver]],
-                ["Field", `${open.collection}.${open.field}`],
-                ["Record", open.recordId ?? "belum dipasang"],
-                ["Akses", open.public ? "Publik: bisa dibuka tanpa token" : "URL bertanda tangan, mengikuti rule view record"],
-                ["Diunggah oleh", open.uploadedBy],
-                ["Waktu unggah", dateFmt.format(new Date(open.uploadedAt))],
-                ["ID", open.id],
-              ].map(([k, v]) => (
-                <div key={k}>
-                  <dt className="text-xs text-fg-muted">{k}</dt>
-                  <dd className={cn("break-words", k === "ID" || k === "Record" ? "font-mono text-xs" : "")}>{v}</dd>
-                </div>
-              ))}
-            </dl>
-            {open.status === "pending_delete" && <p className="mt-4 rounded-md bg-danger-soft p-2 text-xs text-danger">Berkas ini sudah ditandai dan akan dihapus fisik oleh job pembersihan berikutnya.</p>}
-            {open.status === "pending" && <p className="mt-4 rounded-md bg-accent-soft p-2 text-xs text-accent">Belum dipasang ke record mana pun. Jika tidak dipasang, berkas ini dibersihkan otomatis.</p>}
-          </aside>
-        )}
+        {open && <FileDetailPanel key={open.id} file={open} onClose={() => setOpenId(null)} />}
       </div>
     </main>
   );

@@ -66,3 +66,47 @@ func TestUpCheckedMetadataConflictNeedsForce(t *testing.T) {
 		t.Fatalf("force: %v", err)
 	}
 }
+
+// Penanda destruktif di header file tidak dipercaya: DML yang menghapus data (DELETE,
+// TRUNCATE) dan DROP berisi tetap menandai file destruktif lewat analisis dampak, sehingga
+// pratinjau menampilkannya dan UpChecked meminta konfirmasi walau header menyatakan false.
+func TestDestructiveMarkerComesFromImpactNotHeader(t *testing.T) {
+	pool, _ := testutil.NewDB(t)
+	ctx := context.Background()
+	if _, err := migrate.Up(ctx, pool, migrate.System()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE TABLE notes (id int, body text); INSERT INTO notes VALUES (1, 'x'), (2, 'y'); CREATE TABLE kosong (id int)`); err != nil {
+		t.Fatal(err)
+	}
+	hdr := "-- kancil:migration v1\n-- destructive: false\n"
+	for name, sql := range map[string]string{
+		"delete":       "DELETE FROM notes WHERE id = 1;",
+		"truncate":     "TRUNCATE TABLE notes;",
+		"drop-banyak":  "DROP TABLE kosong, notes;",
+		"alter-banyak": "ALTER TABLE notes ADD COLUMN a int, DROP COLUMN body;",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := migrate.Migration{Name: name + ".sql", SQL: hdr + sql}
+			rep, err := migrate.Preview(ctx, pool, []migrate.Migration{m})
+			if err != nil || len(rep.Files) != 1 || !rep.Files[0].Destructive || rep.Files[0].DryRun != "ok" {
+				t.Fatalf("preview: %+v %v", rep, err)
+			}
+			var need *migrate.ConfirmationRequired
+			if _, err := migrate.UpChecked(ctx, pool, []migrate.Migration{m}, migrate.UpOptions{}); !errors.As(err, &need) || need.Files[0].File != m.Name {
+				t.Fatalf("must need confirmation: %v", err)
+			}
+			var n int
+			_ = pool.QueryRow(ctx, `SELECT count(*) FROM notes`).Scan(&n)
+			if n != 2 {
+				t.Fatalf("data changed without confirmation: %d rows", n)
+			}
+		})
+	}
+
+	// Tabel kosong: DELETE tidak menghilangkan data, jadi tidak perlu konfirmasi.
+	m := migrate.Migration{Name: "kosong.sql", SQL: hdr + "DELETE FROM kosong;"}
+	if ran, err := migrate.UpChecked(ctx, pool, []migrate.Migration{m}, migrate.UpOptions{}); err != nil || len(ran) != 1 {
+		t.Fatalf("empty table delete: %v %v", ran, err)
+	}
+}

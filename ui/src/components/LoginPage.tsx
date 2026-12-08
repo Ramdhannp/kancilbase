@@ -210,7 +210,7 @@ export function LoginPage({ env, onLogin, reason, returnTo, onSimulateFresh }: L
             {busy ? "Memeriksa…" : locked ? `Tunggu ${lockLeft} dtk` : "Masuk"}
           </Button>
 
-          <OAuthButtons disabled={busy} onLogin={onLogin} onError={setOauthError} />
+          <OAuthButtons env={env} disabled={busy} onLogin={onLogin} onError={setOauthError} />
         </form>
 
         <div className="space-y-2 text-center text-xs text-fg-muted">

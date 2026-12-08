@@ -5,6 +5,7 @@ import { migrations as initialMigrations, type Migration } from "@/data/migratio
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
+import { RulesPage } from "@/components/RulesPage";
 import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
@@ -62,9 +63,21 @@ function hooksViewFromHash(): HooksView {
   return "files";
 }
 
+/** `#/collections/<nama>/<tab>` → collection & tab yang dibuka (tautan dari halaman lain). */
+function collectionLinkFromHash(): { name?: string; tab?: Tab } {
+  const m = /^#\/collections\/([^/?]+)(?:\/(records|fields|rules|api))?/.exec(window.location.hash);
+  if (!m) return {};
+  try {
+    return { name: decodeURIComponent(m[1]), tab: m[2] as Tab | undefined };
+  } catch {
+    return {};
+  }
+}
+
 function pageFromHash(): Page {
   const h = window.location.hash;
   if (h.startsWith("#/api-explorer")) return "api-explorer";
+  if (h.startsWith("#/rules")) return "rules";
   if (h.startsWith("#/migrations")) return "migrations";
   if (h.startsWith("#/hooks")) return "hooks";
   if (h.startsWith("#/realtime")) return "realtime";
@@ -77,8 +90,10 @@ function pageFromHash(): Page {
 export default function App() {
   const [collections, setCollections] = useState<Collection[]>(initialCollections);
   const [ruleLogs, setRuleLogs] = useState<RuleLogEntry[]>(initialRuleLogs);
-  const [selectedId, setSelectedId] = useState(initialCollections[1].id);
-  const [tab, setTab] = useState<Tab>("records");
+  const [selectedId, setSelectedId] = useState(
+    () => initialCollections.find((c) => c.name === collectionLinkFromHash().name)?.id ?? initialCollections[1].id,
+  );
+  const [tab, setTab] = useState<Tab>(() => collectionLinkFromHash().tab ?? "records");
   const [menuOpen, setMenuOpen] = useState(false);
   const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
   const [deleting, setDeleting] = useState<Collection | null>(null);
@@ -115,6 +130,8 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [session]);
   const [page, setPage] = useState<Page>(pageFromHash);
+  const collectionsRef = useRef(collections);
+  collectionsRef.current = collections;
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
   const [hookRuns, setHookRuns] = useState<HookExecution[]>(hookExecutions);
@@ -130,6 +147,14 @@ export default function App() {
       setPage(pageFromHash());
       setMigrationsView(viewFromHash());
       setHooksView(hooksViewFromHash());
+      const link = collectionLinkFromHash();
+      if (link.name) {
+        const c = collectionsRef.current.find((x) => x.name === link.name);
+        if (c) {
+          setSelectedId(c.id);
+          setTab(link.tab ?? "records");
+        }
+      }
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -340,6 +365,8 @@ export default function App() {
         <QuickstartPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
+      ) : page === "rules" ? (
+        <RulesPage collections={collections} logs={ruleLogs} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "api-explorer" ? (
         <ApiExplorer collections={collections} onCollectionsChange={setCollections} onOpenMenu={() => setMenuOpen(true)} />
       ) : (

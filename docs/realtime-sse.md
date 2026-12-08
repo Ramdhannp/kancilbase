@@ -61,6 +61,25 @@ semacam itu hanya bisa disiarkan ke superuser: langganan pengguna lain ditolak `
 apa pun setelah rule diganti. Field hidden yang dipakai lewat relasi (`owner.secret`) dinilai dari
 database, bukan snapshot, jadi tidak terpengaruh.
 
+## Field sensitif tidak pernah disiarkan
+
+Tiga lapis, dari yang paling awal:
+
+1. **Saat event ditulis.** `records.Snapshot` hanya membawa field yang tidak hidden, dan baris yang
+   dibaca untuk event tidak memuat kolom hidden (`password_hash` pada collection auth, field
+   `hidden: true` buatan pengguna). Nilai itu tidak pernah masuk `_realtime_outbox.data`.
+2. **Saat skema berubah.** Baris outbox lama ditulis dengan skema saat itu, jadi bila field kemudian
+   di-hidden, dihapus, atau di-rename, nilainya dibuang dari semua baris collection itu (di transaksi
+   yang sama dengan perubahan skema; `PATCH`/`DELETE .../fields/{field}` dan migrasi file). Field yang
+   di-rename ikut nama baru; collection yang di-rename atau dihapus lewat migrasi file membawa/membuang
+   barisnya seperti lewat API. Menambah kembali field bernama sama tidak menghidupkan nilai lama.
+   Dry-run tidak mengubah apa pun.
+3. **Saat dikirim.** Klien hanya menerima event bila lolos rule `view`, dan collection yang rule-nya
+   memakai field hidden hanya bisa disiarkan ke superuser (bagian di atas).
+
+Field yang berubah dari hidden menjadi terlihat tidak mengisi balik baris lama: event lama tetap tanpa
+field itu, event baru membawanya.
+
 ## Batas koneksi anonim
 
 Koneksi tanpa login tidak punya identitas yang bisa dicabut, tetapi memakai goroutine, antrean, dan

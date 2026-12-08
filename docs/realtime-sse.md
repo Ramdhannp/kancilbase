@@ -15,6 +15,16 @@ bisa mengirim header pada `EventSource`, jadi token boleh lewat `?token=` (tidak
 | `disconnect` | Server mengakhiri stream; `reason` di bawah. |
 | `: ping` | Komentar heartbeat tiap interval. |
 
+### Event delete
+
+`action: "delete"` membawa **isi terakhir** record: baris yang dikembalikan `DELETE ... RETURNING`
+di transaksi yang sama (jadi perubahan hook `before*` ikut dan hook `after*` menerima data yang
+sama), disaring seperti event lain (tanpa field hidden, `password_hash` tidak pernah ada, field
+berkas hanya `file_id`). Bentuknya sama dengan respons REST terakhir sebelum record dihapus. Hapus yang
+gagal (masih dirujuk record lain, ditolak rule atau hook `before`) membatalkan transaksi sehingga tidak
+ada event. Rule `view` dinilai terhadap isi terakhir itu. Hapus lewat SQL langsung di hook
+(`$app.db().exec`) tidak melewati jalur record, jadi tidak menghasilkan event.
+
 `disconnect.reason`: `record_deleted` (semua topik adalah record yang dihapus), `slow`
 (antrean penuh), `token_expired`, `session_revoked`.
 

@@ -17,7 +17,8 @@ type Local struct {
 	root string
 }
 
-// NewLocal memakai root sebagai folder dasar (dibuat bila belum ada).
+// NewLocal memakai root sebagai folder dasar. Folder dibuat saat pertama kali ditulis (atau oleh
+// Check), bukan saat startup, supaya server yang tidak memakai berkas tidak meninggalkan folder kosong.
 func NewLocal(root string) (*Local, error) {
 	if strings.TrimSpace(root) == "" {
 		return nil, errors.New("storage: folder penyimpanan lokal kosong")
@@ -25,9 +26,6 @@ func NewLocal(root string) (*Local, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
-	}
-	if err := os.MkdirAll(abs, 0o750); err != nil {
-		return nil, fmt.Errorf("storage: membuat folder %s: %w", abs, err)
 	}
 	return &Local{root: abs}, nil
 }

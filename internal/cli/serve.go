@@ -20,10 +20,15 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/db"
 	"github.com/Ramdhannp/kancilbase/internal/devpg"
+	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/records"
+	"github.com/Ramdhannp/kancilbase/internal/storage"
 )
+
+// DefaultStorageDir folder isi berkas bawaan (driver lokal); dibuat saat berkas pertama diunggah.
+const DefaultStorageDir = "kb_storage"
 
 // DefaultHTTPAddr alamat bawaan (port 8090, seperti contoh di dokumentasi).
 const DefaultHTTPAddr = ":8090"
@@ -34,12 +39,15 @@ type serverFlags struct {
 	http      string
 	hooksDir  string
 	publicURL string
+	// storageDir folder isi berkas untuk driver lokal.
+	storageDir string
 }
 
 func (a *App) registerServerFlags(fs *flag.FlagSet, f *serverFlags) {
 	f.cfg.Register(fs)
 	fs.StringVar(&f.http, "http", firstNonEmpty(a.env("KANCIL_HTTP"), DefaultHTTPAddr), "alamat HTTP (bawaan: KANCIL_HTTP, lalu :8090)")
 	fs.StringVar(&f.hooksDir, "hooks-dir", firstNonEmpty(a.env("KANCIL_HOOKS_DIR"), hooks.DefaultDir), "folder JS hooks (bawaan: KANCIL_HOOKS_DIR, lalu ./kb_hooks)")
+	fs.StringVar(&f.storageDir, "storage-dir", firstNonEmpty(a.env("KANCIL_STORAGE_DIR"), DefaultStorageDir), "folder penyimpanan berkas driver lokal (bawaan: KANCIL_STORAGE_DIR, lalu ./kb_storage)")
 	fs.StringVar(&f.publicURL, "public-url", a.env("KANCIL_PUBLIC_URL"), "URL publik server, untuk callback OAuth2 dan contoh API (bawaan: KANCIL_PUBLIC_URL)")
 }
 
@@ -135,6 +143,21 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	svc := &collections.Service{Pool: pool, Env: cfg.Env, Migrations: cfg.Generator(), Logger: log}
 	rec := &records.Service{Pool: pool}
 	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL}
+
+	storageDir := f.storageDir
+	if !filepath.IsAbs(storageDir) {
+		storageDir = filepath.Join(a.WorkDir, storageDir)
+	}
+	local, err := storage.NewLocal(storageDir)
+	if err != nil {
+		return err
+	}
+	// Driver lokal dan Postgres selalu tersedia; S3 dan pemilihan driver dari pengaturan menyusul.
+	drivers, err := storage.NewManager(storage.DriverLocal, local, storage.NewPostgres(pool, 0))
+	if err != nil {
+		return err
+	}
+	srv.Files = &files.Service{Pool: pool, Storage: drivers}
 
 	hooksDir := f.hooksDir
 	if !filepath.IsAbs(hooksDir) {

@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { Code2, Home, Radio, Database, FileStack, FileText, FlaskConical, Rocket, Settings, ShieldCheck, Users, X, type LucideIcon } from "lucide-react";
+import { Code2, Home, Radio, Database, FileStack, FileText, HardDrive, FlaskConical, Rocket, Settings, ShieldCheck, Users, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type Page = "overview" | "collections" | "rules" | "api-explorer" | "migrations" | "hooks" | "realtime" | "quickstart";
+export type Page = "overview" | "collections" | "rules" | "api-explorer" | "migrations" | "hooks" | "realtime" | "files" | "quickstart";
 
 interface NavItem {
   label: string;
@@ -20,6 +20,7 @@ const navItems: NavItem[] = [
   { label: "Migrasi", icon: FileStack, page: "migrations" },
   { label: "JS Hooks", icon: Code2, page: "hooks" },
   { label: "Realtime", icon: Radio, page: "realtime" },
+  { label: "Berkas & Media", icon: HardDrive, page: "files" },
   { label: "Mulai cepat", icon: Rocket, page: "quickstart" },
   { label: "Users", icon: Users, soon: "v0.3" },
   { label: "Logs", icon: FileText, soon: "v0.3" },

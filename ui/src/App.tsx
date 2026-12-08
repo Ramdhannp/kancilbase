@@ -5,6 +5,8 @@ import { migrations as initialMigrations, type Migration } from "@/data/migratio
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
+import { FilesPage } from "@/components/FilesPage";
+import { initialFiles } from "@/data/files";
 import { RulesPage, rulesViewFromHash } from "@/components/RulesPage";
 import { PublicBadge } from "@/components/PublicMarker";
 import { MigrationsPage } from "@/components/MigrationsPage";
@@ -82,6 +84,7 @@ function pageFromHash(): Page {
   if (h.startsWith("#/migrations")) return "migrations";
   if (h.startsWith("#/hooks")) return "hooks";
   if (h.startsWith("#/realtime")) return "realtime";
+  if (h.startsWith("#/files")) return "files";
   if (h.startsWith("#/quickstart")) return "quickstart";
   if (h.startsWith("#/collections")) return "collections";
   // Hash kosong / tak dikenal → halaman utama panel (Beranda).
@@ -382,6 +385,8 @@ export default function App() {
         <QuickstartPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
+      ) : page === "files" ? (
+        <FilesPage files={initialFiles} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "rules" ? (
         <RulesPage
           collections={collections}

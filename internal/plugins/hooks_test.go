@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
@@ -365,5 +366,69 @@ func TestChain(t *testing.T) {
 	}
 	if !reflect.DeepEqual(called, []string{"a:before"}) {
 		t.Errorf("error before harus menghentikan runner berikutnya: %v", called)
+	}
+}
+
+func TestHandlerTimeout(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewRegistry()
+	r.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	r.Timeout = 30 * time.Millisecond
+	waitCtx := func(ctx context.Context, _ *records.HookEvent) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ignoreCtx := func(context.Context, *records.HookEvent) error {
+		time.Sleep(80 * time.Millisecond)
+		return nil
+	}
+	_ = r.Register("midtrans",
+		Hook{Event: "onRecordBeforeCreate", Collection: "a", Run: waitCtx},
+		Hook{Event: "onRecordBeforeCreate", Collection: "b", Run: ignoreCtx},
+		Hook{Event: "onRecordAfterCreate", Collection: "a", Run: waitCtx},
+	)
+	r.SetEnabled("midtrans", true)
+
+	for _, c := range []string{"a", "b"} {
+		start := time.Now()
+		err := r.RunBefore(context.Background(), ev(records.HookCreate, c))
+		var he *records.HookError
+		if !errors.As(err, &he) || he.Status != 500 {
+			t.Fatalf("%s: before yang melewati batas waktu harus 500: %v", c, err)
+		}
+		if time.Since(start) > 2*time.Second {
+			t.Errorf("%s: terlalu lama: %v", c, time.Since(start))
+		}
+		if c == "b" && !strings.Contains(he.Cause, "batas waktu") {
+			t.Errorf("handler yang mengabaikan ctx tetap gagal: %q", he.Cause)
+		}
+	}
+	// after*: tidak menggantung request; hanya dicatat.
+	start := time.Now()
+	r.RunAfter(context.Background(), ev(records.HookCreate, "a"))
+	if time.Since(start) > 2*time.Second || !strings.Contains(buf.String(), "deadline") {
+		t.Errorf("after harus berhenti di batas waktu dan dicatat: %v %s", time.Since(start), buf.String())
+	}
+
+	// Tanpa batas (negatif): ctx tidak punya deadline. Default (0): deadline 5 detik.
+	var hasDeadline bool
+	probe := func(ctx context.Context, _ *records.HookEvent) error {
+		_, hasDeadline = ctx.Deadline()
+		return nil
+	}
+	p := NewRegistry()
+	_ = p.Register("probe", Hook{Event: "onRecordBeforeCreate", Collection: "x", Run: probe})
+	p.SetEnabled("probe", true)
+	_ = p.RunBefore(context.Background(), ev(records.HookCreate, "x"))
+	if !hasDeadline {
+		t.Error("default harus punya deadline")
+	}
+	p.Timeout = -1
+	_ = p.RunBefore(context.Background(), ev(records.HookCreate, "x"))
+	if hasDeadline {
+		t.Error("Timeout negatif = tanpa deadline")
+	}
+	if DefaultTimeout != 5*time.Second {
+		t.Errorf("DefaultTimeout = %v", DefaultTimeout)
 	}
 }

@@ -173,6 +173,10 @@ func WithMeta(ctx context.Context, m RequestMeta) context.Context {
 	return context.WithValue(ctx, metaKey{}, m)
 }
 
+// MetaFrom id request dan pelaku yang dipasang WithMeta di context (kosong bila tidak ada). Dipakai
+// kode plugin untuk menandai catatan/log dengan request yang memicu hook.
+func MetaFrom(ctx context.Context) RequestMeta { return metaFrom(ctx) }
+
 func metaFrom(ctx context.Context) RequestMeta {
 	m, _ := ctx.Value(metaKey{}).(RequestMeta)
 	return m

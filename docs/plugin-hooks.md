@@ -46,6 +46,38 @@ reg.SetEnabled("midtrans", true)             // plugin baru NONAKTIF
 - Registri aman dipakai bersamaan (RWMutex); `List()` mengembalikan ringkasan hook (plugin, event,
   collection, order, aktif) dalam urutan eksekusi untuk admin UI.
 
+## Batas waktu
+
+Setiap handler berjalan dengan deadline context `Registry.Timeout` (default `plugins.DefaultTimeout`
+= 5 detik, sama dengan hook JS; `0` = default, negatif = tanpa batas). Handler wajib meneruskan
+`ctx` ke query dan panggilan HTTP supaya benar-benar berhenti. Handler yang mengabaikan `ctx` dan
+selesai setelah batas waktu tetap dianggap gagal (before*: operasi dibatalkan). Penting karena
+`after*` berjalan sinkron di dalam request: handler yang menggantung tanpa batas akan menahan respons
+dan `before*` memegang transaksi serta kunci baris selama ia berjalan.
+
+## Konteks yang diterima handler
+
+- `ev.Auth`: record pengguna yang login (nil = anonim/superuser). `ev.Original`: baris sebelum
+  operasi (update/delete). `ev.DB`: transaksi request pada `before*`, pool pada `after*`.
+- `hooks.MetaFrom(ctx)`: `RequestID` dan `Actor` (`superuser`, `<collection>:<id>`, `anon`) untuk
+  menandai catatan atau log dengan request yang memicu hook.
+
+## Cakupan CRUD
+
+Hook plugin dipanggil oleh `records.Service` pada jalur yang sama dengan hook JS:
+
+| Jalur | Hook dipanggil |
+| --- | --- |
+| `POST/PATCH/DELETE /api/collections/<c>/records…` (user, anonim, superuser) | Ya, enam event |
+| Registrasi lewat OAuth2 (membuat record auth) | Ya (`Create`) |
+| Simulasi rule (`…/rules/simulate`) | **Tidak** (efek samping di luar database) |
+| Data tidak valid (`400`) | **Tidak** (ditolak sebelum hook) |
+| Rule update/delete menolak (atau rule `null`) | **Tidak** (baris dikunci hanya bila lolos rule) |
+| Rule create menolak | `before*` **sempat berjalan** (rule dinilai terhadap baris baru di transaksi yang sama), lalu ROLLBACK; `after*` tidak jalan |
+| Penghapusan berantai lewat foreign key (`ON DELETE CASCADE`) | **Tidak** (baris turunan tidak lewat `Service`) |
+| Pembaruan internal akun: verifikasi email, reset/upgrade hash password, tandai OAuth terverifikasi | **Tidak** (SQL langsung; sama seperti hook JS) |
+| SQL langsung (`$app.db()`, migrasi) | **Tidak** |
+
 ## Batas saat ini
 
 - Registri hanya di memori. Status aktif dan konfigurasi (`_plugins`) dimuat ke registri oleh task

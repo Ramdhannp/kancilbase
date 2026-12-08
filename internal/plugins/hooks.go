@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/records"
@@ -32,6 +33,9 @@ var Events = []string{
 }
 
 var nameFormat = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+
+// DefaultTimeout batas waktu satu handler hook plugin, sama dengan hook JS.
+const DefaultTimeout = 5 * time.Second
 
 // Handler adalah isi sebuah hook. Pada event before*, ev.Record boleh diubah dan ev.DB adalah
 // transaksi request; error membatalkan operasi. Pada event after*, error hanya dicatat.
@@ -65,6 +69,9 @@ type plugin struct {
 // records.HookRunner: hook hanya berjalan untuk plugin yang aktif.
 type Registry struct {
 	Logger *slog.Logger
+	// Timeout batas waktu satu handler (0 = DefaultTimeout; negatif = tanpa batas). Dipasang sebagai
+	// deadline context: handler wajib meneruskan ctx ke query/HTTP supaya benar-benar berhenti.
+	Timeout time.Duration
 
 	mu      sync.RWMutex
 	plugins map[string]*plugin
@@ -77,6 +84,13 @@ var _ records.HookRunner = (*Registry)(nil)
 // NewRegistry membuat registri kosong.
 func NewRegistry() *Registry {
 	return &Registry{plugins: map[string]*plugin{}}
+}
+
+func (r *Registry) timeout() time.Duration {
+	if r.Timeout == 0 {
+		return DefaultTimeout
+	}
+	return r.Timeout
 }
 
 func (r *Registry) logger() *slog.Logger {
@@ -238,10 +252,20 @@ func (r *Registry) HasHooks(event, collection string) bool {
 
 // call menjalankan satu handler; panic diubah menjadi error supaya satu plugin rusak tidak
 // menjatuhkan server.
-func call(ctx context.Context, e entry, ev *records.HookEvent) (err error) {
+func (r *Registry) call(ctx context.Context, e entry, ev *records.HookEvent) (err error) {
+	if d := r.timeout(); d > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d)
+		defer cancel()
+	}
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
+		}
+		if err == nil && ctx.Err() == context.DeadlineExceeded {
+			// Handler yang mengabaikan ctx dan selesai terlambat tetap dianggap gagal untuk before*:
+			// hasilnya tidak boleh dipakai bila batas waktu sudah lewat.
+			err = fmt.Errorf("melebihi batas waktu %s", r.timeout())
 		}
 	}()
 	return e.Run(ctx, ev)
@@ -256,7 +280,7 @@ func (r *Registry) RunBefore(ctx context.Context, ev *records.HookEvent) error {
 	}
 	event := ev.Action.BeforeEvent()
 	for _, e := range r.chain(event, ev.Collection.Name) {
-		err := call(ctx, e, ev)
+		err := r.call(ctx, e, ev)
 		if err == nil {
 			continue
 		}
@@ -283,7 +307,7 @@ func (r *Registry) RunAfter(ctx context.Context, ev *records.HookEvent) {
 	}
 	event := ev.Action.AfterEvent()
 	for _, e := range r.chain(event, ev.Collection.Name) {
-		if err := call(ctx, e, ev); err != nil {
+		if err := r.call(ctx, e, ev); err != nil {
 			r.logger().Error("hook plugin after gagal", "plugin", e.plugin, "event", event, "collection", ev.Collection.Name, "err", hooks.RedactText(err.Error()))
 		}
 	}

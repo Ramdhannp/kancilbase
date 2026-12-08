@@ -20,10 +20,15 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/db"
 	"github.com/Ramdhannp/kancilbase/internal/devpg"
+	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/records"
+	"github.com/Ramdhannp/kancilbase/internal/storage"
 )
+
+// DefaultStorageDir folder isi berkas bawaan (driver lokal); dibuat saat berkas pertama diunggah.
+const DefaultStorageDir = "kb_storage"
 
 // DefaultHTTPAddr alamat bawaan (port 8090, seperti contoh di dokumentasi).
 const DefaultHTTPAddr = ":8090"
@@ -34,12 +39,15 @@ type serverFlags struct {
 	http      string
 	hooksDir  string
 	publicURL string
+	// storageDir folder isi berkas untuk driver lokal.
+	storageDir string
 }
 
 func (a *App) registerServerFlags(fs *flag.FlagSet, f *serverFlags) {
 	f.cfg.Register(fs)
 	fs.StringVar(&f.http, "http", firstNonEmpty(a.env("KANCIL_HTTP"), DefaultHTTPAddr), "alamat HTTP (bawaan: KANCIL_HTTP, lalu :8090)")
 	fs.StringVar(&f.hooksDir, "hooks-dir", firstNonEmpty(a.env("KANCIL_HOOKS_DIR"), hooks.DefaultDir), "folder JS hooks (bawaan: KANCIL_HOOKS_DIR, lalu ./kb_hooks)")
+	fs.StringVar(&f.storageDir, "storage-dir", firstNonEmpty(a.env("KANCIL_STORAGE_DIR"), DefaultStorageDir), "folder penyimpanan berkas driver lokal (bawaan: KANCIL_STORAGE_DIR, lalu ./kb_storage)")
 	fs.StringVar(&f.publicURL, "public-url", a.env("KANCIL_PUBLIC_URL"), "URL publik server, untuk callback OAuth2 dan contoh API (bawaan: KANCIL_PUBLIC_URL)")
 }
 
@@ -136,12 +144,41 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	rec := &records.Service{Pool: pool}
 	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL}
 
+	storageDir := f.storageDir
+	if !filepath.IsAbs(storageDir) {
+		storageDir = filepath.Join(a.WorkDir, storageDir)
+	}
+	local, err := storage.NewLocal(storageDir)
+	if err != nil {
+		return err
+	}
+	// Driver lokal dan Postgres selalu tersedia. Driver bawaan, batas ukuran, dan konfigurasi S3 non-rahasia
+	// dibaca dari _settings (diubah lewat /api/admin/settings/storage tanpa restart); kredensial S3 hanya
+	// dari environment (KANCIL_S3_ACCESS_KEY, KANCIL_S3_SECRET_KEY).
+	runtime := &files.Runtime{
+		Pool: pool, Local: local,
+		S3AccessKey: a.env(storage.EnvS3AccessKey), S3SecretKey: a.env(storage.EnvS3SecretKey),
+	}
+	srv.Files = &files.Service{Pool: pool, Runtime: runtime}
+	// Kunci URL berkas bertanda tangan hanya dari environment (PRD NFR): bila kosong, diturunkan dari
+	// secret JWT bersama sehingga semua instance tetap memakai kunci yang sama.
+	if key := a.env("KANCIL_FILE_SECRET"); key != "" {
+		signer, err := files.NewSigner([]byte(key))
+		if err != nil {
+			return fmt.Errorf("KANCIL_FILE_SECRET: %w", err)
+		}
+		srv.Files.Signer = signer
+	}
+	rec.Files = srv.Files
+
 	hooksDir := f.hooksDir
 	if !filepath.IsAbs(hooksDir) {
 		hooksDir = filepath.Join(a.WorkDir, hooksDir)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Pembersihan berkas berkala (isi pending_delete, upload yatim, purge). Aman di banyak instance: kunci advisory.
+	go (&files.Cleaner{Service: srv.Files, Logger: log}).Run(runCtx)
 	var store *hooks.Store
 	hooksActive := false
 	if st, err := os.Stat(hooksDir); err == nil && st.IsDir() {

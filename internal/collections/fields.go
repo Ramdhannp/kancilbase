@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
@@ -208,6 +209,11 @@ func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f
 		if err := saveFields(ctx, tx, c); err != nil {
 			return err
 		}
+		if before.Type == schema.FieldFile && before.Name != after.Name {
+			if err := files.RenameField(ctx, tx, c.Name, before.Name, after.Name); err != nil {
+				return err
+			}
+		}
 		if before.Name != after.Name {
 			if ops := schema.RulesUsingField(c.Rules, before.Name); len(ops) > 0 {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("Rule %s masih memakai nama lama “%s”.", strings.Join(ops, ", "), before.Name))
@@ -245,6 +251,12 @@ func (s *Service) DeleteField(ctx context.Context, idOrName, fieldName string, d
 		if err := execAll(ctx, tx, res.SQL); err != nil {
 			return err
 		}
+		// Berkas field ini ditandai pending_delete di transaksi yang sama dengan DROP COLUMN.
+		if c.Fields[i].Type == schema.FieldFile {
+			if err := files.ReleaseField(ctx, tx, c.Name, fieldName); err != nil {
+				return err
+			}
+		}
 		c.Fields = append(c.Fields[:i], c.Fields[i+1:]...)
 		if err := saveFields(ctx, tx, c); err != nil {
 			return err
@@ -262,4 +274,14 @@ func (s *Service) DeleteField(ctx context.Context, idOrName, fieldName string, d
 		return nil, err
 	}
 	return res, nil
+}
+
+// hasFileField melaporkan apakah collection punya field bertipe file.
+func hasFileField(c *schema.Collection) bool {
+	for _, f := range c.Fields {
+		if f.Type == schema.FieldFile {
+			return true
+		}
+	}
+	return false
 }

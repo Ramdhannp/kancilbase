@@ -20,6 +20,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/auth"
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/config"
+	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/realtime"
@@ -77,6 +78,11 @@ type Server struct {
 	// 5 menit), menahan percobaan massal dengan banyak email dari satu alamat.
 	IPLimiter   *auth.LoginLimiter
 	limiterOnce sync.Once
+	// Files layanan berkas (nil = POST /api/files dibalas 503).
+	Files *files.Service
+	// UploadLimiter pembatas laju upload per pengguna (nil = bawaan 30 per menit, per instance).
+	UploadLimiter     *auth.LoginLimiter
+	uploadLimiterOnce sync.Once
 	// HTTPClient untuk memanggil provider OAuth2 (nil = klien bawaan, timeout 10 detik).
 	HTTPClient *http.Client
 }
@@ -157,6 +163,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/settings/schema", s.getSchemaSettings)
 	admin.HandleFunc("GET /api/admin/settings/oauth2", s.getOAuthSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/oauth2", s.updateOAuthSettings)
+	admin.HandleFunc("GET /api/admin/settings/storage", s.getStorageSettings)
+	admin.HandleFunc("PATCH /api/admin/settings/storage", s.updateStorageSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/schema", s.updateSchemaSettings)
 	admin.HandleFunc("GET /api/admin/migrations/lock", s.migrationLock)
 	admin.HandleFunc("POST /api/admin/migrations/snapshot", s.snapshotMigration)
@@ -179,6 +187,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/setup", s.setupSuperuser)
 
 	s.registerCollectionRoutes(mux)
+	s.registerFileRoutes(mux)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-with-password", s.authWithPassword)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-refresh", s.authRefresh)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-logout", s.authLogout)

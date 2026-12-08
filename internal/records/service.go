@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/auth"
+	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
@@ -59,6 +60,8 @@ type Service struct {
 	Pool *pgxpool.Pool
 	// Hooks menjalankan JS hooks record (nil = tanpa hook).
 	Hooks HookRunner
+	// Files memasang/melepas berkas field file di transaksi record (nil = field file tidak bisa diisi).
+	Files *files.Service
 }
 
 // Paging.
@@ -469,12 +472,16 @@ func convert(f schema.Field, v any) (any, string) {
 	case schema.FieldFile:
 		s, ok := v.(string)
 		if !ok {
-			return nil, "Harus berupa nama file."
+			return nil, "Harus berupa id berkas hasil unggahan."
 		}
 		if s == "" {
 			return nil, ""
 		}
-		return s, ""
+		id, ok := files.ParseID(s)
+		if !ok {
+			return nil, "Id berkas tidak valid. Unggah dulu lewat POST /api/files."
+		}
+		return id, ""
 	}
 	return nil, "Tipe field tidak dikenal."
 }
@@ -644,6 +651,14 @@ func (s *Service) insertChecked(ctx context.Context, c *schema.Collection, value
 			return ErrForbidden // ROLLBACK
 		}
 		rec = items[0]
+		// Berkas dipasang setelah rule create lolos, di transaksi yang sama: gagal di sini
+		// membatalkan INSERT.
+		// Simulasi hanya menguji rule: tidak ada berkas yang dipasang atau diperiksa.
+		if !simulate {
+			if err := s.attachNew(ctx, tx, c, id, values); err != nil {
+				return err
+			}
+		}
 		if simulate {
 			return errSimulated
 		}
@@ -797,11 +812,22 @@ func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, b
 			}
 			values = v
 		}
+		var oldFiles map[string]string
+		if s.Files != nil {
+			o, err := fileColumns(ctx, tx, c, id, values)
+			if err != nil {
+				return err
+			}
+			oldFiles = o
+		}
 		r, err := updateRow(ctx, tx, c, id, values, check)
 		if err != nil {
 			return err
 		}
 		rec = r
+		if err := s.syncUpdated(ctx, tx, c, id, values, oldFiles); err != nil {
+			return err
+		}
 		return emit(ctx, tx, c, EventUpdate, rec)
 	})
 	if err != nil {
@@ -863,6 +889,14 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 				}
 			}
 		}
+		var oldFiles map[string]string
+		if s.Files != nil {
+			o, err := fileColumns(ctx, tx, c, id, nil)
+			if err != nil {
+				return err
+			}
+			oldFiles = o
+		}
 		// RETURNING memberi snapshot baris sebelum hilang, untuk event delete realtime.
 		rows, err := tx.Query(ctx,
 			`DELETE FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+check.param(1)+` AND `+check.sql()+
@@ -885,6 +919,9 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 		// Data terakhir = baris tepat saat DELETE (termasuk perubahan hook before* di transaksi
 		// ini). Event realtime dan hook after* memakai data yang sama.
 		deleted = items[0]
+		if err := s.releaseDeleted(ctx, tx, c, id, oldFiles); err != nil {
+			return err
+		}
 		if err := emit(ctx, tx, c, EventDelete, deleted); err != nil {
 			return err
 		}

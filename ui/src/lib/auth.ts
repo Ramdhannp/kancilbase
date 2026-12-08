@@ -63,17 +63,18 @@ export function readUsers(): MockUser[] {
   }
 }
 
-interface MockSuperuser {
+export interface MockSuperuser {
   id: string;
   email: string;
   password: string;
+  createdAt?: string;
 }
 
-const DEFAULT_SUPERUSER: MockSuperuser = { id: "su_01", email: "admin@contoh.id", password: "kancil123" };
-const SUPERUSERS_KEY = "kb_mock_superusers";
+const DEFAULT_SUPERUSER: MockSuperuser = { id: "su_01", email: "admin@contoh.id", password: "kancil123", createdAt: "2026-01-12T08:30:00.000Z" };
+export const SUPERUSERS_KEY = "kb_mock_superusers";
 
 /** Superuser tiruan (disimpan di localStorage agar instalasi baru bisa disimulasikan); di server password berupa hash argon2id. */
-function readSuperusers(): MockSuperuser[] {
+export function readSuperusers(): MockSuperuser[] {
   try {
     const raw = localStorage.getItem(SUPERUSERS_KEY);
     return raw ? (JSON.parse(raw) as MockSuperuser[]) : [DEFAULT_SUPERUSER];
@@ -82,7 +83,7 @@ function readSuperusers(): MockSuperuser[] {
   }
 }
 
-function writeSuperusers(list: MockSuperuser[]) {
+export function writeSuperusers(list: MockSuperuser[]) {
   try {
     localStorage.setItem(SUPERUSERS_KEY, JSON.stringify(list));
   } catch {
@@ -300,7 +301,7 @@ export async function createFirstSuperuser(email: string, password: string, conf
   if (check.issues.length) fields.password = check.issues[0];
   if (!fields.password && password !== confirm) fields.confirm = "Konfirmasi password tidak sama.";
   if (Object.keys(fields).length) return { ok: false, error: { status: 400, message: "Periksa kembali isian form.", fields } };
-  const user: MockSuperuser = { id: `su_${Math.random().toString(36).slice(2, 8)}`, email: email.trim().toLowerCase(), password };
+  const user: MockSuperuser = { id: `su_${Math.random().toString(36).slice(2, 8)}`, email: email.trim().toLowerCase(), password, createdAt: new Date(now).toISOString() };
   writeSuperusers([user]);
   const session: AdminSession = {
     token: randomToken("eyJhbGciOiJIUzI1NiJ9"),
@@ -321,7 +322,7 @@ export const REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const REFRESH_AHEAD_MS = 60 * 1000;
 const REVOKED_KEY = "kb_mock_revoked";
 
-export type RefreshResult = { ok: true; session: AdminSession } | { ok: false; status: 401; reason: "revoked" | "expired" };
+export type RefreshResult = { ok: true; session: AdminSession } | { ok: false; status: 401; reason: "revoked" | "expired" | "removed" };
 
 /** Hanya demo: tandai sesi dicabut (mis. superuser lain menekan "keluarkan semua sesi"). */
 export function simulateRevoke(on = true) {
@@ -348,6 +349,8 @@ export async function refreshSession(s: AdminSession, now = Date.now()): Promise
     simulateRevoke(false);
     return { ok: false, status: 401, reason: "revoked" };
   }
+  // Akun superuser sudah dihapus (mis. dari tab/perangkat lain): refresh token tidak berlaku lagi.
+  if (s.collection === "_superusers" && !superuserEmails().includes(s.record.email)) return { ok: false, status: 401, reason: "removed" };
   const refreshExp = new Date(s.refreshExpiresAt ?? new Date(new Date(s.issuedAt).getTime() + REFRESH_TTL_MS)).getTime();
   if (now >= refreshExp) return { ok: false, status: 401, reason: "expired" };
   return {
@@ -356,10 +359,11 @@ export async function refreshSession(s: AdminSession, now = Date.now()): Promise
   };
 }
 
-export const SESSION_END_MESSAGE: Record<"revoked" | "expired" | "logout" | "other_tab", string> = {
+export const SESSION_END_MESSAGE: Record<"revoked" | "expired" | "logout" | "other_tab" | "removed", string> = {
   revoked: "Sesi kamu dicabut dari perangkat lain. Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
   expired: "Sesi kamu sudah berakhir (lebih dari 7 hari). Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
   logout: "Kamu sudah keluar.",
+  removed: "Akun superuser kamu sudah dihapus, jadi sesi ini diakhiri. Masuk dengan akun superuser lain.",
   other_tab: "Kamu keluar dari tab lain. Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
 };
 

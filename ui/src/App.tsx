@@ -23,7 +23,8 @@ import { RegisterPage } from "@/components/RegisterPage";
 import { VerifyEmailPage } from "@/components/VerifyEmailPage";
 import { authRouteFromHash, type AuthRoute } from "@/lib/accountAuth";
 import { isPublicHash, peekReturnTo, rememberReturnTo, returnLabel, takeReturnTo } from "@/lib/sessionRoute";
-import { loadSession, logout, restoreSession, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, SESSION_KEY, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
+import { loadSession, logout, restoreSession, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, SESSION_KEY, SUPERUSERS_KEY, superuserEmails, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
+import { AdminAccessPage } from "@/components/AdminAccessPage";
 import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
 import { AdminLayout } from "@/components/AdminLayout";
 import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
@@ -93,6 +94,7 @@ function pageFromHash(): Page {
   if (h.startsWith("#/realtime")) return "realtime";
   if (h.startsWith("#/files")) return "files";
   if (h.startsWith("#/quickstart")) return "quickstart";
+  if (h.startsWith("#/admins")) return "admins";
   if (h.startsWith("#/collections")) return "collections";
   // Hash kosong / tak dikenal → halaman utama panel (Beranda).
   return "overview";
@@ -146,6 +148,12 @@ export default function App() {
   // Sesi dibagi antar tab (localStorage): masuk/keluar/perpanjangan di satu tab langsung berlaku di tab lain.
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
+      // Akun superuser yang sedang dipakai dihapus dari tab lain: sesi ini ikut berakhir.
+      const cur = sessionRef.current;
+      if (cur && cur.collection === "_superusers" && (e.key === SUPERUSERS_KEY || e.key === null) && !superuserEmails().includes(cur.record.email)) {
+        endSession("removed");
+        return;
+      }
       if (e.key !== SESSION_KEY && e.key !== null) return;
       const next = loadSession();
       if (next) {
@@ -453,6 +461,8 @@ export default function App() {
           onBaselineChange={setSnapshotBaseline}
           onOpenMenu={() => setMenuOpen(true)}
         />
+      ) : page === "admins" ? (
+        <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => endSession("removed")} />
       ) : page === "quickstart" ? (
         <QuickstartPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "realtime" ? (

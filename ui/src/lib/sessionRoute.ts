@@ -13,6 +13,7 @@ const LABELS: [prefix: string, label: string][] = [
   ["#/realtime", "Realtime"],
   ["#/files", "Berkas & Media"],
   ["#/quickstart", "Mulai cepat"],
+  ["#/admins", "Akses Admin"],
 ];
 
 /** Hash yang boleh disimpan sebagai tujuan: halaman admin yang dikenal, tanpa karakter aneh. */

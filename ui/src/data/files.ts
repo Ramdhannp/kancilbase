@@ -38,3 +38,26 @@ export const initialFiles: StoredFile[] = [
   { id: "f_11", name: "foto-lama.jpg", mime: "image/jpeg", size: 890_000, driver: "local", status: "pending_delete", collection: "products", field: "photos", recordId: "rec_0009", public: true, uploadedBy: "marco@kancil.id", uploadedAt: "2026-11-20T10:00:00Z" },
   { id: "f_12", name: "notulen-rapat.pdf", mime: "application/pdf", size: 305_000, driver: "postgres", status: "attached", collection: "reports", field: "lampiran", recordId: "rec_0006", public: false, uploadedBy: "rani@kancil.id", uploadedAt: "2026-11-28T13:45:00Z" },
 ];
+
+/** Field bertipe `file` yang bisa dituju unggahan (pengaturan field di collection). */
+export interface UploadTarget {
+  collection: string;
+  field: string;
+  maxSizeMB: number;
+  /** Kosong = semua tipe. Mendukung wildcard seperti `image/*`. */
+  mimeTypes: string[];
+  maxFiles: number;
+  public: boolean;
+}
+
+export const uploadTargets: UploadTarget[] = [
+  { collection: "posts", field: "cover", maxSizeMB: 5, mimeTypes: ["image/*"], maxFiles: 1, public: true },
+  { collection: "posts", field: "media", maxSizeMB: 25, mimeTypes: ["image/*", "video/mp4"], maxFiles: 3, public: false },
+  { collection: "products", field: "photos", maxSizeMB: 3, mimeTypes: ["image/png", "image/jpeg", "image/webp"], maxFiles: 5, public: true },
+  { collection: "products", field: "brosur", maxSizeMB: 10, mimeTypes: ["application/pdf"], maxFiles: 1, public: false },
+  { collection: "users", field: "avatar", maxSizeMB: 1, mimeTypes: ["image/png", "image/jpeg", "image/webp"], maxFiles: 1, public: false },
+  { collection: "reports", field: "lampiran", maxSizeMB: 5, mimeTypes: ["application/pdf", "text/csv"], maxFiles: 3, public: false },
+];
+
+/** Batas berkas `pending` per pengguna (PRD: kuota pending + rate limit). */
+export const PENDING_QUOTA = 10;

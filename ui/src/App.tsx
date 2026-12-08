@@ -93,6 +93,7 @@ function pageFromHash(): Page {
 
 export default function App() {
   const [collections, setCollections] = useState<Collection[]>(initialCollections);
+  const [files, setFiles] = useState(initialFiles);
   const [ruleLogs, setRuleLogs] = useState<RuleLogEntry[]>(initialRuleLogs);
   const [selectedId, setSelectedId] = useState(
     () => initialCollections.find((c) => c.name === collectionLinkFromHash().name)?.id ?? initialCollections[1].id,
@@ -386,7 +387,7 @@ export default function App() {
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "files" ? (
-        <FilesPage files={initialFiles} onOpenMenu={() => setMenuOpen(true)} />
+        <FilesPage files={files} onFilesChange={setFiles} uploader={session?.record.email ?? "admin"} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "rules" ? (
         <RulesPage
           collections={collections}

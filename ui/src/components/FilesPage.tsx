@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
-import { Clock, Database, File as FileIcon, FileText, Film, Globe, HardDrive, Image as ImageIcon, KeyRound, Menu, Paperclip, Search, Trash2, X, type LucideIcon } from "lucide-react";
+import { Clock, Database, File as FileIcon, FileText, Film, Globe, HardDrive, Image as ImageIcon, KeyRound, Menu, Paperclip, Search, Trash2, UploadCloud, X, type LucideIcon } from "lucide-react";
 import type { FileStatus, StoredFile } from "@/data/files";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DRIVER_LABEL, KIND_LABEL, STATUS_LABEL, filterFiles, fileKind, fileStats, formatSize, type FileFilter, type FileKind } from "@/lib/files";
+import { UploadDialog } from "@/components/UploadDialog";
 import { cn } from "@/lib/utils";
 
 const KIND_ICON: Record<FileKind, LucideIcon> = { image: ImageIcon, video: Film, document: FileText, other: FileIcon };
@@ -17,12 +18,17 @@ const dateFmt = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short
 
 interface FilesPageProps {
   files: StoredFile[];
+  onFilesChange: (files: StoredFile[]) => void;
+  uploader: string;
   onOpenMenu: () => void;
 }
 
-export function FilesPage({ files, onOpenMenu }: FilesPageProps) {
+export function FilesPage({ files, onFilesChange, uploader, onOpenMenu }: FilesPageProps) {
   const [filter, setFilter] = useState<FileFilter>({ q: "", status: "all", kind: "all", collection: "all" });
   const [openId, setOpenId] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const pendingMine = files.filter((f) => f.status === "pending" && f.uploadedBy === uploader).length;
 
   const stats = useMemo(() => fileStats(files), [files]);
   const collections = useMemo(() => [...new Set(files.map((f) => f.collection))].sort(), [files]);
@@ -42,7 +48,22 @@ export function FilesPage({ files, onOpenMenu }: FilesPageProps) {
         <Badge tone="accent" className="ml-1">
           data tiruan
         </Badge>
+        <Button variant="primary" className="ml-auto" onClick={() => setUploading(true)}>
+          <UploadCloud /> Unggah berkas
+        </Button>
       </header>
+      <UploadDialog
+        open={uploading}
+        onClose={() => setUploading(false)}
+        pendingCount={pendingMine}
+        uploader={uploader}
+        onUploaded={(added) => {
+          if (added.length === 0) return;
+          onFilesChange([...added, ...files]);
+          setFilter({ q: "", status: "all", kind: "all", collection: "all" });
+          setNotice(`${added.length} berkas diunggah dan menunggu dipasang ke record.`);
+        }}
+      />
 
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1 overflow-auto p-4">
@@ -51,6 +72,15 @@ export function FilesPage({ files, onOpenMenu }: FilesPageProps) {
               Semua berkas yang diunggah lewat field <span className="font-mono">file</span>. Berkas baru berstatus <em>belum dipasang</em> sampai record yang memuatnya disimpan; berkas yang tidak
               pernah dipasang dibersihkan otomatis.
             </p>
+
+            {notice && (
+              <p role="status" className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary-soft px-3 py-2 text-[13px] text-primary">
+                {notice}
+                <button type="button" onClick={() => setNotice(null)} className="ml-auto rounded p-0.5 hover:bg-primary/10" aria-label="Tutup pemberitahuan">
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
+              </p>
+            )}
 
             <section aria-label="Ringkasan berkas" className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <div className="rounded-lg border border-border bg-surface p-3">

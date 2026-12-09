@@ -114,7 +114,7 @@ chore(area): ...
 
 ## Aturan migrasi sistem
 
-Skema tabel internal (`_users`, `_files`, `_plugins`, dan seterusnya) dikelola oleh file SQL
+Skema tabel internal (`_superusers`, `_files`, `_plugins`, dan seterusnya) dikelola oleh file SQL
 bernomor di `internal/migrate/system/`.
 
 - **Tambahkan file baru dengan nomor berikutnya** (mis. `0016_nama_singkat.sql`).

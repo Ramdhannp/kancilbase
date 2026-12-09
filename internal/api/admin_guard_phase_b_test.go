@@ -11,6 +11,8 @@ func TestPhaseBAdminEndpointsGuard(t *testing.T) {
 	su := login(e, "admin@contoh.id", "Kancil-12345-aman")["token"].(string)
 	for _, path := range []string{
 		"/api/admin/migrations",
+		"/api/admin/plugins/logs/payments",
+		"/api/admin/plugins/logs/otp",
 	} {
 		if code, _ := e.send("GET", path, nil, nil); code != 401 {
 			t.Errorf("%s anonim: %d", path, code)

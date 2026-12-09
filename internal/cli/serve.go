@@ -56,6 +56,8 @@ type serverFlags struct {
 	publicURL string
 	// trustedProxies daftar CIDR proxy yang boleh menentukan alamat dan skema klien (X-Forwarded-For/-Proto).
 	trustedProxies string
+	// corsOrigins daftar origin yang boleh memanggil API lintas-origin ("*" atau origin persis; kosong = nonaktif).
+	corsOrigins string
 	// storageDir folder isi berkas untuk driver lokal.
 	storageDir string
 	// Batas koneksi realtime anonim bersamaan: 0 = bawaan broker (1000 per instance, 20 per alamat), negatif = tanpa batas.
@@ -95,6 +97,7 @@ func (a *App) registerServerFlags(fs *flag.FlagSet, f *serverFlags) {
 	fs.DurationVar(&f.housekeepingInterval, "housekeeping-interval", f.envDuration("KANCIL_HOUSEKEEPING_INTERVAL", a.env("KANCIL_HOUSEKEEPING_INTERVAL")), "jarak pembersihan berkala sesi, token, dan tabel sistem lain (bawaan: KANCIL_HOUSEKEEPING_INTERVAL, lalu 10m)")
 	fs.DurationVar(&f.realtimeOutboxTTL, "realtime-outbox-ttl", f.envDuration("KANCIL_REALTIME_OUTBOX_TTL", a.env("KANCIL_REALTIME_OUTBOX_TTL")), "umur event realtime di outbox sebelum dibersihkan, sekaligus jendela replay Last-Event-ID (bawaan: KANCIL_REALTIME_OUTBOX_TTL, lalu 5m)")
 	fs.StringVar(&f.trustedProxies, "trusted-proxies", a.env("KANCIL_TRUSTED_PROXIES"), "daftar CIDR proxy tepercaya dipisah koma, mis. 10.0.0.0/8,127.0.0.1/32; dari sana X-Forwarded-For dan X-Forwarded-Proto dipercaya (bawaan: KANCIL_TRUSTED_PROXIES, lalu kosong)")
+	fs.StringVar(&f.corsOrigins, "cors-origins", a.env("KANCIL_CORS_ORIGINS"), "origin yang boleh memanggil API dari peramban, dipisah koma, mis. https://app.contoh.id,http://localhost:5173, atau * (bawaan: KANCIL_CORS_ORIGINS, lalu kosong = tanpa header CORS; /api/admin dan /_/ tidak pernah)")
 	fs.StringVar(&f.publicURL, "public-url", a.env("KANCIL_PUBLIC_URL"), "URL publik server, untuk callback OAuth2 dan contoh API (bawaan: KANCIL_PUBLIC_URL)")
 }
 
@@ -144,6 +147,9 @@ func (a *App) validateServerFlags(fs *flag.FlagSet, f serverFlags) error {
 	}
 	if _, err := clientip.Parse(f.trustedProxies); err != nil {
 		return usagef("--trusted-proxies: %v", err)
+	}
+	if _, err := api.ParseCORS(f.corsOrigins); err != nil {
+		return usagef("--cors-origins: %v", err)
 	}
 	// Folder hooks bawaan boleh belum ada (hooks tidak aktif); yang diisi eksplisit wajib ada.
 	if flagSet(fs, "hooks-dir") || a.env("KANCIL_HOOKS_DIR") != "" {
@@ -221,6 +227,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL}
 	// Sudah divalidasi oleh validateServerFlags; error di sini tidak mungkin terjadi.
 	srv.TrustedProxies, _ = clientip.Parse(f.trustedProxies)
+	srv.CORS, _ = api.ParseCORS(f.corsOrigins)
 	if msg := proxyWarning(cfg.Env, f.publicURL, srv.TrustedProxies.Enabled()); msg != "" {
 		log.Warn(msg)
 	}
@@ -317,7 +324,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	go func() { errc <- hs.Serve(ln) }()
 	base := baseURL(f.publicURL, ln.Addr())
 	log.Info("KancilBase berjalan", "versi", Version, "alamat", base, "admin", base+"/_/", "env", cfg.Env, "migrasi", cfg.MigrationsDir)
-	info := startupInfo{Version: Version, Env: cfg.Env, BaseURL: base, Postgres: localPG,
+	info := startupInfo{Version: Version, Env: cfg.Env, BaseURL: base, Postgres: localPG, CORS: srv.CORS.String(), TrustedProxies: f.trustedProxies,
 		MigrationsDir: relPath(a.WorkDir, cfg.MigrationsDir), Watching: cfg.Env == config.EnvDev}
 	if hooksActive {
 		info.HooksDir = hooksDir

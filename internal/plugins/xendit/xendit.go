@@ -19,7 +19,9 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	neturl "net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -56,16 +58,22 @@ type Options struct {
 	HTTPClient *http.Client
 	// InvoiceURL mengganti alamat API invoice (untuk tes).
 	InvoiceURL string
-	// Resolve menentukan nominal yang ditagih untuk sebuah pesanan. Tanpa ini nominal dari body
-	// permintaan dipercaya (lihat docs/plugin-xendit.md). Error bertipe *plugins.Error diteruskan.
+	// Resolve menentukan nominal yang ditagih untuk sebuah pesanan, menggantikan pengaturan
+	// amount_source (untuk aplikasi yang memasang plugin dari kode sendiri). requested = nominal dari
+	// klien atau 0 bila tidak dikirim. Error bertipe *plugins.Error diteruskan.
 	Resolve func(ctx context.Context, req *plugins.Request, orderID string, requested int64) (int64, error)
-	Logger  *slog.Logger
+	// Limits batas laju callback per IP (nilai nol = bawaan paykit).
+	Limits paykit.Limits
+	Logger *slog.Logger
 }
 
-type plug struct{ o Options }
+type plug struct {
+	o   Options
+	lim *paykit.Limiter
+}
 
 // New membuat plugin Xendit.
-func New(o Options) plugins.Plugin { return &plug{o: o} }
+func New(o Options) plugins.Plugin { return &plug{o: o, lim: paykit.NewLimiter(o.Limits)} }
 
 func (p *plug) Manifest() plugins.Manifest {
 	return plugins.Manifest{Name: Name, Version: Version, Meta: plugins.Meta{
@@ -78,12 +86,12 @@ func (p *plug) Manifest() plugins.Manifest {
 
 // settingSpecs skema pengaturan: kedua pengaturan rahasia (hanya env).
 func settingSpecs() []plugins.SettingSpec {
-	return []plugins.SettingSpec{
+	return append([]plugins.SettingSpec{
 		{Key: "secret_key", Label: "Secret API key", Type: plugins.TypeString, Required: true, Secret: true,
 			Hint: "Dari dashboard Xendit. Isi lewat variabel lingkungan, bukan admin UI."},
 		{Key: "callback_token", Label: "Callback verification token", Type: plugins.TypeString, Required: true, Secret: true,
 			Hint: "Token verifikasi callback dari dashboard Xendit (minimal 8 karakter). Isi lewat variabel lingkungan."},
-	}
+	}, paykit.SettingSpecs()...)
 }
 
 func (p *plug) Register(r *plugins.Registry) error {
@@ -159,14 +167,9 @@ func (p *plug) invoice(ctx context.Context, req *plugins.Request) (*plugins.Resp
 	if err != nil {
 		return nil, err
 	}
-	amount := *in.Amount
-	if p.o.Resolve != nil {
-		if amount, err = p.o.Resolve(ctx, req, in.OrderID, amount); err != nil {
-			return nil, err
-		}
-		if amount <= 0 || amount > maxAmount {
-			return nil, fmt.Errorf("xendit: Resolve mengembalikan nominal tidak valid: %d", amount)
-		}
+	amount, err := p.amount(ctx, req, in)
+	if err != nil {
+		return nil, err
 	}
 
 	var out map[string]any
@@ -198,6 +201,30 @@ func (p *plug) invoice(ctx context.Context, req *plugins.Request) (*plugins.Resp
 		return nil, err
 	}
 	return plugins.JSONResponse(http.StatusCreated, out), nil
+}
+
+// amount nominal yang ditagih: Options.Resolve bila ada, selain itu sesuai pengaturan amount_source
+// (nominal dari klien diabaikan kecuali amount_source=client di mode dev).
+func (p *plug) amount(ctx context.Context, req *plugins.Request, in *paykit.Checkout) (int64, error) {
+	if p.o.Resolve != nil {
+		var requested int64
+		if in.Amount != nil {
+			requested = *in.Amount
+		}
+		amount, err := p.o.Resolve(ctx, req, in.OrderID, requested)
+		if err != nil {
+			return 0, err
+		}
+		if amount <= 0 || amount > maxAmount {
+			return 0, fmt.Errorf("xendit: Resolve mengembalikan nominal tidak valid: %d", amount)
+		}
+		return amount, nil
+	}
+	o, err := paykit.LoadOrders(ctx, req.DB, Name)
+	if err != nil {
+		return 0, err
+	}
+	return o.Amount(ctx, req, in, maxAmount, p.logger())
 }
 
 func (p *plug) createInvoice(ctx context.Context, st settings, id string, in *paykit.Checkout, amount int64) (*invoiceResponse, error) {
@@ -316,11 +343,15 @@ func externalID(body []byte) string {
 }
 
 func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Response, error) {
+	if err := p.lim.Allow(req.RemoteIP); err != nil {
+		return nil, err
+	}
 	st, err := p.loadSettings(ctx, req.DB)
 	if err != nil {
 		return nil, err
 	}
 	if !tokenValid(req.Header.Get("X-Callback-Token"), st.callbackToken) {
+		p.lim.Invalid(req.RemoteIP)
 		if err := paykit.FlagInvalid(ctx, req.DB, Name, externalID(req.Body)); err != nil {
 			p.logger().Warn("xendit: gagal menandai callback tidak valid", "err", err)
 		}
@@ -342,6 +373,18 @@ func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Res
 		return plugins.JSONResponse(http.StatusOK, map[string]any{"ok": true, "ignored": true}), nil
 	}
 	amount, okAmount := rupiah(n.Amount)
+	orders, err := paykit.LoadOrders(ctx, req.DB, Name)
+	if err != nil {
+		return nil, err
+	}
+	if newStatus != "pending" {
+		// Token callback saja tidak cukup untuk menandai lunas/gagal/kedaluwarsa: konfirmasi dulu ke
+		// API Xendit. Dilakukan di luar transaksi (panggilan jaringan tidak menahan kunci baris), dan
+		// dilewati untuk callback duplikat yang memang tidak mengubah apa pun.
+		if err := p.confirm(ctx, req.DB, st, &n, newStatus); err != nil {
+			return nil, err
+		}
+	}
 
 	var result map[string]any
 	err = plugins.Scope(ctx, req.DB, func(db records.DB) error {
@@ -390,10 +433,83 @@ func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Res
 			return err
 		}
 		result["status"] = newStatus
-		return nil
+		// Status pesanan ikut diperbarui di transaksi yang sama: bila gagal, callback ini batal dan
+		// Xendit mengirim ulang (transaksi masih pending), jadi pesanan tidak tertinggal.
+		return orders.Sync(ctx, req.Records, p.logger(), locked.OrderID, newStatus)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return plugins.JSONResponse(http.StatusOK, result), nil
+}
+
+// confirm memastikan ke API Xendit (GET invoice) bahwa invoice benar ada, milik transaksi ini,
+// bernominal sama, dan berstatus seperti yang dilaporkan callback. Dilewati bila transaksi tidak
+// ada, id invoice tidak cocok, atau callback ini tidak akan mengubah apa pun (selesai/duplikat);
+// kasus itu ditangani apa adanya oleh pemeriksaan di transaksi berikutnya.
+func (p *plug) confirm(ctx context.Context, db records.DB, st settings, n *notification, newStatus string) error {
+	locked, found, err := paykit.LockTransaction(ctx, db, Name, n.ExternalID)
+	if err != nil {
+		return err
+	}
+	if !found || locked.ProviderRef == nil || *locked.ProviderRef != n.ID || paykit.Settled(locked.Status, newStatus) {
+		return nil
+	}
+	inv, err := p.fetchInvoice(ctx, st, n.ID)
+	if err != nil {
+		return err
+	}
+	status, _, known := mapStatus(inv.Status)
+	amount, okAmount := rupiah(inv.Amount)
+	if inv.ExternalID != n.ExternalID || !known || status != newStatus || !okAmount || amount != locked.Amount {
+		p.logger().Error("xendit: konfirmasi ke API Xendit tidak cocok dengan callback", "transaction", n.ExternalID, "reported", hooks.RedactText(n.Status), "actual", hooks.RedactText(inv.Status))
+		return &plugins.Error{Status: http.StatusConflict, Message: "Konfirmasi ke Xendit tidak cocok dengan callback.", Data: map[string]any{"code": "provider_mismatch"}}
+	}
+	return nil
+}
+
+type invoiceDetail struct {
+	ID         string      `json:"id"`
+	ExternalID string      `json:"external_id"`
+	Status     string      `json:"status"`
+	Amount     json.Number `json:"amount"`
+}
+
+// fetchInvoice GET {invoice}/{id}. Gagal menjangkau Xendit = 503 agar Xendit mengirim ulang callback.
+func (p *plug) fetchInvoice(ctx context.Context, st settings, id string) (*invoiceDetail, error) {
+	base := p.o.InvoiceURL
+	if base == "" {
+		base = invoiceURL
+	}
+	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/"+neturl.PathEscape(id), nil)
+	if err != nil {
+		return nil, err
+	}
+	hr.SetBasicAuth(st.secretKey, "")
+	hr.Header.Set("Accept", "application/json")
+	unavailable := func(cause string) error {
+		p.logger().Error("xendit: konfirmasi invoice gagal", "cause", cause)
+		return &plugins.Error{Status: http.StatusServiceUnavailable, Expose: true, RetryAfter: 30,
+			Message: "Tidak bisa mengonfirmasi ke Xendit sekarang. Coba kirim ulang.", Data: map[string]any{"code": "provider_unavailable"}}
+	}
+	resp, err := p.client().Do(hr)
+	if err != nil {
+		return nil, unavailable("transport")
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxProviderBody))
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		// Invoice dengan id itu tidak ada di Xendit: callback palsu atau salah akun.
+		return nil, &plugins.Error{Status: http.StatusConflict, Message: "Konfirmasi ke Xendit tidak cocok dengan callback.", Data: map[string]any{"code": "provider_mismatch"}}
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+		return nil, unavailable("status " + strconv.Itoa(resp.StatusCode))
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var d invoiceDetail
+	if err := dec.Decode(&d); err != nil {
+		return nil, unavailable("balasan bukan JSON")
+	}
+	return &d, nil
 }

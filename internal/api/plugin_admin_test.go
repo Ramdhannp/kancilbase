@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/sha512"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Ramdhannp/kancilbase/internal/plugins"
@@ -387,6 +389,7 @@ func TestMidtransEndpointsOverHTTP(t *testing.T) {
 	}
 	const key = "SB-Mid-server-HTTPkey1"
 	t.Setenv(plugins.EnvName("midtrans", "server_key"), key)
+	t.Setenv(plugins.EnvName("midtrans", "amount_source"), "client") // env dev: nominal klien diizinkan
 	body := []byte(`{"order_id":"INV-7","amount":25000}`)
 
 	// Nonaktif: dua endpoint 404 dengan isi yang sama persis dengan plugin yang tidak ada.
@@ -451,7 +454,18 @@ func TestMidtransEndpointsOverHTTP(t *testing.T) {
 // Xendit lewat HTTP penuh: header X-Callback-Token sampai ke plugin, login untuk invoice.
 func TestXenditEndpointsOverHTTP(t *testing.T) {
 	e, reg := newPluginEnv(t)
+	var xenExternal atomic.Value // external_id yang dikirim saat invoice dibuat, untuk konfirmasi GET
 	xen := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // konfirmasi ulang callback ke API Xendit
+			ext, _ := xenExternal.Load().(string)
+			_, _ = fmt.Fprintf(w, `{"id":"inv-http","external_id":%q,"status":"PAID","amount":50000}`, ext)
+			return
+		}
+		var in struct {
+			ExternalID string `json:"external_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		xenExternal.Store(in.ExternalID)
 		w.WriteHeader(200)
 		_, _ = w.Write([]byte(`{"id":"inv-http","invoice_url":"https://checkout.xendit.co/web/inv-http","expiry_date":"2026-12-09T00:00:00Z"}`))
 	}))
@@ -462,6 +476,7 @@ func TestXenditEndpointsOverHTTP(t *testing.T) {
 	const secret, token = "xnd_development_HTTPkey1", "token-callback-http"
 	t.Setenv(plugins.EnvName("xendit", "secret_key"), secret)
 	t.Setenv(plugins.EnvName("xendit", "callback_token"), token)
+	t.Setenv(plugins.EnvName("xendit", "amount_source"), "client") // env dev: nominal klien diizinkan
 	e.installPlugin("xendit", xendit.Version, `{}`, false)
 	if st, out := e.do("PATCH", "/api/admin/plugins/xendit", map[string]any{"enabled": true}); st != 200 {
 		t.Fatalf("aktifkan: %d %v", st, out)

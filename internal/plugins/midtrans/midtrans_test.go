@@ -60,10 +60,13 @@ func newFake(t *testing.T) *fake {
 }
 
 type env struct {
-	t    *testing.T
-	pool *pgxpool.Pool
-	reg  *plugins.Registry
-	fake *fake
+	t       *testing.T
+	pool    *pgxpool.Pool
+	reg     *plugins.Registry
+	fake    *fake
+	ip      string
+	prod    bool
+	records plugins.RecordAccess
 }
 
 func newEnv(t *testing.T, opts midtrans.Options) *env {
@@ -83,6 +86,7 @@ func newEnv(t *testing.T, opts midtrans.Options) *env {
 	reg.SetEnabled("midtrans", true)
 	t.Setenv(plugins.EnvName("midtrans", "server_key"), serverKey)
 	t.Setenv(plugins.EnvName("midtrans", "client_key"), clientKey)
+	t.Setenv(plugins.EnvName("midtrans", "amount_source"), "client") // tes memakai nominal klien (mode dev)
 	return &env{t: t, pool: pool, reg: reg, fake: f}
 }
 
@@ -100,7 +104,7 @@ func (e *env) call(path string, body any) (int, map[string]any) {
 	if !found || !allowed {
 		e.t.Fatalf("route %s tidak ada", path)
 	}
-	resp, err := e.reg.Serve(context.Background(), "midtrans", rt, &plugins.Request{Method: "POST", Path: path, Params: params, Body: raw, DB: e.pool})
+	resp, err := e.reg.Serve(context.Background(), "midtrans", rt, &plugins.Request{Method: "POST", Path: path, Params: params, Body: raw, DB: e.pool, Env: e.envName(), RemoteIP: e.ip, Records: e.records})
 	if err != nil {
 		var pe *plugins.Error
 		if errors.As(err, &pe) {
@@ -756,4 +760,12 @@ func TestStaleNotificationCannotOverwriteConcurrentFinalStatus(t *testing.T) {
 	if r := e.row(id); r.status != "expired" {
 		t.Fatalf("status akhir tertimpa: %+v", r)
 	}
+}
+
+// envName mode server yang dilaporkan ke plugin: dev, kecuali tes mengatur prod.
+func (e *env) envName() string {
+	if e.prod {
+		return "production"
+	}
+	return "dev"
 }

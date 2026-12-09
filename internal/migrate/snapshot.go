@@ -192,7 +192,7 @@ func alterSQL(b, a *schema.Collection) []string {
 			out = append(out, schema.AddColumnSQL(table, f)...)
 		case prev.Type != f.Type:
 			// Tipe kolom tidak bisa diubah di tempat: kolom dibuat ulang.
-			out = append(out, schema.DropColumnSQL(table, f.Name)...)
+			out = append(out, schema.DropFieldSQL(table, prev)...)
 			out = append(out, schema.AddColumnSQL(table, f)...)
 		default:
 			out = append(out, schema.AlterColumnSQL(table, prev, f)...)
@@ -200,7 +200,7 @@ func alterSQL(b, a *schema.Collection) []string {
 	}
 	for _, f := range b.Fields {
 		if !seen[f.Name] {
-			out = append(out, schema.DropColumnSQL(table, f.Name)...)
+			out = append(out, schema.DropFieldSQL(table, f)...)
 		}
 	}
 	return out

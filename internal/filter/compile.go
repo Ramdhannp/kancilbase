@@ -271,6 +271,9 @@ func (cp *compiler) field(f Field) (side, error) {
 		if def.Hidden && !cp.opts.AllowHidden {
 			return side{}, &CompileError{f.Pos, fmt.Sprintf("Field “%s” tidak bisa dipakai di filter.", name)}
 		}
+		if def.Multi() {
+			return side{}, &CompileError{f.Pos, fmt.Sprintf("Field “%s” menyimpan banyak berkas (maxFiles > 1) dan tidak bisa dipakai di filter.", name)}
+		}
 		ref := alias + "." + schema.Ident(name)
 		if i == len(f.Path)-1 {
 			expr := ref

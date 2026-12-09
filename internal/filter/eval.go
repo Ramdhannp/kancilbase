@@ -106,8 +106,8 @@ func (ev *evaluator) operand(o Operand) (memSide, error) {
 			return memSide{}, ErrUnsupported // penelusuran relasi → SQL
 		}
 		def, ok := findField(ev.c, v.Path[0])
-		if !ok || def.Hidden {
-			return memSide{}, ErrUnsupported // field hidden tidak ada di snapshot
+		if !ok || def.Hidden || def.Multi() {
+			return memSide{}, ErrUnsupported // field hidden tidak ada di snapshot; berkas banyak tidak bisa difilter
 		}
 		k := fieldKind(def)
 		if k == kJSON {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/auth"
+	"github.com/Ramdhannp/kancilbase/internal/clientip"
 	"github.com/Ramdhannp/kancilbase/internal/filter"
 	"github.com/Ramdhannp/kancilbase/internal/realtime"
 	"github.com/Ramdhannp/kancilbase/internal/records"
@@ -361,13 +362,8 @@ func writeSSE(w http.ResponseWriter, m realtime.Message) error {
 	return err
 }
 
-func clientIP(r *http.Request) string {
-	host := r.RemoteAddr
-	if i := strings.LastIndex(host, ":"); i > 0 {
-		host = host[:i]
-	}
-	return strings.Trim(host, "[]")
-}
+// clientIP alamat klien menurut clientip (proxy tepercaya diperhitungkan, lihat Server.TrustedProxies).
+func clientIP(r *http.Request) string { return clientip.From(r).IP }
 
 // RealtimeAuthorizer menyaring field lalu mengevaluasi rule view collection terhadap snapshot
 // event, sekali per kelompok konteks auth:

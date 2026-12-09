@@ -1,0 +1,60 @@
+# Changelog
+
+Semua perubahan penting proyek ini dicatat di sini. Format mengikuti
+[Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan proyek ini memakai
+[Semantic Versioning](https://semver.org/lang/id/).
+
+Tidak ada tag v0.1 sampai v0.4 yang terpisah. Rilis pertama yang diterbitkan adalah **v0.5.0**,
+yang merangkum seluruh isi di bawah. Bagian *Unreleased* disusun dari riwayat git `develop` dan
+dokumen [plan 3](docs/plans/plan-3.md); isinya dipindah ke bagian `[0.5.0]` saat rilis.
+
+## [Unreleased]
+
+Menuju **v0.5.0** (siap production). Pekerjaan plan 3: berkas open source dan CI, pengerasan
+backend, admin UI tersambung ke API, benchmark, JS SDK, situs dokumentasi, dan pipeline rilis.
+
+### Ditambahkan
+
+#### Cakupan v0.1: inti backend
+- CLI `kancil`: `serve`, `dev`, `migrate` (`up`, `down`, `status`, `snapshot`), `superuser create`, `version`, dengan bantuan `--help` per perintah.
+- `kancil dev` menyalakan Postgres 16 lokal otomatis (diunduh sekali ke `~/.kancilbase`, data proyek di `kb_data`) bila `DATABASE_URL` kosong, menerapkan migrasi tertunda, dan mencetak alamat admin UI dan API.
+- Collection dan field bertipe, metadata skema, ubah tipe field yang aman, dan relasi dengan `expand` (termasuk relasi balik `<collection>_via_<field>`).
+- REST CRUD record dengan filter, sort, `expand`, `fields`, dan paginasi `page`/`perPage`; format error baku `{code, message, data}`.
+- Aturan akses per operasi (AST dikompilasi menjadi SQL berparameter), riwayat perubahan rule, dan peringatan untuk rule publik.
+- Autentikasi email/password, JWT dengan refresh token berotasi, logout, pengelolaan sesi, dan batas laju login.
+- Migrasi DDL + metadata dengan checksum, deteksi drift, advisory lock, pratinjau dampak, riwayat, dan kunci perubahan skema di production.
+- Mode `dev` dan `production` (`KANCIL_ENV`), Dockerfile multi-tahap, dan `docker-compose.yml` (aplikasi + Postgres + migrasi).
+- Admin UI React yang tertanam di binary dan disajikan di `/_/`.
+
+#### Cakupan v0.2: berkas dan email
+- Tabel `_files`, `_file_chunks`, `_record_files`; driver penyimpanan lokal, PostgreSQL, dan S3.
+- `POST /api/files`, `GET /api/files/{id}`, `GET /api/files/{id}/url` (URL bertanda tangan), batas ukuran, deteksi jenis, kuota, dan job pembersih berkas.
+- SMTP (`internal/mailer`), verifikasi email, dan reset password.
+
+#### Cakupan v0.3: hooks dan realtime
+- JS hooks (goja + esbuild) di `kb_hooks/`: hook before/after record dalam transaksi yang sama, `routerAdd`, `cronAdd`, TypeScript, hot reload, dan log eksekusi.
+- Realtime SSE dengan `_realtime_outbox`, `LISTEN/NOTIFY` yang dikirim setelah COMMIT, replay lewat `Last-Event-ID`, evaluator rule di memori (diuji diferensial terhadap SQL), batas koneksi dan topik. Field `hidden` tidak pernah keluar.
+
+#### Cakupan v0.4 (sebagian): identitas
+- Login OAuth2 Google dan GitHub dengan PKCE.
+- Pengelolaan superuser (dengan penjaga superuser terakhir) dan sesi lewat API, setup superuser pertama (`POST /api/admin/setup`).
+
+#### Cakupan v0.5 (sebagian): plugin
+- Sistem plugin Go (hook, route, job, siklus hidup) dengan tabel `_plugins`, log OTP dan pembayaran.
+- Plugin resmi Midtrans, Xendit, dan OTP WhatsApp.
+
+#### Plan 3 (sedang berjalan)
+- Berkas open source: `LICENSE` (MIT), `README.md` dan `README.id.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, serta template issue dan PR (P3-A1).
+
+### Diubah
+- Format respons error diseragamkan untuk 404/405, 413, body ganda, dan panic; respons membuang rahasia internal dan menambahkan header keamanan.
+
+### Keamanan
+- Rahasia internal disaring dari respons dan log; batas laju login per IP.
+- Rule `view` yang membaca field `hidden` hanya berlaku untuk superuser; nilai field `hidden` dibuang dari outbox saat skema berubah.
+
+### Diketahui
+- Admin UI masih memakai data tiruan dan belum tersambung ke API server (dikerjakan di Fase C plan 3).
+- Belum ada CORS, dukungan `X-Forwarded-For` dari proxy tepercaya, `DELETE /api/files/{id}`, housekeeping tabel auth, dan JS SDK (dikerjakan di plan 3).
+
+[Unreleased]: https://github.com/Ramdhannp/kancilbase/commits/develop

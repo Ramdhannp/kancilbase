@@ -38,6 +38,7 @@ func TestPrintStartup(t *testing.T) {
 		"2 tertunda: kancil migrate up",
 		"3 file, dimuat ulang otomatis",
 		"Postgres   lokal, data di ./kb_data",
+		"CORS       nonaktif",
 		"Ctrl+C",
 	} {
 		if !strings.Contains(out, want) {
@@ -45,8 +46,14 @@ func TestPrintStartup(t *testing.T) {
 		}
 	}
 	b.Reset()
-	printStartup(&b, startupInfo{Version: "v0.1.0", Env: "production", BaseURL: "https://api.contoh.id", Pending: 0})
+	printStartup(&b, startupInfo{Version: "v0.1.0", Env: "production", BaseURL: "https://api.contoh.id", Pending: 0,
+		CORS: "https://app.contoh.id", TrustedProxies: "10.0.0.0/8,127.0.0.1/32"})
 	out = b.String()
+	for _, want := range []string{"CORS       https://app.contoh.id", "Proxy      10.0.0.0/8, 127.0.0.1/32 dipercaya"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("tanpa %q:\n%s", want, out)
+		}
+	}
 	if strings.Contains(out, "superuser") || strings.Contains(out, "Postgres ") || !strings.Contains(out, "tidak aktif") || !strings.Contains(out, "semua sudah dijalankan") {
 		t.Errorf("production:\n%s", out)
 	}

@@ -30,6 +30,9 @@ type startupInfo struct {
 	HooksDir string
 	Hooks    int
 	Watching bool
+	// CORS origin yang diizinkan memanggil API ("" = nonaktif); TrustedProxies daftar CIDR proxy tepercaya ("" = tidak ada).
+	CORS           string
+	TrustedProxies string
 }
 
 // baseURL alamat yang dicetak: --public-url bila diisi, selain itu alamat listen dengan host
@@ -70,6 +73,14 @@ func printStartup(w io.Writer, s startupInfo) {
 		fmt.Fprintf(w, "  Hooks      %s (%d file, dimuat ulang otomatis)\n", s.HooksDir, s.Hooks)
 	default:
 		fmt.Fprintf(w, "  Hooks      %s (%d file)\n", s.HooksDir, s.Hooks)
+	}
+	if s.CORS != "" {
+		fmt.Fprintf(w, "  CORS       %s (KANCIL_CORS_ORIGINS; /api/admin dan /_/ tidak pernah)\n", s.CORS)
+	} else {
+		fmt.Fprintln(w, "  CORS       nonaktif (KANCIL_CORS_ORIGINS kosong)")
+	}
+	if s.TrustedProxies != "" {
+		fmt.Fprintf(w, "  Proxy      %s dipercaya untuk X-Forwarded-For/-Proto (KANCIL_TRUSTED_PROXIES)\n", strings.Join(strings.Fields(strings.ReplaceAll(s.TrustedProxies, ",", " ")), ", "))
 	}
 	if s.Postgres != "" {
 		fmt.Fprintf(w, "  Postgres   %s\n", s.Postgres)

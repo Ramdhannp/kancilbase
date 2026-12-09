@@ -23,6 +23,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/devpg"
 	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
+	"github.com/Ramdhannp/kancilbase/internal/housekeeping"
 	"github.com/Ramdhannp/kancilbase/internal/mailer"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/plugins"
@@ -55,6 +56,25 @@ type serverFlags struct {
 	storageDir string
 	// Batas koneksi realtime anonim bersamaan: 0 = bawaan broker (1000 per instance, 20 per alamat), negatif = tanpa batas.
 	rtAnonMax, rtAnonPerIP, rtMaxTopics int
+	// housekeepingInterval jarak putaran pembersihan tabel sistem (0 = bawaan 10 menit).
+	housekeepingInterval time.Duration
+	// envErrs kesalahan nilai environment yang baru bisa dilaporkan setelah flag di-parse.
+	envErrs []error
+}
+
+// envDuration durasi Go ("10m", "90s") dari environment; kosong = 0 (bawaan). Nilai yang tidak valid
+// dicatat di f.envErrs dan dilaporkan oleh validateServerFlags.
+func (f *serverFlags) envDuration(name, v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		f.envErrs = append(f.envErrs, usagef("%s %q tidak valid: pakai durasi seperti 10m atau 90s", name, v))
+		return 0
+	}
+	return d
 }
 
 func (a *App) registerServerFlags(fs *flag.FlagSet, f *serverFlags) {
@@ -65,6 +85,7 @@ func (a *App) registerServerFlags(fs *flag.FlagSet, f *serverFlags) {
 	fs.IntVar(&f.rtAnonMax, "realtime-anon-max", envInt(a.env("KANCIL_REALTIME_ANON_MAX")), "batas koneksi realtime tanpa login per instance (bawaan: KANCIL_REALTIME_ANON_MAX, lalu 1000; negatif = tanpa batas)")
 	fs.IntVar(&f.rtMaxTopics, "realtime-max-topics", envInt(a.env("KANCIL_REALTIME_MAX_TOPICS")), "batas topik langganan realtime per koneksi (bawaan: KANCIL_REALTIME_MAX_TOPICS, lalu 25; negatif = tanpa batas)")
 	fs.IntVar(&f.rtAnonPerIP, "realtime-anon-per-ip", envInt(a.env("KANCIL_REALTIME_ANON_PER_IP")), "batas koneksi realtime tanpa login per alamat (bawaan: KANCIL_REALTIME_ANON_PER_IP, lalu 20; naikkan di belakang proxy yang tidak meneruskan alamat klien; negatif = tanpa batas)")
+	fs.DurationVar(&f.housekeepingInterval, "housekeeping-interval", f.envDuration("KANCIL_HOUSEKEEPING_INTERVAL", a.env("KANCIL_HOUSEKEEPING_INTERVAL")), "jarak pembersihan berkala sesi, token, dan tabel sistem lain (bawaan: KANCIL_HOUSEKEEPING_INTERVAL, lalu 10m)")
 	fs.StringVar(&f.publicURL, "public-url", a.env("KANCIL_PUBLIC_URL"), "URL publik server, untuk callback OAuth2 dan contoh API (bawaan: KANCIL_PUBLIC_URL)")
 }
 
@@ -97,6 +118,12 @@ func (a *App) serve(ctx context.Context, args []string) error {
 
 // validateServerFlags memeriksa flag serve/dev sebelum apa pun dijalankan.
 func (a *App) validateServerFlags(fs *flag.FlagSet, f serverFlags) error {
+	if len(f.envErrs) > 0 {
+		return f.envErrs[0]
+	}
+	if f.housekeepingInterval < 0 {
+		return usagef("--housekeeping-interval %s tidak boleh negatif", f.housekeepingInterval)
+	}
 	if err := validateHTTPAddr(f.http); err != nil {
 		return err
 	}
@@ -205,6 +232,14 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	defer cancel()
 	// Pembersihan berkas berkala (isi pending_delete, upload yatim, purge). Aman di banyak instance: kunci advisory.
 	go (&files.Cleaner{Service: srv.Files, Logger: log}).Run(runCtx)
+	// Housekeeping tabel sistem (sesi, token, oauth state, dst.). Saat shutdown ditunggu sampai putaran yang
+	// berjalan berhenti, sebelum pool ditutup.
+	hkDone := make(chan struct{})
+	go func() {
+		defer close(hkDone)
+		(&housekeeping.Housekeeper{Pool: pool, Interval: f.housekeepingInterval, Logger: log}).Run(runCtx)
+	}()
+	defer func() { cancel(); <-hkDone }()
 	// Job terjadwal milik plugin berjalan walau folder kb_hooks tidak ada; tanpa plugin aktif yang
 	// punya job, tiap menit hanya memeriksa registri.
 	startPlugins(runCtx, pluginHooks, pool, builtinPlugins(), log)

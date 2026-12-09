@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/auth"
+	"github.com/Ramdhannp/kancilbase/internal/clientip"
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/files"
@@ -63,6 +64,9 @@ type Server struct {
 	startup   *collections.StartupReport
 	// PublicURL dipakai sebagai base URL di contoh API (kosong = dari host request).
 	PublicURL string
+	// TrustedProxies daftar proxy yang boleh menentukan alamat dan skema klien lewat X-Forwarded-For/-Proto
+	// (nil = tidak ada: alamat koneksi langsung). Dipakai semua pembatas laju, log, realtime, dan pembangun URL.
+	TrustedProxies *clientip.Resolver
 	// Hooks memegang registry JS hooks dari folder kb_hooks/ (nil = hooks tidak aktif).
 	Hooks *hooks.Store
 	// Plugins memegang endpoint milik plugin di /api/plugins/<plugin>/… (nil = tidak ada plugin).
@@ -242,7 +246,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc(plugins.PathPrefix, s.pluginRoutes)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { s.customRoutes(w, r, mux) })
-	return withSecurityHeaders(withRequestID(s.withRecover(withIdentityCache(mux))))
+	return withSecurityHeaders(withRequestID(s.TrustedProxies.Middleware(s.withRecover(withIdentityCache(mux)))))
 }
 
 type requestIDKey struct{}

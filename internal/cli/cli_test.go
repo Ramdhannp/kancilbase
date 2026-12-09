@@ -231,6 +231,8 @@ func TestOptionValidation(t *testing.T) {
 		{"interval housekeeping negatif", db, []string{"serve", "--housekeeping-interval", "-5m"}, "--housekeeping-interval"},
 		{"interval housekeeping bukan durasi", db, []string{"serve", "--housekeeping-interval", "cepat"}, "housekeeping-interval"},
 		{"env interval housekeeping salah", map[string]string{"DATABASE_URL": db["DATABASE_URL"], "KANCIL_HOUSEKEEPING_INTERVAL": "10"}, []string{"serve"}, "KANCIL_HOUSEKEEPING_INTERVAL"},
+		{"proxy tepercaya bukan CIDR", db, []string{"serve", "--trusted-proxies", "10.0.0.0/99"}, "--trusted-proxies"},
+		{"env proxy tepercaya salah", map[string]string{"DATABASE_URL": db["DATABASE_URL"], "KANCIL_TRUSTED_PROXIES": "load-balancer"}, []string{"serve"}, "load-balancer"},
 		{"ttl outbox negatif", db, []string{"serve", "--realtime-outbox-ttl", "-1m"}, "--realtime-outbox-ttl"},
 		{"data dir kosong", nil, []string{"dev", "--data-dir", " "}, "--data-dir"},
 		{"subperintah mirip", nil, []string{"migrate", "stat"}, `maksudnya "status"`},

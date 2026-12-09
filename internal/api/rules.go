@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -68,23 +67,13 @@ func (s *Server) actor(r *http.Request) collections.Actor {
 		}
 	}
 	if a.IP == "" {
-		a.IP = remoteIP(r)
+		a.IP = clientIP(r)
 	}
 	if a.UserAgent == "" {
 		a.UserAgent = truncate(r.UserAgent(), 300)
 	}
 	a.Method, a.Path = r.Method, r.URL.Path
 	return a
-}
-
-// remoteIP: alamat koneksi langsung. Header X-Forwarded-For tidak dipercaya karena bisa
-// diisi klien; reverse proxy tepercaya mengisi Actor.IP lewat Server.Actor.
-func remoteIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }
 
 func truncate(s string, n int) string {

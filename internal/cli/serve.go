@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/api"
+	"github.com/Ramdhannp/kancilbase/internal/clientip"
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/db"
@@ -52,6 +54,8 @@ type serverFlags struct {
 	http      string
 	hooksDir  string
 	publicURL string
+	// trustedProxies daftar CIDR proxy yang boleh menentukan alamat dan skema klien (X-Forwarded-For/-Proto).
+	trustedProxies string
 	// storageDir folder isi berkas untuk driver lokal.
 	storageDir string
 	// Batas koneksi realtime anonim bersamaan: 0 = bawaan broker (1000 per instance, 20 per alamat), negatif = tanpa batas.
@@ -90,6 +94,7 @@ func (a *App) registerServerFlags(fs *flag.FlagSet, f *serverFlags) {
 	fs.IntVar(&f.rtAnonPerIP, "realtime-anon-per-ip", envInt(a.env("KANCIL_REALTIME_ANON_PER_IP")), "batas koneksi realtime tanpa login per alamat (bawaan: KANCIL_REALTIME_ANON_PER_IP, lalu 20; naikkan di belakang proxy yang tidak meneruskan alamat klien; negatif = tanpa batas)")
 	fs.DurationVar(&f.housekeepingInterval, "housekeeping-interval", f.envDuration("KANCIL_HOUSEKEEPING_INTERVAL", a.env("KANCIL_HOUSEKEEPING_INTERVAL")), "jarak pembersihan berkala sesi, token, dan tabel sistem lain (bawaan: KANCIL_HOUSEKEEPING_INTERVAL, lalu 10m)")
 	fs.DurationVar(&f.realtimeOutboxTTL, "realtime-outbox-ttl", f.envDuration("KANCIL_REALTIME_OUTBOX_TTL", a.env("KANCIL_REALTIME_OUTBOX_TTL")), "umur event realtime di outbox sebelum dibersihkan, sekaligus jendela replay Last-Event-ID (bawaan: KANCIL_REALTIME_OUTBOX_TTL, lalu 5m)")
+	fs.StringVar(&f.trustedProxies, "trusted-proxies", a.env("KANCIL_TRUSTED_PROXIES"), "daftar CIDR proxy tepercaya dipisah koma, mis. 10.0.0.0/8,127.0.0.1/32; dari sana X-Forwarded-For dan X-Forwarded-Proto dipercaya (bawaan: KANCIL_TRUSTED_PROXIES, lalu kosong)")
 	fs.StringVar(&f.publicURL, "public-url", a.env("KANCIL_PUBLIC_URL"), "URL publik server, untuk callback OAuth2 dan contoh API (bawaan: KANCIL_PUBLIC_URL)")
 }
 
@@ -137,6 +142,9 @@ func (a *App) validateServerFlags(fs *flag.FlagSet, f serverFlags) error {
 	if err := validatePublicURL(f.publicURL); err != nil {
 		return err
 	}
+	if _, err := clientip.Parse(f.trustedProxies); err != nil {
+		return usagef("--trusted-proxies: %v", err)
+	}
 	// Folder hooks bawaan boleh belum ada (hooks tidak aktif); yang diisi eksplisit wajib ada.
 	if flagSet(fs, "hooks-dir") || a.env("KANCIL_HOOKS_DIR") != "" {
 		dir := f.hooksDir
@@ -148,6 +156,23 @@ func (a *App) validateServerFlags(fs *flag.FlagSet, f serverFlags) error {
 		}
 	}
 	return nil
+}
+
+// proxyWarning peringatan startup: di production dengan URL publik https, server hampir pasti ada di
+// belakang proxy/load balancer yang mengakhiri TLS. Tanpa KANCIL_TRUSTED_PROXIES semua klien tampak satu
+// alamat (rate limit login/upload dan batas realtime anonim menyatukan semua orang) dan skema URL yang
+// dibangun salah. "" = tidak ada peringatan.
+func proxyWarning(env, publicURL string, hasTrusted bool) string {
+	if env != config.EnvProduction || hasTrusted {
+		return ""
+	}
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Scheme != "https" {
+		return ""
+	}
+	return "KANCIL_PUBLIC_URL berskema https tetapi KANCIL_TRUSTED_PROXIES kosong: bila server ada di belakang proxy/load balancer, " +
+		"semua klien tampak satu alamat (rate limit login, upload, dan realtime anonim menyatukan semua klien). " +
+		"Isi KANCIL_TRUSTED_PROXIES dengan CIDR proxy, mis. 10.0.0.0/8"
 }
 
 func (a *App) logger() *slog.Logger {
@@ -194,6 +219,11 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	svc := &collections.Service{Pool: pool, Env: cfg.Env, Migrations: cfg.Generator(), Logger: log}
 	rec := &records.Service{Pool: pool}
 	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL}
+	// Sudah divalidasi oleh validateServerFlags; error di sini tidak mungkin terjadi.
+	srv.TrustedProxies, _ = clientip.Parse(f.trustedProxies)
+	if msg := proxyWarning(cfg.Env, f.publicURL, srv.TrustedProxies.Enabled()); msg != "" {
+		log.Warn(msg)
+	}
 	// Setelan SMTP non-rahasia ada di _settings (admin UI); kredensial hanya dari environment.
 	srv.SMTPCredentials = mailer.Credentials{Username: a.env(mailer.EnvUsername), Password: a.env(mailer.EnvPassword)}
 

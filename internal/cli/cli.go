@@ -140,6 +140,7 @@ Variabel lingkungan:
   KANCIL_MIGRATIONS_DIR  folder file migrasi (bawaan ./migrations)
   KANCIL_HTTP            alamat HTTP (bawaan :8090)
   KANCIL_PUBLIC_URL      URL publik, untuk callback OAuth2
+  KANCIL_TRUSTED_PROXIES CIDR proxy/load balancer tepercaya, mis. 10.0.0.0/8 (X-Forwarded-For dipercaya hanya dari sini)
 
 Contoh:
   kancil dev

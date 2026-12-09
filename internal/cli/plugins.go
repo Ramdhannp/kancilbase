@@ -35,5 +35,15 @@ func startPlugins(ctx context.Context, reg *plugins.Registry, pool *pgxpool.Pool
 	if _, err := l.Start(sctx); err != nil {
 		log.Warn("plugin: penyelarasan awal dengan _plugins gagal; plugin tetap nonaktif sampai berhasil", "err", err)
 	}
+	// Rahasia plugin hanya dari environment: bersihkan sisa yang tersimpan di _plugins.config oleh
+	// versi lama dan beri peringatan agar operator memindahkannya ke env (nilai tidak dicatat).
+	purged, err := reg.PurgeSecrets(sctx, pool)
+	if err != nil {
+		log.Warn("plugin: gagal membersihkan rahasia lama dari _plugins.config", "err", err)
+	}
+	for _, p := range purged {
+		log.Warn("plugin: rahasia di database dihapus; rahasia plugin hanya dibaca dari environment, isi variabel ini lalu restart",
+			"plugin", p.Plugin, "key", p.Key, "env", p.EnvName)
+	}
 	go l.Run(ctx)
 }

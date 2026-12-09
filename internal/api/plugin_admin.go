@@ -39,9 +39,11 @@ type pluginItem struct {
 	InstalledAt *time.Time      `json:"installedAt"`
 	UpdatedAt   *time.Time      `json:"updatedAt"`
 	Config      map[string]bool `json:"config"`
-	Routes      []pluginRoute   `json:"routes"`
-	Hooks       []pluginHook    `json:"hooks"`
-	Jobs        []pluginJob     `json:"jobs"`
+	// Settings skema dan status tiap pengaturan (tanpa nilai rahasia); lihat pluginSettingItem.
+	Settings []pluginSettingItem `json:"settings"`
+	Routes   []pluginRoute       `json:"routes"`
+	Hooks    []pluginHook        `json:"hooks"`
+	Jobs     []pluginJob         `json:"jobs"`
 }
 
 type pluginRoute struct {
@@ -117,12 +119,14 @@ func (s *Server) pluginRows(ctx context.Context, q interface {
 // pluginItems menggabungkan baris _plugins dengan registri di memori, terurut nama.
 func (s *Server) pluginItems(rows []pluginRow) []pluginItem {
 	byName := map[string]*pluginItem{}
+	rowCfg := map[string]map[string]any{}
 	for _, row := range rows {
 		created, updated := row.createdAt, row.updatedAt
 		byName[row.name] = &pluginItem{
 			Name: row.name, Version: row.version, Installed: true, Enabled: row.enabled,
 			InstalledAt: &created, UpdatedAt: &updated, Config: configFilled(row.config),
 		}
+		rowCfg[row.name] = row.config
 	}
 	if s.Plugins != nil {
 		for _, name := range s.Plugins.Names() {
@@ -157,6 +161,7 @@ func (s *Server) pluginItems(rows []pluginRow) []pluginItem {
 	}
 	out := make([]pluginItem, 0, len(byName))
 	for _, it := range byName {
+		it.Settings = s.pluginSettings(it.Name, rowCfg[it.Name])
 		if it.Title == "" {
 			it.Title = it.Name
 		}

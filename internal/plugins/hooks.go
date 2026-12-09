@@ -66,6 +66,8 @@ type plugin struct {
 	meta    Meta
 	// version diisi Load; kosong = didaftarkan langsung dan tidak dikelola Loader.
 	version string
+	// settings skema pengaturan dari Manifest.Settings.
+	settings []SettingSpec
 }
 
 // Registry mencatat plugin dan hook yang mereka daftarkan. Aman dipakai bersamaan. Memenuhi

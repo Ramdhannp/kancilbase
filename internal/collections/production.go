@@ -162,7 +162,7 @@ func (s *Service) SetAllowInProduction(ctx context.Context, allow, confirmed boo
 		if allow {
 			level, msg = "warn", "Perubahan skema dari admin UI di production diizinkan"
 		}
-		data, _ := json.Marshal(map[string]any{"kind": SchemaLockChangeKind, "allow": allow, "env": s.env(), "actor": actor.Display,
+		data, _ := json.Marshal(map[string]any{"kind": SchemaLockChangeKind, "action": "schema.lock.change", "allow": allow, "env": s.env(), "actor": actor.Display,
 			"reason": reason, "userAgent": actor.UserAgent})
 		var actorID any
 		if actor.ID != "" {

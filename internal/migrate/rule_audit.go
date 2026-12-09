@@ -149,7 +149,7 @@ func logRuleChange(ctx context.Context, tx pgx.Tx, file string, c *ruleSnap, op 
 		actorColl, actorID = opts.actor.Collection, opts.actor.ID
 	}
 	data, _ := json.Marshal(map[string]any{
-		"kind": RuleChangeKind, "collectionId": c.id, "collection": c.name, "op": op,
+		"kind": RuleChangeKind, "action": "rule.change", "collectionId": c.id, "collection": c.name, "op": op,
 		"before": before, "after": after, "actor": actor, "env": env, "reason": reason,
 		"recordedIn": file, "source": "migration", "via": via, "truncated": cb || ca,
 	})

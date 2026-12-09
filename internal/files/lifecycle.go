@@ -60,3 +60,13 @@ func (s *Service) Discard(ctx context.Context, id string, from ...string) (ok bo
 	}
 	return tag.RowsAffected() == 1, nil
 }
+
+// SetFieldPublic menyamakan bendera is_public semua berkas sebuah field dengan opsi public field itu
+// (berkas pending ikut, supaya berkas yang baru dipasang langsung benar). Berkas yang sudah dihapus
+// dibiarkan. Idempoten; dipanggil di transaksi yang sama dengan perubahan metadata field.
+func SetFieldPublic(ctx context.Context, tx pgx.Tx, collection, field string, public bool) error {
+	_, err := tx.Exec(ctx, `UPDATE _files SET is_public = $3
+		WHERE target_collection = $1 AND target_field = $2 AND status IN ('pending', 'attached') AND is_public <> $3`,
+		collection, field, public)
+	return err
+}

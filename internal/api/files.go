@@ -269,7 +269,7 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 
 	file, err := s.Files.Upload(r.Context(), files.UploadParams{
 		Collection: c.Name, Field: f.Name, Uploader: up, OriginalName: part.FileName(),
-		AllowedMime: f.MimeTypes, MaxBytes: maxBytes,
+		AllowedMime: f.MimeTypes, MaxBytes: maxBytes, Public: f.Public,
 	}, part)
 	if err != nil {
 		s.logFile(r, "warn", "file.upload_failed", c.Name, map[string]any{"field": f.Name, "reason": uploadFailReason(err)})

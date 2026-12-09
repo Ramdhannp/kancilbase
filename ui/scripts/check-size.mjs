@@ -1,4 +1,5 @@
-// Anggaran ukuran admin UI: jumlah ukuran gzip semua berkas di ui/dist harus <= 1,5 MB.
+// Anggaran ukuran admin UI: jumlah ukuran gzip semua berkas di ui/dist harus <= 1,5 MB
+// (desimal: 1.500.000 byte, satuan yang sama dengan gerbang ukuran binary di build.yml).
 //
 //   node scripts/check-size.mjs                  # pakai anggaran bawaan
 //   UI_BUDGET_BYTES=100000 node scripts/check-size.mjs   # uji gerbang dengan anggaran lain
@@ -10,8 +11,8 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-const MB = 1024 * 1024;
-const DEFAULT_BUDGET = 1.5 * MB;
+const MB = 1_000_000; // desimal, sama dengan gerbang binary (30 MB = 30.000.000 byte)
+const DEFAULT_BUDGET = 1_500_000;
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const dist = join(root, "dist");
@@ -44,7 +45,7 @@ const rows = walk(dist)
 const total = rows.reduce((n, r) => n + r.gzip, 0);
 const totalRaw = rows.reduce((n, r) => n + r.raw, 0);
 const ok = total <= budget;
-const kb = (n) => (n / 1024).toFixed(1);
+const kb = (n) => (n / 1000).toFixed(1);
 const mb = (n) => (n / MB).toFixed(2);
 
 const lines = [

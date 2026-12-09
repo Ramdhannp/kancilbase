@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "build:embed": "npm run build && node scripts/embed.mjs",
     "preview": "vite preview",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "check:size": "node scripts/check-size.mjs",
+    "check:embed": "node scripts/check-embed.mjs"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",

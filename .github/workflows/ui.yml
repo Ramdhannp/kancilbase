@@ -1,0 +1,69 @@
+name: UI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui:
+    name: Typecheck, build, anggaran ukuran, dist tertanam
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # sama dengan Dockerfile
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: npm ci
+        working-directory: ui
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        working-directory: ui
+        run: npm run typecheck
+
+      - name: Build
+        working-directory: ui
+        run: npm run build
+
+      - name: Anggaran ukuran (≤ 1,5 MB gzip)
+        working-directory: ui
+        run: npm run check:size
+
+      - name: Dist tertanam sama dengan hasil build
+        run: |
+          (cd ui && npm run build:embed && npm run check:embed)
+          # Bila internal/webui/dist di-commit, hasil build harus sama dengan yang di-commit.
+          # Saat ini folder itu di-.gitignore (hanya .gitkeep yang dilacak), jadi pemeriksaan git
+          # di bawah otomatis menjadi tegas begitu maintainer memutuskan men-commit dist.
+          tracked="$(git ls-files internal/webui/dist | grep -v '/\.gitkeep$' || true)"
+          if [ -n "$tracked" ]; then
+            if ! git diff --exit-code -- internal/webui/dist || [ -n "$(git status --porcelain -- internal/webui/dist)" ]; then
+              echo "::error::internal/webui/dist tidak sama dengan hasil build. Perbarui dengan: cd ui && npm run build:embed, lalu commit internal/webui/dist."
+              exit 1
+            fi
+          else
+            echo "internal/webui/dist tidak di-commit (di-.gitignore); pemeriksaan git diff dilewati."
+          fi
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+
+      - name: Binary Go membawa UI tertanam
+        run: |
+          go build -o "$RUNNER_TEMP/kancil" ./cmd/kancil
+          go test ./internal/webui

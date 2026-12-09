@@ -52,7 +52,8 @@ func (s *Server) registerFileRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/files", s.authenticated(s.uploadFile))
 	mux.HandleFunc("/api/files", methodNotAllowed("POST"))
 	mux.HandleFunc("GET /api/files/{id}", s.authenticated(s.serveFile))
-	mux.HandleFunc("/api/files/{id}", methodNotAllowed("GET", "HEAD"))
+	mux.HandleFunc("DELETE /api/files/{id}", s.authenticated(s.deleteFile))
+	mux.HandleFunc("/api/files/{id}", methodNotAllowed("GET", "HEAD", "DELETE"))
 	mux.HandleFunc("GET /api/files/{id}/url", s.authenticated(s.fileURL))
 	mux.HandleFunc("/api/files/{id}/url", methodNotAllowed("GET", "HEAD"))
 }

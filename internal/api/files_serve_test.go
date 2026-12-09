@@ -510,7 +510,7 @@ func TestServeFilesNotConfiguredAndMethods(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 405 || resp.Header.Get("Allow") != "GET, HEAD" {
+	if resp.StatusCode != 405 || resp.Header.Get("Allow") != "GET, HEAD, DELETE" {
 		t.Fatalf("method: %d %q", resp.StatusCode, resp.Header.Get("Allow"))
 	}
 }

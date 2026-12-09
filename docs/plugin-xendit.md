@@ -13,14 +13,16 @@ dengan plugin Midtrans ada di `internal/plugins/paykit` (validasi checkout, akse
 | `secret_key` | ya | `xnd_development_…` atau `xnd_production_…` (izin tulis untuk invoice). **Rahasia.** Mode (uji/production) mengikuti kunci; tidak ada pengaturan `production`. |
 | `callback_token` | ya | Token verifikasi callback dari Dashboard Xendit → Settings → Webhooks. 8–200 karakter, tanpa spasi. **Rahasia.** |
 
-Dibaca dari variabel lingkungan dulu, baru dari `_plugins.config`:
+Keduanya rahasia: hanya dibaca dari variabel lingkungan.
 
 ```bash
 export KANCIL_PLUGIN_XENDIT_SECRET_KEY=xnd_development_xxxxxxxx
 export KANCIL_PLUGIN_XENDIT_CALLBACK_TOKEN=token-dari-dashboard
 ```
 
-**Taruh keduanya di variabel lingkungan** (`_plugins.config` tidak dienkripsi). Bila salah satu
+Nilai yang tersimpan di `_plugins.config` oleh versi lama diabaikan dan dihapus saat server start
+(dengan peringatan); `PATCH /api/admin/plugins/xendit/config` menolaknya dengan 400
+`secret_must_be_env`. Bila salah satu
 kosong atau salah format, kedua endpoint menjawab **503** `plugin_not_configured` tanpa menyebut
 nilai apa pun.
 

@@ -19,14 +19,16 @@ ke pemanggil. Plugin tidak menerbitkan token login, tidak membuat user, dan tida
 | `otp_ttl_minutes` | tidak | Masa berlaku kode, 1–10 menit (bawaan 5). |
 | `template` | tidak | Isi pesan; wajib memuat `{{code}}`, boleh `{{minutes}}`; maksimal 300 karakter, tanpa karakter kontrol selain baris baru. |
 
-Dibaca dari variabel lingkungan dulu, baru dari `_plugins.config`:
+Dibaca dari variabel lingkungan dulu, baru (kecuali `api_key`) dari `_plugins.config`:
 
 ```bash
 export KANCIL_PLUGIN_OTP_WHATSAPP_PROVIDER=fonnte
 export KANCIL_PLUGIN_OTP_WHATSAPP_API_KEY=kunci-dari-dashboard-provider
 ```
 
-**Taruh `api_key` di variabel lingkungan** (`_plugins.config` tidak dienkripsi). Bila salah satu
+**`api_key` hanya dibaca dari variabel lingkungan**: nilai di `_plugins.config` diabaikan dan dihapus
+saat server start (dengan peringatan), dan `PATCH /api/admin/plugins/otp-whatsapp/config` menolaknya
+dengan 400 `secret_must_be_env`. Pengaturan lain boleh diubah lewat endpoint itu. Bila salah satu
 pengaturan kosong atau salah format, kedua endpoint menjawab **503** `plugin_not_configured` tanpa
 menyebut nilai apa pun dan tanpa mencatat apa-apa.
 

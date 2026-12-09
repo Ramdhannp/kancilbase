@@ -3,7 +3,6 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/Ramdhannp/kancilbase/internal/records"
@@ -17,12 +16,17 @@ func EnvName(plugin, key string) string {
 	return "KANCIL_PLUGIN_" + strings.ToUpper(r.Replace(plugin)) + "_" + strings.ToUpper(r.Replace(key))
 }
 
-// Setting membaca satu pengaturan plugin. Variabel lingkungan (EnvName) diutamakan: kredensial
-// sebaiknya di sana, bukan di database. Bila tidak ada, dibaca dari _plugins.config (nilai teks,
-// angka, atau boolean dikembalikan sebagai teks). ok=false bila tidak diisi sama sekali.
+// Setting membaca satu pengaturan plugin. Variabel lingkungan (EnvName) diutamakan. Pengaturan
+// yang dideklarasikan Secret oleh plugin yang dimuat (SettingSpec.Secret) HANYA dibaca dari
+// environment, tidak pernah dari database. Selain itu, bila environment kosong, dibaca dari
+// _plugins.config (nilai teks, angka, atau boolean dikembalikan sebagai teks). ok=false bila tidak
+// diisi sama sekali.
 func Setting(ctx context.Context, db records.DB, plugin, key string) (value string, ok bool, err error) {
-	if v := strings.TrimSpace(os.Getenv(EnvName(plugin, key))); v != "" {
+	if v, ok := EnvSetting(plugin, key); ok {
 		return v, true, nil
+	}
+	if isSecretSetting(plugin, key) {
+		return "", false, nil
 	}
 	rows, err := db.Query(ctx, `SELECT config ->> $2 FROM _plugins WHERE name = $1`, plugin, key)
 	if err != nil {

@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Ramdhannp/kancilbase/internal/hooks"
+	"github.com/Ramdhannp/kancilbase/internal/realtime"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
@@ -35,6 +37,10 @@ const (
 	// atau reset masih bisa menjelaskan "tautan kedaluwarsa", bukan sekadar "tidak valid".
 	DefaultTokenRetention = 24 * time.Hour
 
+	// DefaultOutboxTTL umur baris _realtime_outbox sebelum dibersihkan; selama itu klien yang terputus
+	// masih bisa menyambung ulang dengan Last-Event-ID dan menerima event yang terlewat.
+	DefaultOutboxTTL = 5 * time.Minute
+
 	defaultStartDelay = 15 * time.Second
 	lockName          = "kancil_housekeeping"
 )
@@ -46,6 +52,8 @@ const (
 	StepOAuthStates    = "oauth_states"    // state OAuth2 kedaluwarsa
 	StepOrphanSessions = "orphan_sessions" // sesi milik record yang sudah tidak ada
 	StepOrphanTokens   = "orphan_tokens"   // token milik record yang sudah tidak ada
+	StepOutbox         = "realtime_outbox" // baris _realtime_outbox lebih tua dari TTL
+	StepCronRuns       = "cron_runs"       // baris _cron_runs running yang yatim ditandai gagal
 )
 
 // Housekeeper menjalankan pembersihan berkala.
@@ -60,7 +68,12 @@ type Housekeeper struct {
 	Batch, MaxBatches int
 	// SessionRetention dan TokenRetention masa simpan setelah kedaluwarsa/dicabut (0 = bawaan).
 	SessionRetention, TokenRetention time.Duration
-	Logger                           *slog.Logger
+	// OutboxTTL umur baris _realtime_outbox (0 = DefaultOutboxTTL).
+	OutboxTTL time.Duration
+	// CronStaleAfter umur baris _cron_runs running tanpa pemegang kunci sebelum ditandai gagal: batas
+	// waktu job (bawaan 1 menit) ditambah tenggang (0 = hooks.DefaultStaleAfter, 5 menit).
+	CronStaleAfter time.Duration
+	Logger         *slog.Logger
 }
 
 // Report ringkasan satu putaran.
@@ -123,6 +136,20 @@ func (h *Housekeeper) tokenRetention() time.Duration {
 	return DefaultTokenRetention
 }
 
+func (h *Housekeeper) outboxTTL() time.Duration {
+	if h.OutboxTTL > 0 {
+		return h.OutboxTTL
+	}
+	return DefaultOutboxTTL
+}
+
+func (h *Housekeeper) cronStaleAfter() time.Duration {
+	if h.CronStaleAfter > 0 {
+		return h.CronStaleAfter
+	}
+	return hooks.DefaultStaleAfter
+}
+
 func (h *Housekeeper) steps() []step {
 	return []step{
 		{StepSessions, h.expiredSessions},
@@ -130,6 +157,8 @@ func (h *Housekeeper) steps() []step {
 		{StepOAuthStates, h.expiredOAuthStates},
 		{StepOrphanSessions, func(ctx context.Context, r *Report) (int, error) { return h.orphans(ctx, r, "_sessions") }},
 		{StepOrphanTokens, func(ctx context.Context, r *Report) (int, error) { return h.orphans(ctx, r, "_auth_tokens") }},
+		{StepOutbox, h.expiredOutbox},
+		{StepCronRuns, h.abandonedCronRuns},
 	}
 }
 
@@ -321,4 +350,56 @@ func (h *Housekeeper) orphans(ctx context.Context, r *Report, table string) (int
 		}
 	}
 	return total, errors.Join(errs...)
+}
+
+// expiredOutbox menghapus baris _realtime_outbox yang lebih tua dari OutboxTTL, per batch menurut id
+// naik. Setiap batch menaikkan watermark (realtime.SettingOutboxWatermark) di transaksi yang sama,
+// supaya broker tahu klien dengan Last-Event-ID di bawahnya harus menerima "reset", dan klien yang
+// id-nya tepat di watermark atau lebih baru tetap bisa di-replay penuh.
+func (h *Housekeeper) expiredOutbox(ctx context.Context, r *Report) (int, error) {
+	total := 0
+	for i := 0; i < h.maxBatches(); i++ {
+		n := 0
+		err := pgx.BeginFunc(ctx, h.Pool, func(tx pgx.Tx) error {
+			var maxID *int64
+			if err := tx.QueryRow(ctx, `WITH del AS (
+					DELETE FROM _realtime_outbox WHERE id IN (
+						SELECT id FROM _realtime_outbox WHERE created_at < now() - make_interval(secs => $1)
+						ORDER BY id LIMIT $2)
+					RETURNING id)
+				SELECT count(*), max(id) FROM del`, seconds(h.outboxTTL()), h.batch()).Scan(&n, &maxID); err != nil {
+				return err
+			}
+			if maxID == nil {
+				return nil
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO _settings (key, value) VALUES ($1, to_jsonb($2::bigint))
+				ON CONFLICT (key) DO UPDATE SET updated_at = now(),
+					value = to_jsonb(GREATEST((_settings.value #>> '{}')::bigint, $2::bigint))`,
+				realtime.SettingOutboxWatermark, *maxID)
+			return err
+		})
+		if err != nil {
+			return total, err
+		}
+		if n > 0 {
+			r.Batches++
+		}
+		total += n
+		if n < h.batch() {
+			break
+		}
+	}
+	return total, nil
+}
+
+// abandonedCronRuns menandai baris _cron_runs running yang yatim (prosesnya mati) sebagai error
+// dengan alasan "abandoned". Baris job yang masih berjalan tidak disentuh: ia memegang kunci advisory
+// jobnya, dan baris yang belum melewati CronStaleAfter dibiarkan.
+func (h *Housekeeper) abandonedCronRuns(ctx context.Context, r *Report) (int, error) {
+	n, err := hooks.ReapStaleRuns(ctx, h.Pool, time.Now().Add(-h.cronStaleAfter()))
+	if n > 0 {
+		r.Batches++
+	}
+	return n, err
 }

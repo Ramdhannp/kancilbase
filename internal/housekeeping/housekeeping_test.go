@@ -2,6 +2,7 @@ package housekeeping_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -300,5 +301,114 @@ func TestRunStopsOnShutdown(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run tidak berhenti setelah ctx dibatalkan")
+	}
+}
+
+func TestSweepOutboxTTLAndWatermark(t *testing.T) {
+	pool := setup(t)
+	ctx := context.Background()
+	const tail = `INSERT INTO _realtime_outbox (collection, record_id, action, data, created_at)
+		VALUES ('posts', gen_random_uuid(), 'create', '{}'::jsonb, now() - $1::interval) RETURNING id`
+	ins := func(age string) int64 {
+		var id int64
+		if err := pool.QueryRow(ctx, tail, age).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	old1, old2 := ins("1 hour"), ins("10 minutes")
+	fresh := ins("1 minute")
+
+	h := &housekeeping.Housekeeper{Pool: pool}
+	rep, err := h.Sweep(ctx)
+	if err != nil || rep.Counts[housekeeping.StepOutbox] != 2 {
+		t.Fatalf("sweep: %v %v", rep.Counts, err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM _realtime_outbox WHERE id = $1`, fresh); n != 1 {
+		t.Error("baris baru ikut terhapus")
+	}
+	if n := count(t, pool, `SELECT count(*) FROM _realtime_outbox WHERE id IN ($1, $2)`, old1, old2); n != 0 {
+		t.Error("baris lama tidak terhapus")
+	}
+	wm := func() int {
+		return count(t, pool, `SELECT coalesce((SELECT (value #>> '{}')::int FROM _settings WHERE key = 'realtime.outbox_purged_through'), 0)`)
+	}
+	if got := wm(); got != int(old2) {
+		t.Errorf("watermark = %d, want %d", got, old2)
+	}
+
+	// TTL bisa diatur; watermark naik, tidak pernah turun.
+	rep, err = (&housekeeping.Housekeeper{Pool: pool, OutboxTTL: 30 * time.Second}).Sweep(ctx)
+	if err != nil || rep.Counts[housekeeping.StepOutbox] != 1 {
+		t.Fatalf("sweep TTL pendek: %v %v", rep.Counts, err)
+	}
+	if got := wm(); got != int(fresh) {
+		t.Errorf("watermark = %d, want %d", got, fresh)
+	}
+	if _, err := h.Sweep(ctx); err != nil || wm() != int(fresh) {
+		t.Errorf("watermark berubah tanpa penghapusan: %d %v", wm(), err)
+	}
+
+	// Banyak baris: dihapus per batch, watermark = id tertinggi yang dihapus.
+	exec(t, pool, `INSERT INTO _realtime_outbox (collection, record_id, action, data, created_at)
+		SELECT 'posts', gen_random_uuid(), 'update', '{}'::jsonb, now() - interval '1 hour' FROM generate_series(1, 2500)`)
+	var max int
+	if err := pool.QueryRow(ctx, `SELECT max(id) FROM _realtime_outbox`).Scan(&max); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = (&housekeeping.Housekeeper{Pool: pool, OutboxTTL: time.Hour / 2}).Sweep(ctx)
+	if err != nil || rep.Counts[housekeeping.StepOutbox] != 2500 || rep.Batches < 3 {
+		t.Fatalf("batch besar: %+v %v", rep, err)
+	}
+	if got := wm(); got != max {
+		t.Errorf("watermark = %d, want %d", got, max)
+	}
+}
+
+func TestSweepMarksAbandonedCronRuns(t *testing.T) {
+	pool := setup(t)
+	ctx := context.Background()
+	insert := func(job, status, age string) {
+		t.Helper()
+		exec(t, pool, `INSERT INTO _cron_runs (job, scheduled_at, instance, status, started_at)
+			VALUES ($1, now() - $3::interval, 'i', $2, now() - $3::interval)`, job, status, age)
+	}
+	insert("yatim", "running", "10 minutes")
+	insert("baru", "running", "30 seconds")     // belum lewat batas + tenggang
+	insert("berjalan", "running", "10 minutes") // masih berjalan: kunci advisory dipegang
+	insert("selesai", "ok", "10 minutes")
+
+	// "berjalan" dipegang transaksi lain, seperti job yang sungguh sedang berjalan.
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	const cronLockClass = 0x6b63
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext('berjalan'))`, cronLockClass); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := (&housekeeping.Housekeeper{Pool: pool}).Sweep(ctx)
+	if err != nil || rep.Counts[housekeeping.StepCronRuns] != 1 {
+		t.Fatalf("sweep: %v %v", rep.Counts, err)
+	}
+	state := func(job string) (status string, reason *string, finished bool) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT status, error, finished_at IS NOT NULL FROM _cron_runs WHERE job = $1`, job).Scan(&status, &reason, &finished); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if st, reason, fin := state("yatim"); st != "error" || reason == nil || !strings.HasPrefix(*reason, "abandoned") || !fin {
+		t.Errorf("yatim: %s %v %v", st, reason, fin)
+	}
+	for _, job := range []string{"baru", "berjalan"} {
+		if st, reason, _ := state(job); st != "running" || reason != nil {
+			t.Errorf("%s tersentuh: %s %v", job, st, reason)
+		}
+	}
+	if st, _, _ := state("selesai"); st != "ok" {
+		t.Errorf("selesai: %s", st)
 	}
 }

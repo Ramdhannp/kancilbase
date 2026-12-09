@@ -436,16 +436,28 @@ func (b *Broker) maxReplay() int {
 	return DefaultMaxReplay
 }
 
+// SettingOutboxWatermark kunci _settings berisi id outbox tertinggi yang pernah dibersihkan (TTL).
+// Housekeeping memperbaruinya di transaksi yang sama dengan penghapusan baris.
+const SettingOutboxWatermark = "realtime.outbox_purged_through"
+
+// outboxState watermark pembersihan (0 bila belum pernah ada yang dibersihkan) dan id tertinggi yang
+// pernah diberikan sequence outbox (0 bila belum pernah dipakai).
+func (b *Broker) outboxState(ctx context.Context) (watermark, latest int64, err error) {
+	err = b.Pool.QueryRow(ctx, `SELECT
+		coalesce((SELECT (value #>> '{}')::bigint FROM _settings WHERE key = $1), 0),
+		coalesce(pg_sequence_last_value(pg_get_serial_sequence('_realtime_outbox', 'id')::regclass), 0)`,
+		SettingOutboxWatermark).Scan(&watermark, &latest)
+	return
+}
+
 // Replay event outbox setelah lastID yang cocok dengan topik klien dan lolos rule untuk konteks
-// auth-nya, terurut. complete=false bila sebagian mungkin sudah hilang (baris lastID sudah
-// dibersihkan karena TTL, atau lebih dari maxReplay event) — klien sebaiknya memuat ulang data.
+// auth-nya, terurut. complete=false bila sebagian mungkin sudah hilang — lastID lebih lama dari
+// watermark pembersihan (event setelahnya sudah dibersihkan karena TTL), lastID belum pernah
+// diberikan server (mis. outbox dipulihkan dari cadangan), atau lebih dari maxReplay event — klien
+// sebaiknya memuat ulang data.
 // Panggil setelah Subscribe agar event live yang datang selama replay tidak terlewat; buang
 // event live dengan id <= id replay terakhir untuk menghindari duplikat.
 func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Message, complete bool, err error) {
-	var exists bool
-	if err := b.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM _realtime_outbox WHERE id = $1)`, lastID).Scan(&exists); err != nil {
-		return nil, false, err
-	}
 	var cols, recs []string
 	b.mu.RLock()
 	for _, t := range c.Topics {
@@ -472,7 +484,13 @@ func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Me
 		evs = append(evs, ev)
 	}
 	rows.Close()
-	complete = exists
+	// Status outbox dibaca SETELAH event: pembersihan meng-COMMIT watermark bersama penghapusannya, jadi
+	// penghapusan yang terjadi sebelum kueri event pasti sudah terlihat di watermark.
+	watermark, latest, err := b.outboxState(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	complete = lastID >= watermark && lastID <= latest
 	if max := b.maxReplay(); len(evs) > max {
 		evs, complete = evs[:max], false
 	}

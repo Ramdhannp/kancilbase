@@ -23,13 +23,12 @@ import (
 type fakeSMTP struct {
 	ln       net.Listener
 	tlsConf  *tls.Config
-	startTLS bool   // menawarkan STARTTLS
-	implicit bool   // TLS sejak awal
-	user     string // bila diisi, wajib AUTH PLAIN dengan pasangan ini
+	startTLS bool // menawarkan STARTTLS
+	implicit bool // TLS sejak awal
+	mu       sync.Mutex
+	user     string // bila diisi, wajib AUTH PLAIN dengan pasangan ini (dijaga mu; ubah lewat requireAuth)
 	pass     string
-
-	mu   sync.Mutex
-	msgs []fakeMsg
+	msgs     []fakeMsg
 }
 
 type fakeMsg struct {
@@ -73,13 +72,23 @@ func newFakeSMTP(t *testing.T, startTLS, implicit bool) (*fakeSMTP, Settings, *x
 	return f, Settings{AppURL: "https://app.contoh.id", Host: host, Port: p, TLS: mode, From: "no-reply@contoh.id", FromName: "KancilBase"}, pool
 }
 
+// requireAuth mewajibkan AUTH PLAIN dengan pasangan ini. Aman dipanggil saat server sudah berjalan.
+func (f *fakeSMTP) requireAuth(user, pass string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.user, f.pass = user, pass
+}
+
 func (f *fakeSMTP) serve(c net.Conn) {
 	defer c.Close()
+	f.mu.Lock()
+	user, pass := f.user, f.pass
+	f.mu.Unlock()
 	r, w := bufio.NewReader(c), c
 	say := func(s string) { _, _ = w.Write([]byte(s + "\r\n")) }
 	say("220 fake ESMTP")
 	var from, to string
-	authed := f.user == ""
+	authed := user == ""
 	secure := f.implicit
 	for {
 		line, err := r.ReadString('\n')
@@ -94,7 +103,7 @@ func (f *fakeSMTP) serve(c net.Conn) {
 			if f.startTLS && !secure {
 				say("250-STARTTLS")
 			}
-			if f.user != "" {
+			if user != "" {
 				say("250-AUTH PLAIN")
 			}
 			say("250 8BITMIME")
@@ -108,7 +117,7 @@ func (f *fakeSMTP) serve(c net.Conn) {
 			say = func(s string) { _, _ = w.Write([]byte(s + "\r\n")) }
 		case strings.HasPrefix(up, "AUTH PLAIN"):
 			raw, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(cmd[len("AUTH PLAIN"):]))
-			if string(raw) == "\x00"+f.user+"\x00"+f.pass {
+			if string(raw) == "\x00"+user+"\x00"+pass {
 				authed = true
 				say("235 ok")
 			} else {
@@ -158,7 +167,7 @@ func (f *fakeSMTP) messages() []fakeMsg {
 
 func TestSMTPSendPlainWithAuth(t *testing.T) {
 	f, st, _ := newFakeSMTP(t, false, false)
-	f.user, f.pass = "kancil", "rahasia"
+	f.requireAuth("kancil", "rahasia")
 	// PlainAuth menolak koneksi tanpa enkripsi kecuali ke localhost; 127.0.0.1 termasuk.
 	st.Host = "localhost"
 	m := &SMTP{Creds: Credentials{Username: "kancil", Password: "rahasia"}}
@@ -193,7 +202,7 @@ func TestSMTPSendPlainWithAuth(t *testing.T) {
 
 func TestSMTPAuthFailureHidesCredentials(t *testing.T) {
 	f, st, _ := newFakeSMTP(t, false, false)
-	f.user, f.pass = "kancil", "rahasia"
+	f.requireAuth("kancil", "rahasia")
 	st.Host = "localhost"
 	m := &SMTP{Creds: Credentials{Username: "kancil", Password: "salah-total"}}
 	err := m.Send(context.Background(), st, Message{To: "rani@contoh.id", Subject: "x", Text: "y"})

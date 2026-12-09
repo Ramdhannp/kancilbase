@@ -9,6 +9,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestMigrationPreview(t *testing.T) {
@@ -19,8 +20,11 @@ func TestMigrationPreview(t *testing.T) {
 	if _, err := svc.Create(ctx, "posts", "base", false); err != nil {
 		t.Fatal(err)
 	}
-	svc.AddField(ctx, "posts", schema.Field{Name: "title", Type: "text"}, false)
-	svc.AddField(ctx, "posts", schema.Field{Name: "views", Type: "number"}, false)
+	for _, f := range []schema.Field{{Name: "title", Type: "text"}, {Name: "views", Type: "number"}} {
+		if _, err := svc.AddField(ctx, "posts", f, false); err != nil {
+			t.Fatal(err)
+		}
+	}
 	migs := userMigrations(t, dir) // create, +title, +views
 
 	// Production sudah menjalankan dua file pertama dan punya data.
@@ -29,21 +33,25 @@ func TestMigrationPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
-		prod.Exec(ctx, `INSERT INTO posts (title) VALUES ('x')`)
+		mustExec(t, prod, ctx, `INSERT INTO posts (title) VALUES ('x')`)
 	}
 	// Dev lanjut: hapus views (destruktif) dan ubah rule.
-	svc.DeleteField(ctx, "posts", "views", false)
+	if _, err := svc.DeleteField(ctx, "posts", "views", false); err != nil {
+		t.Fatal(err)
+	}
 	pub := "@public"
-	svc.UpdateRules(ctx, "posts", schema.Rules{List: &pub}, collections.Actor{}, false)
+	if _, _, err := svc.UpdateRules(ctx, "posts", schema.Rules{List: &pub}, collections.Actor{}, false); err != nil {
+		t.Fatal(err)
+	}
 	migs = userMigrations(t, dir)
 
 	// Isi views di prod setelah file ke-3 diterapkan nanti: simulasikan dengan menerapkan dulu.
 	if _, err := migrate.Up(ctx, prod, migs[:3]); err != nil {
 		t.Fatal(err)
 	}
-	prod.Exec(ctx, `UPDATE posts SET views = 1 WHERE ctid IN (SELECT ctid FROM posts LIMIT 2)`)
+	mustExec(t, prod, ctx, `UPDATE posts SET views = 1 WHERE ctid IN (SELECT ctid FROM posts LIMIT 2)`)
 	// Rule di prod diubah langsung → konflik rule (hanya peringatan).
-	prod.Exec(ctx, `UPDATE _collections SET rules = jsonb_set(rules, '{view}', '"@public"') WHERE name = 'posts'`)
+	mustExec(t, prod, ctx, `UPDATE _collections SET rules = jsonb_set(rules, '{view}', '"@public"') WHERE name = 'posts'`)
 
 	before := snapshot(t, prod)
 	rep, err := migrate.Preview(ctx, prod, migs)
@@ -54,7 +62,9 @@ func TestMigrationPreview(t *testing.T) {
 		t.Fatal("preview changed the database")
 	}
 	var cols int
-	prod.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_name='posts' AND column_name='views'`).Scan(&cols)
+	if err := prod.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_name='posts' AND column_name='views'`).Scan(&cols); err != nil {
+		t.Fatal(err)
+	}
 	if cols != 1 {
 		t.Fatal("preview dropped the column")
 	}
@@ -114,9 +124,17 @@ func TestMigrationPreview(t *testing.T) {
 	}
 
 	// Konflik non-rule: fields di prod berbeda dari "before" file → danger.
-	prod.Exec(ctx, `UPDATE _collections SET fields = fields || '[{"name":"liar","type":"text"}]'::jsonb WHERE name = 'posts'`)
+	mustExec(t, prod, ctx, `UPDATE _collections SET fields = fields || '[{"name":"liar","type":"text"}]'::jsonb WHERE name = 'posts'`)
 	rep, _ = migrate.Preview(ctx, prod, migs)
 	if !rep.Blocked {
 		t.Errorf("fields conflict should block: %+v", rep.Files)
+	}
+}
+
+// mustExec menjalankan SQL penyiapan tes dan menggagalkan tes bila galat.
+func mustExec(t *testing.T, pool *pgxpool.Pool, ctx context.Context, sql string) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, sql); err != nil {
+		t.Fatal(err)
 	}
 }

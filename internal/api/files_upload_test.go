@@ -81,7 +81,6 @@ func (e *filesEnv) addCollection(name string, field map[string]any, rule string)
 
 type upload struct {
 	query    string
-	headers  map[string]string
 	filename string
 	ctype    string // Content-Type part (diabaikan server)
 	content  []byte

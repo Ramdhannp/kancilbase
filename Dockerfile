@@ -11,7 +11,7 @@ COPY ui/ ./
 RUN npm run build
 
 # 2) Binary Go statis (tanpa cgo), jadi bisa jalan di image runtime minimal.
-FROM golang:1.24-alpine AS build
+FROM golang:1.25-alpine AS build
 WORKDIR /src
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 COPY go.mod go.sum ./

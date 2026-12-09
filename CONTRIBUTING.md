@@ -28,7 +28,7 @@ feat/* atau fix/*  →  develop  →  main
 
 ## Menyiapkan lingkungan
 
-Dibutuhkan Go 1.24+, Node.js 22+, dan PostgreSQL 14 atau lebih baru untuk tes.
+Dibutuhkan Go 1.25+, Node.js 22+, dan PostgreSQL 14 atau lebih baru untuk tes.
 
 ```bash
 git clone https://github.com/Ramdhannp/kancilbase.git
@@ -51,7 +51,8 @@ docker run -d --name kancil-test-pg -p 5432:5432 -e POSTGRES_PASSWORD=test postg
 export KANCIL_TEST_DATABASE_URL='postgres://postgres:test@localhost:5432/postgres?sslmode=disable'
 gofmt -l .        # harus tidak mencetak apa pun
 go vet ./...
-go test ./...
+golangci-lint run ./...   # v2.5.0, konfigurasi di .golangci.yml
+go test -race ./...
 ```
 
 Tanpa Docker, pasang PostgreSQL 14+ sendiri dan arahkan `KANCIL_TEST_DATABASE_URL` ke sana.

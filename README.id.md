@@ -64,7 +64,7 @@ Rincian: [docs/docker.md](docs/docker.md).
 
 ### Jalur B: `kancil dev`
 
-Butuh Go 1.24+ dan Node.js 22+ untuk membangun dari sumber (binary siap pakai hadir bersama `v0.5.0`).
+Butuh Go 1.25+ dan Node.js 22+ untuk membangun dari sumber (binary siap pakai hadir bersama `v0.5.0`).
 
 ```bash
 git clone https://github.com/Ramdhannp/kancilbase.git

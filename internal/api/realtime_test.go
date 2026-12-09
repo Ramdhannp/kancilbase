@@ -33,9 +33,15 @@ func startRealtime(e *testEnv) *realtime.Broker {
 }
 
 func startRealtimeAs(e *testEnv, instance string) *realtime.Broker {
+	return startRealtimeHeartbeat(e, instance, 150*time.Millisecond)
+}
+
+// startRealtimeHeartbeat seperti startRealtimeAs dengan heartbeat tertentu. Heartbeat harus
+// ditetapkan sebelum Run: Broker membacanya dari goroutine-nya sendiri.
+func startRealtimeHeartbeat(e *testEnv, instance string, heartbeat time.Duration) *realtime.Broker {
 	e.t.Helper()
 	b := e.api.NewRealtimeBroker()
-	b.Heartbeat = 150 * time.Millisecond
+	b.Heartbeat = heartbeat
 	b.MaxTopics = 3
 	b.Instance = instance
 	ctx, cancel := context.WithCancel(context.Background())

@@ -173,7 +173,9 @@ func TestServeLifecycle(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(env["_WD"], "kb_hooks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(filepath.Join(env["_WD"], "kb_hooks", "halo.js"), []byte(`routerAdd("GET", "/api/halo", (e) => ({ ok: true }));`), 0o644)
+	if err := os.WriteFile(filepath.Join(env["_WD"], "kb_hooks", "halo.js"), []byte(`routerAdd("GET", "/api/halo", (e) => ({ ok: true }));`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan result, 1)
 	go func() { done <- runCtx(t, ctx, env, "", "serve", "--http", addr) }()
@@ -301,10 +303,16 @@ func TestDevStartsLocalPostgres(t *testing.T) {
 	dsn := env["DATABASE_URL"]
 	delete(env, "DATABASE_URL")
 	wd := env["_WD"]
-	os.WriteFile(filepath.Join(wd, ".gitignore"), []byte("node_modules/\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(wd, ".gitignore"), []byte("node_modules/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// File migrasi tertunda (mis. setelah git pull) dijalankan otomatis oleh kancil dev.
-	os.MkdirAll(filepath.Join(wd, "migrations"), 0o755)
-	os.WriteFile(filepath.Join(wd, "migrations", "20260101000000_devnotes.sql"), []byte("CREATE TABLE devnotes (id int);\n"), 0o644)
+	if err := os.MkdirAll(filepath.Join(wd, "migrations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wd, "migrations", "20260101000000_devnotes.sql"), []byte("CREATE TABLE devnotes (id int);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	var got devpg.Options
 	stopped := false

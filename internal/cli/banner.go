@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/auth"
+	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 )
 
@@ -21,8 +22,9 @@ type startupInfo struct {
 	Env      string
 	BaseURL  string // tanpa garis miring di akhir
 	Postgres string // "" = DATABASE_URL; selain itu keterangan Postgres lokal
-	// NeedsSetup: belum ada superuser.
+	// NeedsSetup: belum ada superuser. SetupToken: KANCIL_SETUP_TOKEN diatur (halaman setup meminta token).
 	NeedsSetup bool
+	SetupToken bool
 	// MigrationsDir dan Pending (-1 = tidak diketahui).
 	MigrationsDir string
 	Pending       int
@@ -44,6 +46,12 @@ func baseURL(publicURL string, addr net.Addr) string {
 	return "http://" + displayAddr(addr)
 }
 
+// setupUnprotected: production tanpa superuser dan tanpa token setup, jadi siapa pun yang tiba di
+// halaman setup lebih dulu mengambil alih instance.
+func (s startupInfo) setupUnprotected() bool {
+	return s.NeedsSetup && s.Env == config.EnvProduction && !s.SetupToken
+}
+
 func printStartup(w io.Writer, s startupInfo) {
 	name := "KancilBase " + s.Version
 	if s.Version == "" || s.Version == "dev" {
@@ -53,7 +61,17 @@ func printStartup(w io.Writer, s startupInfo) {
 	fmt.Fprintf(w, "  Admin UI   %s/_/\n", s.BaseURL)
 	fmt.Fprintf(w, "  REST API   %s/api/\n", s.BaseURL)
 	fmt.Fprintf(w, "  Health     %s/api/health\n", s.BaseURL)
-	if s.NeedsSetup {
+	switch {
+	case s.setupUnprotected():
+		fmt.Fprintln(w, "\n  ⚠ PERINGATAN: instance production ini belum punya superuser dan KANCIL_SETUP_TOKEN tidak diatur.")
+		fmt.Fprintf(w, "    Siapa pun yang membuka %s/_/ lebih dulu bisa membuat superuser dan mengambil alih instance.\n", s.BaseURL)
+		fmt.Fprintln(w, "    Buat superuser lewat CLI sebelum instance ini bisa diakses dari jaringan:")
+		fmt.Fprintln(w, "      kancil superuser create --email admin@contoh.id")
+		fmt.Fprintf(w, "    atau setel %s (minimal %d karakter acak) agar halaman setup meminta token itu.\n", EnvSetupToken, MinSetupTokenLen)
+	case s.NeedsSetup && s.SetupToken:
+		fmt.Fprintf(w, "\n  Belum ada superuser. Buka %s/_/ dan isi token setup (%s),\n", s.BaseURL, EnvSetupToken)
+		fmt.Fprintln(w, "  atau jalankan: kancil superuser create --email admin@contoh.id")
+	case s.NeedsSetup:
 		fmt.Fprintf(w, "\n  Belum ada superuser. Buka %s/_/ untuk membuatnya,\n", s.BaseURL)
 		fmt.Fprintln(w, "  atau jalankan: kancil superuser create --email admin@contoh.id")
 	}

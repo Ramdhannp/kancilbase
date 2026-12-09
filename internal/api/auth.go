@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strconv"
@@ -422,14 +424,50 @@ func (s *Server) setupStatus(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"needsSetup": !exists})
+	writeJSON(w, http.StatusOK, map[string]any{"needsSetup": !exists, "setupTokenRequired": !exists && s.SetupToken != ""})
 }
 
-// POST /api/admin/setup  { email, password, confirm }
+// SetupTokenHeader header untuk KANCIL_SETUP_TOKEN pada POST /api/admin/setup.
+const SetupTokenHeader = "X-Kancil-Setup-Token"
+
+// setupTokenOK memeriksa token setup (constant-time). Token salah dicatat di limiter per IP supaya
+// tidak bisa ditebak; true bila tidak ada token yang diwajibkan atau token cocok. Bila false,
+// respons sudah ditulis.
+func (s *Server) setupTokenOK(w http.ResponseWriter, r *http.Request, bodyToken string) bool {
+	if s.SetupToken == "" {
+		return true
+	}
+	lim, key, now := s.ipLimiter(), "setup|"+clientIP(r), time.Now()
+	if ok, retry := lim.Allow(key, now); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		writeError(w, http.StatusTooManyRequests, "Terlalu banyak percobaan token setup. Coba lagi dalam "+strconv.Itoa(retry)+" detik.",
+			map[string]any{"code": "setup_token_rate_limited", "retryAfter": retry})
+		return false
+	}
+	got := r.Header.Get(SetupTokenHeader)
+	if got == "" {
+		got = bodyToken
+	}
+	if got == "" {
+		writeError(w, http.StatusForbidden, "Setup instance ini butuh token setup (KANCIL_SETUP_TOKEN).", map[string]any{"code": "setup_token_required"})
+		return false
+	}
+	a, b := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(s.SetupToken))
+	if subtle.ConstantTimeCompare(a[:], b[:]) != 1 {
+		lim.Fail(key, now)
+		s.logger().Warn("token setup salah", "ip", clientIP(r))
+		writeError(w, http.StatusForbidden, "Token setup salah.", map[string]any{"code": "setup_token_invalid"})
+		return false
+	}
+	return true
+}
+
+// POST /api/admin/setup  { email, password, confirm, setupToken? }
 //
 // Membuat superuser pertama lalu langsung login (respons sama dengan auth-with-password).
 // Hanya berlaku sekali: begitu ada superuser (dari halaman ini atau `kancil superuser create`),
-// endpoint ini menjawab 403 untuk selamanya.
+// endpoint ini menjawab 403 untuk selamanya. Bila KANCIL_SETUP_TOKEN diatur, token itu wajib
+// (header X-Kancil-Setup-Token atau field setupToken); diperiksa sebelum isian lain.
 func (s *Server) setupSuperuser(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if exists, err := auth.HasSuperuser(ctx, s.Pool); err != nil {
@@ -440,12 +478,16 @@ func (s *Server) setupSuperuser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Email    string  `json:"email"`
-		Password string  `json:"password"`
-		Confirm  *string `json:"confirm"`
+		Email      string  `json:"email"`
+		Password   string  `json:"password"`
+		Confirm    *string `json:"confirm"`
+		SetupToken string  `json:"setupToken"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		s.handleError(w, r, err)
+		return
+	}
+	if !s.setupTokenOK(w, r, body.SetupToken) {
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(body.Email))

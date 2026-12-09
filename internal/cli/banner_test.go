@@ -58,3 +58,51 @@ func TestPrintStartup(t *testing.T) {
 		t.Errorf("production:\n%s", out)
 	}
 }
+
+func TestPrintStartupSetupWarning(t *testing.T) {
+	render := func(si startupInfo) string {
+		var b strings.Builder
+		si.Version, si.BaseURL = "v1", "https://api.contoh.id"
+		printStartup(&b, si)
+		return b.String()
+	}
+	// Production, tanpa superuser, tanpa token: peringatan tegas berisi cara memakai CLI.
+	si := startupInfo{Env: "production", NeedsSetup: true}
+	out := render(si)
+	for _, want := range []string{"PERINGATAN", "KANCIL_SETUP_TOKEN", "mengambil alih", "kancil superuser create --email"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("tanpa %q:\n%s", want, out)
+		}
+	}
+	if !si.setupUnprotected() {
+		t.Error("harus dianggap tidak terlindungi")
+	}
+	// Dengan token, di dev, atau setelah ada superuser: tidak ada peringatan.
+	for name, si := range map[string]startupInfo{
+		"token":     {Env: "production", NeedsSetup: true, SetupToken: true},
+		"dev":       {Env: "dev", NeedsSetup: true},
+		"superuser": {Env: "production", NeedsSetup: false},
+	} {
+		if out := render(si); strings.Contains(out, "PERINGATAN") || si.setupUnprotected() {
+			t.Errorf("%s: peringatan tak semestinya:\n%s", name, out)
+		}
+	}
+	if out := render(startupInfo{Env: "production", NeedsSetup: true, SetupToken: true}); !strings.Contains(out, "token setup") {
+		t.Errorf("petunjuk token:\n%s", out)
+	}
+}
+
+func TestSetupTokenEnv(t *testing.T) {
+	for token, wantErr := range map[string]bool{"": false, "pendek": true, "0123456789abcdef": false} {
+		a := &App{Getenv: func(k string) (string, bool) {
+			if k == EnvSetupToken && token != "" {
+				return token, true
+			}
+			return "", false
+		}}
+		got, err := a.setupToken()
+		if (err != nil) != wantErr || (err == nil && got != token) {
+			t.Errorf("token %q: %q, %v", token, got, err)
+		}
+	}
+}

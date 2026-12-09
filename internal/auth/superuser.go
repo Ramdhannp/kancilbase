@@ -12,8 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// SuperuserMinPassword panjang minimum password superuser (lebih ketat dari pengguna biasa).
-const SuperuserMinPassword = 10
+// SuperuserMinPassword sama dengan MinPasswordLen: pengguna biasa dan superuser memakai satu
+// kebijakan password (PasswordIssues).
+const SuperuserMinPassword = MinPasswordLen
 
 // ErrSetupDone superuser pertama sudah ada: halaman setup mati.
 var ErrSetupDone = errors.New("Setup sudah selesai: superuser pertama sudah ada. Silakan masuk.")
@@ -25,26 +26,6 @@ var emailRe = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 
 // ValidEmail format email sederhana (satu @, ada titik di domain, tanpa spasi).
 func ValidEmail(email string) bool { return len(email) <= 254 && emailRe.MatchString(email) }
-
-// PasswordIssues alasan password superuser ditolak (kosong = boleh). Sama dengan pemeriksaan di
-// admin UI (lib/auth.ts checkPassword) supaya pesan di form dan server tidak berbeda.
-func PasswordIssues(password, email string) []string {
-	var issues []string
-	if len([]rune(password)) < SuperuserMinPassword {
-		issues = append(issues, "Minimal 10 karakter.")
-	}
-	if len(password) > MaxPasswordBytes {
-		issues = append(issues, "Password terlalu panjang.")
-	}
-	local, _, _ := strings.Cut(email, "@")
-	if local = strings.ToLower(local); len(local) >= 3 && strings.Contains(strings.ToLower(password), local) {
-		issues = append(issues, "Jangan memakai bagian dari email.")
-	}
-	if r := []rune(password); len(r) > 1 && strings.Count(password, string(r[0])) == len(r) {
-		issues = append(issues, "Jangan satu karakter berulang.")
-	}
-	return issues
-}
 
 // superuserLock kunci advisory bersama untuk semua pembuatan superuser (halaman setup dan CLI),
 // supaya dua permintaan setup bersamaan tidak sama-sama lolos pemeriksaan "belum ada superuser".

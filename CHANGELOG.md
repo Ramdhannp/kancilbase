@@ -49,8 +49,11 @@ backend, admin UI tersambung ke API, benchmark, JS SDK, situs dokumentasi, dan p
 ### Diubah
 - Format respons error diseragamkan untuk 404/405, 413, body ganda, dan panic; respons membuang rahasia internal dan menambahkan header keamanan.
 
+- **Breaking:** panjang minimal password naik dari 8 menjadi 10 karakter, berlaku sama untuk pengguna dan superuser (pendaftaran, setup, ganti, dan reset). Password yang sudah tersimpan tetap bisa masuk; yang baru ditolak bila kurang dari 10 karakter, mengandung email, atau ada di daftar password umum (P3-B11).
+
 ### Keamanan
 - Rahasia internal disaring dari respons dan log; batas laju login per IP.
+- `KANCIL_SETUP_TOKEN` (opsional, minimal 16 karakter) melindungi `POST /api/admin/setup`; startup production tanpa superuser dan tanpa token mencetak peringatan. Superuser mengganti password/email sendiri lewat `PATCH /api/admin/me` (P3-B11).
 - Rule `view` yang membaca field `hidden` hanya berlaku untuk superuser; nilai field `hidden` dibuang dari outbox saat skema berubah.
 
 ### Diketahui

@@ -416,9 +416,12 @@ func TestRealtimeReplayLastEventID(t *testing.T) {
 	one.none()
 
 	// Event lama sudah dibersihkan (TTL): klien diberi tahu untuk memuat ulang.
-	if _, err := e.pool.Exec(context.Background(), `DELETE FROM _realtime_outbox WHERE id <= $1`, last.ID); err != nil {
+	// Dibersihkan sampai event pertama setelah last: klien di last.ID kehilangan satu event.
+	var firstAfter int64
+	if err := e.pool.QueryRow(context.Background(), `SELECT min(id) FROM _realtime_outbox WHERE id > $1`, last.ID).Scan(&firstAfter); err != nil {
 		t.Fatal(err)
 	}
+	purgeOutbox(t, e, firstAfter)
 	stale := e.sse("posts", map[string]string{"Last-Event-ID": strconv.FormatInt(last.ID, 10)})
 	var events []string
 	for {

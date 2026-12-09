@@ -487,7 +487,7 @@ func convert(f schema.Field, v any) (any, string) {
 }
 
 // prepare memvalidasi body dan menghasilkan kolom → nilai. create=true mewajibkan field required.
-func prepare(c *schema.Collection, body map[string]any, create, superuser bool) (map[string]any, FieldErrors) {
+func prepare(c *schema.Collection, body map[string]any, create, superuser bool, knownEmail string) (map[string]any, FieldErrors) {
 	errs := FieldErrors{}
 	values := map[string]any{}
 	known := map[string]bool{}
@@ -532,8 +532,14 @@ func prepare(c *schema.Collection, body map[string]any, create, superuser bool) 
 		if create && !hasPw {
 			errs["password"] = "Password wajib diisi."
 		} else if hasPw {
-			if len(pw) < auth.MinPasswordLen {
-				errs["password"] = fmt.Sprintf("Password minimal %d karakter.", auth.MinPasswordLen)
+			// Kebijakan yang sama dengan superuser; email dari body, atau email record saat ini
+			// (knownEmail) bila body tidak mengubah email.
+			email := knownEmail
+			if e, ok := body["email"].(string); ok {
+				email = e
+			}
+			if issues := auth.PasswordIssues(pw, email); len(issues) > 0 {
+				errs["password"] = strings.Join(issues, " ")
 			} else if confirm, ok := body["passwordConfirm"]; ok && confirm != pw {
 				errs["passwordConfirm"] = "Konfirmasi password tidak sama."
 			} else {
@@ -589,7 +595,7 @@ func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[str
 	if check.none() {
 		return nil, ErrForbidden
 	}
-	values, errs := prepare(c, body, true, superuser)
+	values, errs := prepare(c, body, true, superuser, "")
 	if errs != nil {
 		return nil, errs
 	}
@@ -602,7 +608,7 @@ func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[str
 			if err := s.Hooks.RunBefore(ctx, ev); err != nil {
 				return nil, err
 			}
-			v, errs := prepare(c, ev.Record, true, true)
+			v, errs := prepare(c, ev.Record, true, true, "")
 			if errs != nil {
 				return nil, errs
 			}
@@ -680,7 +686,7 @@ func (s *Service) SimulateCreate(ctx context.Context, c *schema.Collection, body
 	if check.none() {
 		return nil, ErrForbidden
 	}
-	values, errs := prepare(c, body, true, superuser)
+	values, errs := prepare(c, body, true, superuser, "")
 	if errs != nil {
 		return nil, errs
 	}
@@ -800,7 +806,13 @@ func (s *Service) update(ctx context.Context, c *schema.Collection, id string, b
 	if !IsUUID(id) || check.none() {
 		return nil, ErrNotFound
 	}
-	values, errs := prepare(c, body, false, superuser)
+	var knownEmail string
+	if _, hasPw := body["password"]; hasPw && c.Type == schema.TypeAuth {
+		// Email saat ini dipakai pemeriksaan "password mengandung email"; baris yang tidak ada
+		// dibiarkan jatuh ke ErrNotFound di UPDATE.
+		_ = s.Pool.QueryRow(ctx, `SELECT email FROM `+schema.Ident(c.Name)+` WHERE id = $1`, id).Scan(&knownEmail)
+	}
+	values, errs := prepare(c, body, false, superuser, knownEmail)
 	if errs != nil {
 		return nil, errs
 	}
@@ -825,7 +837,7 @@ func (s *Service) update(ctx context.Context, c *schema.Collection, id string, b
 			if err := s.Hooks.RunBefore(ctx, ev); err != nil {
 				return err
 			}
-			v, errs := prepare(c, changedFields(body, row, ev.Record), false, true)
+			v, errs := prepare(c, changedFields(body, row, ev.Record), false, true, knownEmail)
 			if errs != nil {
 				return errs
 			}

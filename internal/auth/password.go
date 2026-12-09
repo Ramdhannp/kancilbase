@@ -22,8 +22,8 @@ const (
 	saltLen      = 16
 )
 
-// MinPasswordLen adalah panjang password minimum.
-const MinPasswordLen = 8
+// MinPasswordLen adalah panjang password minimum (karakter) untuk pengguna dan superuser.
+const MinPasswordLen = 10
 
 var b64 = base64.RawStdEncoding
 

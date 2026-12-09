@@ -99,6 +99,10 @@ type Server struct {
 	// TestMailLimiter pembatas tombol "kirim email tes" (nil = 1 per 10 detik per IP).
 	TestMailLimiter *auth.LoginLimiter
 	testLimiterOnce sync.Once
+	// SetupToken (KANCIL_SETUP_TOKEN): bila diisi, POST /api/admin/setup wajib membawanya di header
+	// X-Kancil-Setup-Token (atau field setupToken di body). Kosong = setup terbuka selama belum
+	// ada superuser. Tidak pernah dikirim ke klien; GET /api/admin/setup hanya melaporkan apakah wajib.
+	SetupToken string
 	// Version versi build yang ditampilkan di overview admin (kosong = "dev").
 	Version string
 	// StartedAt waktu server mulai (nol = saat pertama dibutuhkan).
@@ -201,6 +205,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/settings/email", s.getEmailSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/email", s.updateEmailSettings)
 	admin.HandleFunc("POST /api/admin/settings/email/test", s.sendTestEmail)
+	admin.HandleFunc("PATCH /api/admin/me", s.updateMe)
 	admin.HandleFunc("GET /api/admin/superusers", s.listSuperusers)
 	admin.HandleFunc("POST /api/admin/superusers", s.createSuperuser)
 	admin.HandleFunc("DELETE /api/admin/superusers/{id}", s.deleteSuperuser)

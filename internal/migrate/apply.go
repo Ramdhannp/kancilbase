@@ -161,6 +161,17 @@ func ApplyMetadata(ctx context.Context, tx pgx.Tx, meta []MetaChange) error {
 					return fmt.Errorf("metadata update %s: %w", m.Collection, err)
 				}
 			}
+			// Opsi public field file berlaku untuk berkas yang sudah ada: samakan di transaksi migrasi ini.
+			for _, f := range a.Fields {
+				if f.Type != schema.FieldFile {
+					continue
+				}
+				if _, err := tx.Exec(ctx, `UPDATE _files SET is_public = $3
+					WHERE target_collection = $1 AND target_field = $2 AND status IN ('pending', 'attached') AND is_public <> $3`,
+					newName, f.Name, f.Public); err != nil {
+					return fmt.Errorf("metadata update %s: %w", m.Collection, err)
+				}
+			}
 		case OpDelete:
 			tag, err := tx.Exec(ctx, `DELETE FROM _collections WHERE id::text = $1`, m.ID)
 			if err == nil && tag.RowsAffected() == 0 {

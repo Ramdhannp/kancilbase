@@ -16,7 +16,7 @@ concurrency:
 env:
   # Rilis patch terbaru dari seri di go.mod, supaya govulncheck tidak menandai celah stdlib
   # yang sudah ditambal di patch yang lebih baru.
-  GO_VERSION: "1.24"
+  GO_VERSION: "1.25"
   GOLANGCI_LINT_VERSION: v2.5.0
   GOVULNCHECK_VERSION: v1.10.0
 

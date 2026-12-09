@@ -15,6 +15,11 @@ only dependency. No extra services to run.
 > **Status:** pre-release. The road to `v0.5.0` (production-ready) is tracked in
 > [`docs/plans/plan-3.md`](docs/plans/plan-3.md) and the issues labelled `plan-3`. Until that
 > release, do not rely on KancilBase for production workloads.
+>
+> The admin UI at `/_/` is still a **preview with mock data**: a fresh install shows a mock login,
+> not the setup page, and changes made in it never reach the database. Manage collections,
+> rules, and records through the REST API (and the `kancil` CLI) until phase C of plan 3 connects
+> the UI.
 
 <!-- TODO(P3-F5): add the demo GIF here once examples/notes exists. -->
 <p align="center"><em>Demo GIF coming soon.</em></p>
@@ -31,7 +36,7 @@ only dependency. No extra services to run.
 | JS hooks | `kb_hooks/` with before/after record hooks, `routerAdd`, `cronAdd`; TypeScript via embedded esbuild, hot reload in dev. |
 | Realtime | Server-Sent Events with an outbox, `LISTEN/NOTIFY`, replay with `Last-Event-ID`, and rule-checked fan-out. Hidden fields never leave the server. |
 | Plugins | Compiled-in Go plugins (hooks, routes, jobs) with official Midtrans, Xendit, and WhatsApp OTP plugins. |
-| Admin UI | React admin panel embedded in the binary and served at `/_/`. |
+| Admin UI | React admin panel embedded in the binary and served at `/_/` (preview, mock data until plan 3 phase C). |
 
 Features by release are listed in [CHANGELOG.md](CHANGELOG.md).
 
@@ -49,7 +54,8 @@ docker compose up
 ```
 
 This starts PostgreSQL, applies migrations, and serves KancilBase at <http://localhost:8090>.
-Create the first superuser from the setup page in the admin UI (`/_/`), or from the terminal:
+Create the first superuser from the terminal (the admin UI setup page becomes available once
+the UI is connected to the API, plan 3 phase C):
 
 ```bash
 docker compose exec kancil kancil superuser create --email admin@example.com
@@ -70,9 +76,23 @@ go run ./cmd/kancil dev
 
 With `DATABASE_URL` empty, `kancil dev` downloads a local PostgreSQL 16 once into
 `~/.kancilbase/` (internet required on first run), keeps project data in `./kb_data`, applies
-pending migrations, and prints the admin UI and API addresses. Open <http://localhost:8090>.
-In dev mode, schema changes made in the admin UI are written as files to `./migrations`, and
-JS hooks in `./kb_hooks` reload automatically.
+pending migrations, and prints the admin UI and API addresses.
+
+Create the first superuser while the server is running. The local PostgreSQL's connection URL is
+not printed, so use the one-time setup endpoint (it answers `403` once a superuser exists):
+
+```bash
+curl -X POST http://localhost:8090/api/admin/setup \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"choose-a-strong-password"}'
+```
+
+The response contains a token to use as `Authorization: Bearer <token>` on `/api/admin/*`.
+(If you run `kancil dev` with your own `DATABASE_URL`, `kancil superuser create --email …` works too.)
+
+In dev mode, schema changes made through the admin API (`/api/admin/collections`) are written
+as files to `./migrations`, and JS hooks in `./kb_hooks` reload automatically. Changes made in the
+preview admin UI do not do this yet.
 
 Run `kancil --help` or `kancil <command> --help` for all commands and flags.
 

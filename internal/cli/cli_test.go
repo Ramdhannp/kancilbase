@@ -231,6 +231,7 @@ func TestOptionValidation(t *testing.T) {
 		{"interval housekeeping negatif", db, []string{"serve", "--housekeeping-interval", "-5m"}, "--housekeeping-interval"},
 		{"interval housekeeping bukan durasi", db, []string{"serve", "--housekeeping-interval", "cepat"}, "housekeeping-interval"},
 		{"env interval housekeeping salah", map[string]string{"DATABASE_URL": db["DATABASE_URL"], "KANCIL_HOUSEKEEPING_INTERVAL": "10"}, []string{"serve"}, "KANCIL_HOUSEKEEPING_INTERVAL"},
+		{"ttl outbox negatif", db, []string{"serve", "--realtime-outbox-ttl", "-1m"}, "--realtime-outbox-ttl"},
 		{"data dir kosong", nil, []string{"dev", "--data-dir", " "}, "--data-dir"},
 		{"subperintah mirip", nil, []string{"migrate", "stat"}, `maksudnya "status"`},
 		{"superuser salah ketik", nil, []string{"superuser", "craete"}, `maksudnya "create"`},

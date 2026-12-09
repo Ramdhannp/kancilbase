@@ -58,6 +58,9 @@ type serverFlags struct {
 	rtAnonMax, rtAnonPerIP, rtMaxTopics int
 	// housekeepingInterval jarak putaran pembersihan tabel sistem (0 = bawaan 10 menit).
 	housekeepingInterval time.Duration
+	// realtimeOutboxTTL umur baris _realtime_outbox sebelum dibersihkan; juga jendela replay Last-Event-ID
+	// (0 = bawaan 5 menit).
+	realtimeOutboxTTL time.Duration
 	// envErrs kesalahan nilai environment yang baru bisa dilaporkan setelah flag di-parse.
 	envErrs []error
 }
@@ -86,6 +89,7 @@ func (a *App) registerServerFlags(fs *flag.FlagSet, f *serverFlags) {
 	fs.IntVar(&f.rtMaxTopics, "realtime-max-topics", envInt(a.env("KANCIL_REALTIME_MAX_TOPICS")), "batas topik langganan realtime per koneksi (bawaan: KANCIL_REALTIME_MAX_TOPICS, lalu 25; negatif = tanpa batas)")
 	fs.IntVar(&f.rtAnonPerIP, "realtime-anon-per-ip", envInt(a.env("KANCIL_REALTIME_ANON_PER_IP")), "batas koneksi realtime tanpa login per alamat (bawaan: KANCIL_REALTIME_ANON_PER_IP, lalu 20; naikkan di belakang proxy yang tidak meneruskan alamat klien; negatif = tanpa batas)")
 	fs.DurationVar(&f.housekeepingInterval, "housekeeping-interval", f.envDuration("KANCIL_HOUSEKEEPING_INTERVAL", a.env("KANCIL_HOUSEKEEPING_INTERVAL")), "jarak pembersihan berkala sesi, token, dan tabel sistem lain (bawaan: KANCIL_HOUSEKEEPING_INTERVAL, lalu 10m)")
+	fs.DurationVar(&f.realtimeOutboxTTL, "realtime-outbox-ttl", f.envDuration("KANCIL_REALTIME_OUTBOX_TTL", a.env("KANCIL_REALTIME_OUTBOX_TTL")), "umur event realtime di outbox sebelum dibersihkan, sekaligus jendela replay Last-Event-ID (bawaan: KANCIL_REALTIME_OUTBOX_TTL, lalu 5m)")
 	fs.StringVar(&f.publicURL, "public-url", a.env("KANCIL_PUBLIC_URL"), "URL publik server, untuk callback OAuth2 dan contoh API (bawaan: KANCIL_PUBLIC_URL)")
 }
 
@@ -123,6 +127,9 @@ func (a *App) validateServerFlags(fs *flag.FlagSet, f serverFlags) error {
 	}
 	if f.housekeepingInterval < 0 {
 		return usagef("--housekeeping-interval %s tidak boleh negatif", f.housekeepingInterval)
+	}
+	if f.realtimeOutboxTTL < 0 {
+		return usagef("--realtime-outbox-ttl %s tidak boleh negatif", f.realtimeOutboxTTL)
 	}
 	if err := validateHTTPAddr(f.http); err != nil {
 		return err
@@ -237,7 +244,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	hkDone := make(chan struct{})
 	go func() {
 		defer close(hkDone)
-		(&housekeeping.Housekeeper{Pool: pool, Interval: f.housekeepingInterval, Logger: log}).Run(runCtx)
+		(&housekeeping.Housekeeper{Pool: pool, Interval: f.housekeepingInterval, OutboxTTL: f.realtimeOutboxTTL, Logger: log}).Run(runCtx)
 	}()
 	defer func() { cancel(); <-hkDone }()
 	// Job terjadwal milik plugin berjalan walau folder kb_hooks tidak ada; tanpa plugin aktif yang

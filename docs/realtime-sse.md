@@ -83,10 +83,12 @@ sama memulihkan langganan tanpa langkah tambahan. Yang membuatnya mulus:
   yang terlewat dari `_realtime_outbox`, urut id, hanya yang cocok dengan topik dan lolos rule `view`
   **saat ini** (bukan saat event terjadi), bertanda `"replay": true`, lalu lanjut live tanpa duplikat.
   Outbox ada di Postgres, jadi replay tetap bekerja setelah server restart atau pindah instance.
-- **`reset`** (`reason: replay_incomplete`) bila replay tidak bisa lengkap: baris `Last-Event-ID` sudah
-  dibersihkan (TTL), id-nya tidak dikenal server (mis. outbox dipulihkan dari cadangan), atau yang
-  terlewat lebih dari 1000 event (batas replay; 1000 pertama tetap dikirim). Klien memuat ulang datanya.
-  Setelah batas terlewati, menyambung lagi dari id terakhir yang diterima mengantar sisanya.
+- **`reset`** (`reason: replay_incomplete`) bila replay tidak bisa lengkap: `Last-Event-ID` lebih lama
+  dari **watermark pembersihan** (event setelahnya sudah dibersihkan, lihat di bawah), id-nya belum
+  pernah diberikan server (mis. outbox dipulihkan dari cadangan), atau yang terlewat lebih dari 1000
+  event (batas replay; 1000 pertama tetap dikirim). Klien memuat ulang datanya. Event yang masih ada
+  tetap dikirim sebelum `reset`. Setelah batas terlewati, menyambung lagi dari id terakhir yang
+  diterima mengantar sisanya.
 - **`disconnect`** memberi alasan sebelum stream ditutup (`shutdown` saat server berhenti, `slow`,
   `token_expired`, `session_revoked`, `record_deleted`).
 
@@ -103,6 +105,24 @@ Hal yang harus diurus klien:
   saat koneksi putus tidak ikut di-replay (replay memakai `id > Last-Event-ID`); jendela ini sempit dan
   `reset` tidak mencakupnya. Aplikasi yang tidak boleh melewatkan satu event pun sebaiknya memuat ulang
   datanya setelah tiap sambung ulang.
+
+## Retensi outbox dan watermark
+
+Baris `_realtime_outbox` dibersihkan oleh job housekeeping (berjalan di `kancil serve`/`dev`, satu
+instance per putaran lewat kunci advisory) bila lebih tua dari **TTL 5 menit**, per batch 1.000 baris.
+Itu juga jendela replay: klien yang terputus lebih lama dari TTL menerima `reset`.
+
+| Setelan | Bawaan | Keterangan |
+|---|---|---|
+| `--realtime-outbox-ttl` / `KANCIL_REALTIME_OUTBOX_TTL` | `5m` | Umur baris outbox (durasi Go: `90s`, `10m`). Naikkan bila klien sering terputus lama. |
+| `--housekeeping-interval` / `KANCIL_HOUSEKEEPING_INTERVAL` | `10m` | Jarak antar putaran housekeeping. Jendela replay sebenarnya = TTL sampai TTL + interval. |
+
+Setiap batch pembersihan menaikkan **watermark** (`_settings`, kunci `realtime.outbox_purged_through`,
+id outbox tertinggi yang pernah dihapus) di transaksi yang sama dengan penghapusannya. Replay
+dinyatakan lengkap bila `Last-Event-ID` ≥ watermark (semua event setelahnya masih ada) dan ≤ id
+tertinggi yang pernah dikeluarkan sequence outbox. Karena itu klien yang id terakhirnya tepat di
+watermark, atau lebih baru, tetap di-replay penuh walau barisnya sendiri sudah dibersihkan, sedangkan
+klien dengan id sebelum watermark menerima `reset`.
 
 ## Batas topik per koneksi
 

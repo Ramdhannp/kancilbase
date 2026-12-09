@@ -312,7 +312,7 @@ const ReapEvery = 5
 const DefaultStaleAfter = 5 * time.Minute
 
 // staleReason isi kolom error untuk job yang pemrosesnya mati di tengah jalan.
-const staleReason = "instance berhenti saat job berjalan (tidak ada kunci aktif)"
+const staleReason = "abandoned: instance berhenti saat job berjalan (tidak ada kunci aktif)"
 
 func (s *Scheduler) reapLogged(ctx context.Context) {
 	n, err := s.ReapStale(ctx)
@@ -336,8 +336,15 @@ func (s *Scheduler) ReapStale(ctx context.Context) (int, error) {
 	if after <= 0 {
 		after = DefaultStaleAfter
 	}
+	return ReapStaleRuns(ctx, s.Pool, s.now().Add(-after))
+}
+
+// ReapStaleRuns isi ReapStale tanpa Scheduler: baris running yang mulai sebelum olderThan dan kunci
+// advisory job-nya tidak dipegang siapa pun ditandai error dengan alasan "abandoned". Dipakai juga
+// oleh housekeeping, yang berjalan walau folder kb_hooks tidak ada.
+func ReapStaleRuns(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (int, error) {
 	var n int
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		// Kunci per job dicoba di dalam transaksi ini dan ditahan sampai COMMIT, jadi job yang baru
 		// saja diklaim tidak bisa mengambilnya di tengah pemeriksaan.
 		rows, err := tx.Query(ctx, `
@@ -345,7 +352,7 @@ func (s *Scheduler) ReapStale(ctx context.Context) (int, error) {
 			WHERE r.status = 'running' AND r.started_at < $1
 			  AND pg_try_advisory_xact_lock($2, hashtext(r.job))
 			RETURNING r.job`,
-			s.now().Add(-after), cronLockClass, staleReason)
+			olderThan, cronLockClass, staleReason)
 		if err != nil {
 			return err
 		}

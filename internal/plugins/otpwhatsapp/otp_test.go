@@ -592,6 +592,11 @@ func TestSettingsFromPluginConfigAndCustomTemplate(t *testing.T) {
 		`{"provider":"fonnte","api_key":"kunci-dari-config-1","otp_ttl_minutes":7,"template":"OTP {{code}} ({{minutes}} mnt) {{code}}"}`); err != nil {
 		t.Fatal(err)
 	}
+	// api_key rahasia: yang ada di database diabaikan sampai diisi lewat env.
+	if st, out := e.send("081234567890", "register"); st != 503 {
+		t.Fatalf("rahasia di database harus diabaikan: %d %v", st, out)
+	}
+	t.Setenv(plugins.EnvName("otp-whatsapp", "api_key"), "kunci-dari-env-1")
 	st, out := e.send("081234567890", "register")
 	if st != 201 || out["expires_in"] != float64(420) {
 		t.Fatalf("%d %v", st, out)
@@ -600,8 +605,8 @@ func TestSettingsFromPluginConfigAndCustomTemplate(t *testing.T) {
 	if got := e.out.last().text; got != fmt.Sprintf("OTP %s (7 mnt) %s", code, code) {
 		t.Fatalf("templat: %q", got)
 	}
-	if e.out.last().cfg.APIKey != "kunci-dari-config-1" {
-		t.Fatal("api_key dari config")
+	if e.out.last().cfg.APIKey != "kunci-dari-env-1" {
+		t.Fatal("api_key harus dari env, bukan database")
 	}
 	var ttl float64
 	_ = e.pool.QueryRow(context.Background(), `SELECT extract(epoch FROM expires_at - created_at) FROM _otp_logs`).Scan(&ttl)

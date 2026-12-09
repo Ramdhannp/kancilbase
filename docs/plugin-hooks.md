@@ -306,11 +306,15 @@ Khusus superuser (di bawah `/api/admin/`; tanpa sesi 401, pengguna biasa 401/403
 | `installed` / `loaded` | Ada baris di `_plugins` / kodenya terdaftar di binary ini. |
 | `enabled` / `active` | Status tersimpan di database / status di instance ini. Berbeda sesaat bila instance lain yang mengubahnya. |
 | `config` | `{ "nama_pengaturan": true\|false }` = terisi atau belum. **Nilainya tidak pernah dikirim.** Teks kosong/spasi dan `null` = belum terisi; `false` dan `0` = terisi. |
+| `settings` | Skema pengaturan plugin dan statusnya (`key`, `label`, `type`, `required`, `secret`, `envName`, `setInEnv`, `setInDb`, `value` hanya untuk non-rahasia di database); array kosong bila plugin tak punya skema. Rahasia tidak pernah dikirim, dari env maupun database. |
 | `routes`, `hooks`, `jobs` | Kontribusi plugin (method/path/auth, event/collection/order, nama/jadwal), termasuk milik plugin nonaktif; selalu array. |
 
 `PATCH /api/admin/plugins/{name}` dengan `{ "enabled": true | false }` (hanya field itu; yang lain 400).
 Respons = item di atas + `changed` (status tersimpan berubah) + `impact` (`routes`, `hooks`, `jobs`
 yang mulai atau berhenti berlaku di instance ini; 0 bila tak ada perubahan).
+
+`PATCH /api/admin/plugins/{name}/config` mengubah pengaturan non-rahasia; rahasia hanya dari env
+(400 `secret_must_be_env`). Rinciannya di `docs/plugin-authoring.md` ("Skema pengaturan").
 
 - Tidak ada baris di `_plugins` → 404 `plugin_not_found` (kode terdaftar belum berarti terpasang).
 - Mengaktifkan plugin yang kodenya tidak ada di binary → 409 `plugin_not_loaded`. Menonaktifkannya boleh.

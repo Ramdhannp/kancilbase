@@ -73,7 +73,17 @@ func (p *plug) Manifest() plugins.Manifest {
 		Description: "Pembayaran lewat Xendit: invoice, virtual account, dan e-wallet dengan verifikasi callback token.",
 		Author:      "KancilBase",
 		Official:    true,
-	}}
+	}, Settings: settingSpecs()}
+}
+
+// settingSpecs skema pengaturan: kedua pengaturan rahasia (hanya env).
+func settingSpecs() []plugins.SettingSpec {
+	return []plugins.SettingSpec{
+		{Key: "secret_key", Label: "Secret API key", Type: plugins.TypeString, Required: true, Secret: true,
+			Hint: "Dari dashboard Xendit. Isi lewat variabel lingkungan, bukan admin UI."},
+		{Key: "callback_token", Label: "Callback verification token", Type: plugins.TypeString, Required: true, Secret: true,
+			Hint: "Token verifikasi callback dari dashboard Xendit (minimal 8 karakter). Isi lewat variabel lingkungan."},
+	}
 }
 
 func (p *plug) Register(r *plugins.Registry) error {

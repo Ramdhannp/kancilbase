@@ -23,6 +23,7 @@ jobs:
   platforms:
     name: Daftar platform
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       list: ${{ steps.read.outputs.list }}
     steps:
@@ -37,6 +38,7 @@ jobs:
   ui:
     name: Build admin UI
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -59,6 +61,7 @@ jobs:
     name: Build ${{ matrix.platform }}
     needs: [platforms, ui]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +106,7 @@ jobs:
     name: Ukuran branch dasar
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       size: ${{ steps.measure.outputs.size }}
     steps:
@@ -137,6 +141,7 @@ jobs:
     # base-size dilewati pada push; gerbang tetap jalan (tanpa perbandingan dasar).
     if: ${{ !cancelled() && needs.build.result == 'success' && (needs.base-size.result == 'success' || needs.base-size.result == 'skipped') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

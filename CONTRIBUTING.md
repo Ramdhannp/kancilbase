@@ -28,7 +28,7 @@ feat/* atau fix/*  →  develop  →  main
 
 ## Menyiapkan lingkungan
 
-Dibutuhkan Go 1.24+, Node.js 22+, dan PostgreSQL 14 atau lebih baru untuk tes.
+Dibutuhkan Go 1.25+, Node.js 22+, dan PostgreSQL 14 atau lebih baru untuk tes.
 
 ```bash
 git clone https://github.com/Ramdhannp/kancilbase.git

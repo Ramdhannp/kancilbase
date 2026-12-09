@@ -1,0 +1,155 @@
+name: Build
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.25"
+  NODE_VERSION: "22"
+
+jobs:
+  # Daftar platform dibaca dari .github/build-platforms.txt. Tes TestBuildPlatformsMatchDevpg
+  # (internal/devpg) memastikan berkas itu sama dengan devpg.Platforms().
+  platforms:
+    name: Daftar platform
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.read.outputs.list }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: |
+          list="$(grep -vE '^\s*(#|$)' .github/build-platforms.txt | jq -R . | jq -s -c .)"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          echo "Platform: $list"
+
+  # Binary yang dirilis membawa admin UI, jadi ukurannya diukur dengan UI tertanam.
+  ui:
+    name: Build admin UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+          retention-days: 7
+          if-no-files-found: error
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: [platforms, ui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.platforms.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: internal/webui/dist
+
+      - name: Build (CGO_ENABLED=0, -trimpath, -s -w)
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          export CGO_ENABLED=0 GOOS="${PLATFORM%/*}" GOARCH="${PLATFORM#*/}"
+          ext=""; [ "$GOOS" = "windows" ] && ext=".exe"
+          out="$RUNNER_TEMP/kancil-$GOOS-$GOARCH$ext"
+          go build -trimpath -ldflags "-s -w" -o "$out" ./cmd/kancil
+          mkdir -p sizes
+          stat -c %s "$out" > "sizes/size-$GOOS-$GOARCH"
+          echo "$PLATFORM: $(cat "sizes/size-$GOOS-$GOARCH") byte"
+          echo "BIN=$out" >> "$GITHUB_ENV"
+
+      - name: Binary berjalan (hanya linux/amd64, native)
+        if: matrix.platform == 'linux/amd64'
+        run: |
+          "$BIN" version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: size-${{ strategy.job-index }}
+          path: sizes
+          retention-days: 7
+
+  # Ukuran linux/amd64 di branch dasar (hanya PR), dibangun ulang dengan cara yang sama.
+  base-size:
+    name: Ukuran branch dasar
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      size: ${{ steps.measure.outputs.size }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - id: measure
+        # Bila branch dasar sendiri tidak bisa dibangun, perbandingan dilewati (peringatan),
+        # supaya PR yang memperbaikinya tidak ikut terblokir.
+        run: |
+          set -e
+          if (cd ui && npm ci --no-audit --no-fund && npm run build:embed) && \
+             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/kancil-base" ./cmd/kancil; then
+            echo "size=$(stat -c %s "$RUNNER_TEMP/kancil-base")" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Branch dasar tidak bisa dibangun; perbandingan ukuran dilewati."
+            echo "size=" >> "$GITHUB_OUTPUT"
+          fi
+
+  size-gate:
+    name: Gerbang ukuran binary
+    needs: [build, base-size]
+    # base-size dilewati pada push; gerbang tetap jalan (tanpa perbandingan dasar).
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.base-size.result == 'success' || needs.base-size.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: size-*
+          path: sizes
+          merge-multiple: true
+      - name: Gerbang (linux/amd64 < 30 MB, kenaikan <= 10%)
+        env:
+          BASE_SIZE: ${{ needs.base-size.outputs.size }}
+        run: .github/scripts/size-gate.sh sizes

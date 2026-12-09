@@ -106,7 +106,10 @@ chore(area): ...
 - Pertahankan jaminan yang sudah ada: field `hidden` tidak pernah keluar (REST, SSE, outbox),
   efek samping dijalankan setelah `COMMIT`, advisory lock untuk job multi-instance.
 - Jangan menambah dependensi besar tanpa alasan; sebutkan dampaknya pada ukuran binary
-  (target < 30 MB) di PR.
+  (target < 30 MB) di PR. CI (`build.yml`) membangun binary untuk 5
+  platform dan memblokir PR bila binary linux/amd64 mencapai 30 MB atau naik lebih dari 10%
+  dari branch dasar. Daftar platform ada di `.github/build-platforms.txt` dan harus sama dengan
+  `devpg.Platforms()`.
 - Jangan menulis rahasia, token, atau isi `.env*` ke kode, log, komentar, atau PR.
 
 ## Aturan migrasi sistem

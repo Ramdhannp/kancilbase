@@ -48,12 +48,13 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: ui
-      - run: npm run build
+      # build:embed = vite build + salin ke internal/webui/dist (gzip per berkas, seperti rilis).
+      - run: npm run build:embed
         working-directory: ui
       - uses: actions/upload-artifact@v4
         with:
           name: ui-dist
-          path: ui/dist
+          path: internal/webui/dist
           retention-days: 7
           if-no-files-found: error
 
@@ -77,14 +78,15 @@ jobs:
           name: ui-dist
           path: internal/webui/dist
 
-      - name: Build (CGO_ENABLED=0, -trimpath, -s -w)
+      # Flag rilis ada di scripts/build.sh (sama dengan Dockerfile), jadi yang diukur = yang dirilis.
+      - name: Build (scripts/build.sh)
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
-          export CGO_ENABLED=0 GOOS="${PLATFORM%/*}" GOARCH="${PLATFORM#*/}"
+          export GOOS="${PLATFORM%/*}" GOARCH="${PLATFORM#*/}"
           ext=""; [ "$GOOS" = "windows" ] && ext=".exe"
           out="$RUNNER_TEMP/kancil-$GOOS-$GOARCH$ext"
-          go build -trimpath -ldflags "-s -w" -o "$out" ./cmd/kancil
+          OUT="$out" scripts/build.sh
           mkdir -p sizes
           stat -c %s "$out" > "sizes/size-$GOOS-$GOARCH"
           echo "$PLATFORM: $(cat "sizes/size-$GOOS-$GOARCH") byte"
@@ -94,6 +96,13 @@ jobs:
         if: matrix.platform == 'linux/amd64'
         run: |
           "$BIN" version
+
+      # Ukuran build minimal (-tags noesbuild) hanya dilaporkan, tidak masuk gerbang.
+      - name: Ukuran build minimal (informasi)
+        if: matrix.platform == 'linux/amd64'
+        run: |
+          MINIMAL=1 OUT="$RUNNER_TEMP/kancil-minimal" scripts/build.sh
+          echo "minimal (noesbuild): $(stat -c %s "$RUNNER_TEMP/kancil-minimal") byte" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -128,7 +137,11 @@ jobs:
         run: |
           set -e
           if (cd ui && npm ci --no-audit --no-fund && npm run build:embed) && \
-             CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/kancil-base" ./cmd/kancil; then
+             if [ -x scripts/build.sh ]; then
+               GOOS=linux GOARCH=amd64 OUT="$RUNNER_TEMP/kancil-base" scripts/build.sh
+             else
+               CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/kancil-base" ./cmd/kancil
+             fi; then
             echo "size=$(stat -c %s "$RUNNER_TEMP/kancil-base")" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Branch dasar tidak bisa dibangun; perbandingan ukuran dilewati."

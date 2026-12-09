@@ -21,6 +21,9 @@ type Manifest struct {
 	Name    string
 	Version string
 	Meta
+	// Settings skema pengaturan plugin (nama, tipe, wajib, rahasia, validasi). Pengaturan Secret
+	// hanya dibaca dari environment; lihat SettingSpec.
+	Settings []SettingSpec
 }
 
 // Plugin adalah satu plugin Go yang dikompilasi ke binary. Register memasang kontribusinya (hook,
@@ -42,6 +45,9 @@ func (r *Registry) Load(p Plugin) (err error) {
 		return fmt.Errorf("plugin %s: versi %q bukan semver (mis. 1.2.0)", m.Name, m.Version)
 	}
 	if err := m.Meta.validate(); err != nil {
+		return fmt.Errorf("plugin %s: %w", m.Name, err)
+	}
+	if err := validateSettingSpecs(m.Settings); err != nil {
 		return fmt.Errorf("plugin %s: %w", m.Name, err)
 	}
 	// Nama dipesan lebih dulu (atomik) supaya dua Load bersamaan untuk nama yang sama tidak lolos.
@@ -71,6 +77,8 @@ func (r *Registry) Load(p Plugin) (err error) {
 	// Plugin tanpa kontribusi tetap tercatat (sudah dipesan di atas) supaya muncul di admin.
 	pl := r.plugins[m.Name]
 	pl.meta, pl.version = m.Meta, m.Version
+	pl.settings = append([]SettingSpec(nil), m.Settings...)
+	markSecrets(m.Name, m.Settings)
 	return nil
 }
 

@@ -29,10 +29,10 @@ Tidak ada foreign key: tabel lain merujuk plugin lewat `name` bila perlu.
 - Migrasi memakai `CREATE TABLE IF NOT EXISTS`, jadi instalasi lama naik hanya dengan
   menjalankan file ini, dan menjalankannya ulang tidak menghapus baris
   (`TestPluginsMigrationUpgradesExistingInstall`). Riwayatnya tercatat `applied_via = system`.
-- **Penyimpanan nilai rahasia belum diputuskan.** PRD 6.1 menyebut kredensial sensitif hanya dari
-  environment variable, sedangkan alur 4.6 dan form admin UI mengisinya di halaman pengaturan.
-  `config` sebaiknya hanya memuat pengaturan non-rahasia sampai keputusan itu dibuat; tabel ini
-  tidak menyimpan rahasia secara khusus (tanpa enkripsi).
+- **Rahasia hanya dari environment variable** (keputusan Fase 3, PRD 6.1). `config` hanya menyimpan
+  pengaturan non-rahasia. Kunci yang dideklarasikan `Secret` oleh plugin tidak dibaca dari kolom ini,
+  ditolak oleh `PATCH /api/admin/plugins/{name}/config`, dan dihapus saat server start bila instalasi
+  lama masih menyimpannya (`Registry.PurgeSecrets`, dengan peringatan log tanpa nilai).
 
 ## Tabel log: `_otp_logs` dan `_payment_transactions`
 

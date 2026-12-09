@@ -121,11 +121,40 @@ func maxLength(ctx context.Context, db records.DB) (int, error) {
 `plugins.Setting` membaca **variabel lingkungan dulu** (`KANCIL_PLUGIN_SLUG_ARTIKEL_MAX_LENGTH`;
 `plugins.EnvName` membentuk namanya), lalu `_plugins.config`. Tiga aturan:
 
-1. **Kredensial hanya di variabel lingkungan**; `_plugins.config` tidak dienkripsi. Dokumentasikan ini.
+1. **Kredensial hanya di variabel lingkungan**: deklarasikan `Secret: true` pada skema (di bawah) dan
+   `plugins.Setting` tidak akan pernah membacanya dari `_plugins.config`.
 2. Validasi nilai setiap dipakai. Salah konfigurasi adalah salah *operator*, bukan salah klien:
    kembalikan error biasa (klien menerima 500 generik) atau, bila pesan memang aman dibaca klien,
    `&plugins.Error{Status: 503, Message: "…", Expose: true}` seperti plugin pembayaran/OTP.
 3. Pengaturan dibaca per permintaan, jadi mengubahnya berlaku tanpa restart.
+
+### Skema pengaturan (`Manifest.Settings`)
+
+Plugin yang punya pengaturan mendeklarasikannya di manifest, supaya admin UI dan API tahu apa yang
+ada, mana yang rahasia, dan bagaimana memvalidasinya:
+
+```go
+Settings: []plugins.SettingSpec{
+    {Key: "server_key", Label: "Server key", Type: plugins.TypeString, Required: true, Secret: true},
+    {Key: "production", Label: "Mode production", Type: plugins.TypeBool, Default: "false"},
+}
+```
+
+- `Type`: `string`, `number`, `bool`, `enum` (butuh `Options`), `url` (http/https, tanpa kredensial, query, fragment).
+  `Validate` opsional untuk aturan tambahan. `Load` menolak skema yang salah (kunci tidak huruf kecil/angka/`_`,
+  duplikat, enum tanpa opsi, rahasia non-string, tanpa label).
+- **Rahasia (`Secret: true`) hanya dari environment** (`KANCIL_PLUGIN_<NAMA>_<KUNCI>`). Nilainya tidak pernah
+  dibaca dari database, tidak pernah dikirim API, dan saat server start sisa nilai rahasia di `_plugins.config`
+  dihapus (peringatan log memuat nama plugin, kunci, dan variabel env yang harus diisi, tanpa nilainya).
+- `GET /api/admin/plugins` memuat `settings[]` per plugin: `key`, `label`, `type`, `required`, `secret`,
+  `envName`, `setInEnv`, `setInDb`, dan `value` hanya untuk non-rahasia yang tersimpan di database.
+- `PATCH /api/admin/plugins/{name}/config` (superuser) dengan `{"config": {"<kunci>": nilai | null}}` mengubah
+  setelan **non-rahasia**; hanya kunci yang dikirim yang berubah, `null` menghapus. Semua isian divalidasi
+  terhadap skema dan galat dikembalikan sekaligus (`data.<kunci>.message`, `data.code = validation`).
+  Kunci rahasia ditolak 400 dengan `data.code = secret_must_be_env` dan `data.<kunci>.env` berisi nama
+  variabelnya; kunci tak dikenal ditolak; permintaan ditolak seluruhnya bila ada satu galat. Respons:
+  `{"plugin": {…}, "changed": ["kunci", …]}`. Perubahan tercatat di `_logs` (`plugin.config`, nama kunci saja).
+  Plugin yang kodenya tidak ada di binary menjawab 409 `plugin_not_loaded`; yang tidak terpasang 404 `plugin_not_found`.
 
 ## 4. Endpoint
 
@@ -252,5 +281,6 @@ tersentuh, serta kebocoran (kunci/data sensitif tidak ada di respons maupun log)
 - Hanya plugin Go yang dikompilasi ke binary; tidak ada pemuatan saat runtime, isolasi, atau pembatasan hak.
 - Plugin tidak bisa menambah collection, field, atau menu admin; hanya hook, endpoint, dan job. Tabel milik
   plugin perlu migrasi sistem sendiri (seperti `_otp_logs`).
-- Belum ada UI admin untuk mengisi pengaturan plugin; isi lewat variabel lingkungan atau `_plugins.config`.
+- Rahasia plugin hanya lewat variabel lingkungan; admin UI menampilkan statusnya ("terisi dari env") tanpa kolom isian.
+  Pengaturan non-rahasia diubah lewat `PATCH /api/admin/plugins/{name}/config`.
 - Plugin contoh `slug-artikel` tidak menjamin slug unik; pasang indeks unik pada collection Anda.

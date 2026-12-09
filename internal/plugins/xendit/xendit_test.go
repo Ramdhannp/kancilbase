@@ -262,8 +262,17 @@ func TestSettingsFromPluginConfig(t *testing.T) {
 		`{"secret_key":"xnd_production_CFGkey1","callback_token":"token-dari-config"}`); err != nil {
 		t.Fatal(err)
 	}
+	// Rahasia hanya dari env: nilai di database diabaikan.
+	if st, out := e.call("invoice", map[string]any{"order_id": "A", "amount": 1000}, nil); st != 503 {
+		t.Fatalf("rahasia di database harus diabaikan: %d %v", st, out)
+	}
+	t.Setenv(plugins.EnvName("xendit", "secret_key"), "xnd_production_ENVkey1")
+	t.Setenv(plugins.EnvName("xendit", "callback_token"), "token-dari-env")
 	inv := e.invoice("A", 1000)
-	if st, _ := e.call("callback", notif(inv, "PAID", 1000, nil), tokenHeader("token-dari-config")); st != 200 {
+	if st, _ := e.call("callback", notif(inv, "PAID", 1000, nil), tokenHeader("token-dari-config")); st != 401 && st != 403 {
+		t.Fatalf("token dari database harus ditolak: %d", st)
+	}
+	if st, _ := e.call("callback", notif(inv, "PAID", 1000, nil), tokenHeader("token-dari-env")); st != 200 {
 		t.Fatalf("callback = %d", st)
 	}
 }

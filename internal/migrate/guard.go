@@ -156,7 +156,7 @@ func logRuleOverwrites(ctx context.Context, tx pgx.Tx, file string, conflicts []
 		}
 		op := strings.TrimPrefix(c.Key, "rules.")
 		data, _ := json.Marshal(map[string]any{
-			"kind": RuleOverwriteKind, "collection": c.Collection, "op": op, "file": file,
+			"kind": RuleOverwriteKind, "action": "rule.overwrite", "collection": c.Collection, "op": op, "file": file,
 			"before": c.Actual, "after": c.Incoming, "expected": c.Expected,
 		})
 		if _, err := tx.Exec(ctx,

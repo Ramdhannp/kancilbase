@@ -147,6 +147,7 @@ func (rt *Runtime) runRecord(ctx context.Context, event string, ev *records.Hook
 	} else {
 		_ = e.Set("auth", goja.Null())
 	}
+	_ = e.Set("system", ev.System)
 	col := vm.NewObject()
 	_ = col.Set("name", ev.Collection.Name)
 	_ = col.Set("type", string(ev.Collection.Type))

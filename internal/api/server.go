@@ -181,6 +181,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PATCH /api/admin/settings/oauth2", s.updateOAuthSettings)
 	admin.HandleFunc("GET /api/admin/settings/storage", s.getStorageSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/storage", s.updateStorageSettings)
+	admin.HandleFunc("GET /api/admin/settings/logs", s.getLogSettings)
+	admin.HandleFunc("PATCH /api/admin/settings/logs", s.updateLogSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/schema", s.updateSchemaSettings)
 	admin.HandleFunc("GET /api/admin/migrations/lock", s.migrationLock)
 	admin.HandleFunc("POST /api/admin/migrations/snapshot", s.snapshotMigration)

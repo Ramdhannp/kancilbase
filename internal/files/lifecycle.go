@@ -48,3 +48,15 @@ func RenameField(ctx context.Context, tx pgx.Tx, collection, oldName, newName st
 	_, err := tx.Exec(ctx, `UPDATE _record_files SET field = $3 WHERE collection = $1 AND field = $2`, collection, oldName, newName)
 	return err
 }
+
+// Discard menandai satu berkas sebagai pending_delete bila statusnya masih salah satu dari from
+// (mis. pending untuk berkas yang belum dipasang, atau attached untuk berkas yang kehilangan record
+// pemiliknya). Isinya dihapus pembersih setelah COMMIT. ok=false bila statusnya sudah berubah.
+func (s *Service) Discard(ctx context.Context, id string, from ...string) (ok bool, err error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE _files SET status = 'pending_delete', delete_requested_at = now()
+		WHERE id = $1::uuid AND status = ANY($2)`, id, from)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}

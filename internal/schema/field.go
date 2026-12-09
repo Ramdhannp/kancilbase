@@ -44,6 +44,7 @@ func NormalizeField(f Field) Field {
 	} else {
 		f.MimeTypes = nil
 		f.MaxSizeMB = 0
+		f.Public = false
 	}
 	return f
 }

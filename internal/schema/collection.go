@@ -39,6 +39,9 @@ type Field struct {
 	Options    []string `json:"options,omitempty"`
 	MaxSizeMB  float64  `json:"maxSizeMB,omitempty"`
 	MimeTypes  []string `json:"mimeTypes,omitempty"`
+	// Public (hanya field file): berkas yang sudah terpasang boleh diunduh tanpa token (GET /api/files/{id}),
+	// dengan ETag dan Cache-Control publik. Berkas privat tetap mengikuti rule view record pemilik.
+	Public bool `json:"public,omitempty"`
 }
 
 // Rules per operasi. nil = rule kosong (hanya superuser), "@public" = terbuka.

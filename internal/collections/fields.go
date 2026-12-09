@@ -245,6 +245,12 @@ func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f
 				return err
 			}
 		}
+		// Opsi public berlaku untuk berkas yang sudah ada juga, di transaksi yang sama dengan perubahan metadata.
+		if after.Type == schema.FieldFile && (before.Type != schema.FieldFile || before.Public != after.Public) {
+			if err := files.SetFieldPublic(ctx, tx, c.Name, after.Name, after.Public); err != nil {
+				return err
+			}
+		}
 		if before.Name != after.Name {
 			if ops := schema.RulesUsingField(c.Rules, before.Name); len(ops) > 0 {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("Rule %s masih memakai nama lama “%s”.", strings.Join(ops, ", "), before.Name))

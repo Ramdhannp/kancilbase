@@ -1,3 +1,5 @@
+//go:build !noesbuild
+
 package hooks
 
 import (

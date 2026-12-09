@@ -59,6 +59,7 @@ Celah yang membuat proyek **belum siap production**:
 | Nominal pembayaran | Default **ditolak** bila plugin tidak dikonfigurasi dengan sumber harga server (resolver dari collection pesanan). Mode "percayai nominal klien" hanya lewat setelan eksplisit dan hanya di `KANCIL_ENV=dev`. |
 | CORS | Default mati (same-origin). `KANCIL_CORS_ORIGINS` berisi daftar origin yang diizinkan; `*` hanya tanpa kredensial. `/api/admin/*` tidak pernah diberi header CORS. |
 | Proxy tepercaya | `KANCIL_TRUSTED_PROXIES` (daftar CIDR). `X-Forwarded-For`/`X-Forwarded-Proto` hanya dibaca bila koneksi langsung datang dari CIDR itu. Tanpa setelan, perilaku lama dipertahankan. |
+| Ukuran binary | Batas **30 MB desimal** (30.000.000 byte) untuk binary rilis linux/amd64 dengan UI tertanam; target kerja ≈ 27 MB (P3-A5; ±27,1 MB diterima, pgx sengaja tidak memakai `-l`) agar fase berikutnya punya ruang. Build rilis dibuat lewat `scripts/build.sh`; build tag `noesbuild` (tanpa TypeScript) hanya sebagai build minimal opsional. Lihat `docs/binary-size.md`. |
 | Branch | Semua PR plan 3 ke `develop`. `main` hanya diperbarui lewat PR rilis. |
 
 ## 4. Fase & task
@@ -71,6 +72,7 @@ yang ditulis di issue.
 - `P3-A2` CI Go: gofmt, go vet, golangci-lint, govulncheck, `go test` terhadap Postgres 14 dan 17.
 - `P3-A3` CI UI: typecheck, build, anggaran ≤ 1,5 MB gzip, cek `internal/webui/dist` sama dengan hasil build.
 - `P3-A4` CI build matrix 5 platform + gate ukuran binary (< 30 MB, regresi > 10% memblokir).
+- `P3-A5` Kurangi ukuran binary: UI tertanam gzip, `scripts/build.sh` (flag penghemat ukuran), build tag `noesbuild`; target linux/amd64 rilis ≈ 27 MB. Rincian: `docs/binary-size.md`.
 
 ### Fase B — Pengerasan backend production (`backend`)
 - `P3-B1` Job housekeeping tabel auth: sesi kedaluwarsa/dicabut, token, oauth state, sesi & token yatim.

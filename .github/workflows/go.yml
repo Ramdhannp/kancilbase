@@ -45,6 +45,9 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      - name: go vet (-tags noesbuild)
+        run: go vet -tags noesbuild ./...
+
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v8
         with:
@@ -86,3 +89,7 @@ jobs:
 
       - name: go test -race
         run: go test -race -count=1 ./...
+
+      # Build minimal tanpa esbuild (scripts/build.sh MINIMAL=1): jalur kode hook-nya berbeda.
+      - name: go test -race (-tags noesbuild, hooks)
+        run: go test -race -count=1 -tags noesbuild ./internal/hooks/...

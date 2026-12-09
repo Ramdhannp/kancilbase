@@ -2,26 +2,32 @@
 # Image KancilBase: satu binary statis + folder migrations. Build:
 #   docker build -t kancilbase --build-arg VERSION=v0.1.0 .
 
-# 1) Admin UI (Vite). Hasilnya ui/dist, di-embed binary lewat internal/webui/dist.
+# 1) Admin UI (Vite). Hasilnya di-gzip per berkas (scripts/embed.mjs) ke /out/dist, lalu di-embed
+#    binary lewat internal/webui/dist.
 FROM node:22-alpine AS ui
 WORKDIR /src/ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY ui/ ./
-RUN npm run build
+RUN npm run build && node scripts/embed.mjs /out/dist
 
 # 2) Binary Go statis (tanpa cgo), jadi bisa jalan di image runtime minimal.
 FROM golang:1.25-alpine AS build
 WORKDIR /src
-ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+ENV GOTOOLCHAIN=local
+# scripts/build.sh butuh bash (image alpine hanya membawa ash).
+RUN apk add --no-cache bash
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
-COPY --from=ui /src/ui/dist internal/webui/dist
+COPY scripts/ scripts/
+COPY --from=ui /out/dist internal/webui/dist
 ARG VERSION=dev
-RUN go build -trimpath -ldflags "-s -w -X github.com/Ramdhannp/kancilbase/internal/cli.Version=${VERSION}" \
-      -o /out/kancil ./cmd/kancil
+# Flag rilis (CGO_ENABLED=0, -trimpath, -s -w, penghemat ukuran) didefinisikan di scripts/build.sh.
+# Tambahkan --build-arg MINIMAL=1 untuk build tanpa esbuild (file .ts di kb_hooks/ ditolak).
+ARG MINIMAL=
+RUN VERSION="${VERSION}" MINIMAL="${MINIMAL}" OUT=/out/kancil scripts/build.sh
 
 # 3) Runtime: alpine kecil + sertifikat CA (OAuth2 ke Google/GitHub) + wget untuk healthcheck.
 FROM alpine:3.20

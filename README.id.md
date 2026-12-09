@@ -15,6 +15,10 @@ sebagai satu-satunya dependensi. Tidak ada layanan tambahan yang harus dijalanka
 > **Status:** pra-rilis. Jalan menuju `v0.5.0` (siap production) dilacak di
 > [`docs/plans/plan-3.md`](docs/plans/plan-3.md) dan issue berlabel `plan-3`. Sebelum rilis itu,
 > jangan andalkan KancilBase untuk beban kerja production.
+>
+> Admin UI di `/_/` masih **pratinjau dengan data tiruan**: instalasi baru menampilkan login
+> tiruan, bukan halaman setup, dan perubahan dari UI tidak sampai ke database. Kelola collection,
+> rule, dan record lewat REST API (dan CLI `kancil`) sampai Fase C plan 3 menyambungkan UI.
 
 <!-- TODO(P3-F5): pasang GIF demo di sini setelah examples/notes tersedia. -->
 <p align="center"><em>GIF demo menyusul.</em></p>
@@ -31,7 +35,7 @@ sebagai satu-satunya dependensi. Tidak ada layanan tambahan yang harus dijalanka
 | JS hooks | `kb_hooks/` dengan hook before/after record, `routerAdd`, `cronAdd`; TypeScript lewat esbuild tertanam, hot reload di dev. |
 | Realtime | Server-Sent Events dengan outbox, `LISTEN/NOTIFY`, replay lewat `Last-Event-ID`, dan penyebaran yang dicek rule. Field hidden tidak pernah keluar dari server. |
 | Plugin | Plugin Go yang dikompilasi ke binary (hook, route, job) dengan plugin resmi Midtrans, Xendit, dan OTP WhatsApp. |
-| Admin UI | Panel admin React tertanam di binary, disajikan di `/_/`. |
+| Admin UI | Panel admin React tertanam di binary, disajikan di `/_/` (pratinjau, data tiruan sampai Fase C plan 3). |
 
 Daftar fitur per rilis ada di [CHANGELOG.md](CHANGELOG.md).
 
@@ -49,8 +53,8 @@ docker compose up
 ```
 
 Perintah ini menyalakan PostgreSQL, menerapkan migrasi, dan menyajikan KancilBase di
-<http://localhost:8090>. Buat superuser pertama dari halaman setup di admin UI (`/_/`), atau
-dari terminal:
+<http://localhost:8090>. Buat superuser pertama dari terminal (halaman setup di admin UI baru
+tersedia setelah UI tersambung ke API, Fase C plan 3):
 
 ```bash
 docker compose exec kancil kancil superuser create --email admin@contoh.id
@@ -71,9 +75,24 @@ go run ./cmd/kancil dev
 
 Bila `DATABASE_URL` kosong, `kancil dev` mengunduh Postgres 16 lokal sekali ke `~/.kancilbase/`
 (butuh internet pada pemakaian pertama), menyimpan data proyek di `./kb_data`, menerapkan migrasi
-yang tertunda, lalu mencetak alamat admin UI dan API. Buka <http://localhost:8090>. Di mode dev,
-perubahan skema dari admin UI ditulis sebagai file ke `./migrations`, dan JS hooks di `./kb_hooks`
-dimuat ulang otomatis.
+yang tertunda, lalu mencetak alamat admin UI dan API.
+
+Buat superuser pertama selagi server berjalan. URL koneksi Postgres lokal tidak dicetak, jadi
+pakai endpoint setup sekali pakai (menjawab `403` begitu superuser ada):
+
+```bash
+curl -X POST http://localhost:8090/api/admin/setup \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"admin@contoh.id","password":"pilih-password-yang-kuat"}'
+```
+
+Respons berisi token untuk header `Authorization: Bearer <token>` pada `/api/admin/*`.
+(Bila `kancil dev` dijalankan dengan `DATABASE_URL` sendiri, `kancil superuser create --email …`
+juga bisa dipakai.)
+
+Di mode dev, perubahan skema lewat API admin (`/api/admin/collections`) ditulis sebagai file ke
+`./migrations`, dan JS hooks di `./kb_hooks` dimuat ulang otomatis. Perubahan dari admin UI
+pratinjau belum melakukan ini.
 
 Jalankan `kancil --help` atau `kancil <perintah> --help` untuk semua perintah dan flag.
 

@@ -159,7 +159,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 
 	svc := &collections.Service{Pool: pool, Env: cfg.Env, Migrations: cfg.Generator(), Logger: log}
 	rec := &records.Service{Pool: pool}
-	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL}
+	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL, Version: Version, StartedAt: time.Now()}
 	// Setelan SMTP non-rahasia ada di _settings (admin UI); kredensial hanya dari environment.
 	srv.SMTPCredentials = mailer.Credentials{Username: a.env(mailer.EnvUsername), Password: a.env(mailer.EnvPassword)}
 

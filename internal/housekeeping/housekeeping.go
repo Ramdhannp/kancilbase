@@ -54,6 +54,7 @@ const (
 	StepOrphanTokens   = "orphan_tokens"   // token milik record yang sudah tidak ada
 	StepOutbox         = "realtime_outbox" // baris _realtime_outbox lebih tua dari TTL
 	StepCronRuns       = "cron_runs"       // baris _cron_runs running yang yatim ditandai gagal
+	StepLogs           = "logs"            // baris _logs lebih tua dari logs.retention_days
 )
 
 // Housekeeper menjalankan pembersihan berkala.
@@ -159,6 +160,7 @@ func (h *Housekeeper) steps() []step {
 		{StepOrphanTokens, func(ctx context.Context, r *Report) (int, error) { return h.orphans(ctx, r, "_auth_tokens") }},
 		{StepOutbox, h.expiredOutbox},
 		{StepCronRuns, h.abandonedCronRuns},
+		{StepLogs, h.expiredLogs},
 	}
 }
 

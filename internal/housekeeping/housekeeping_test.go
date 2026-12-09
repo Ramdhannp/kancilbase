@@ -412,3 +412,75 @@ func TestSweepMarksAbandonedCronRuns(t *testing.T) {
 		t.Errorf("selesai: %s", st)
 	}
 }
+
+func TestSweepLogRetention(t *testing.T) {
+	pool := setup(t)
+	ctx := context.Background()
+	log := func(msg, age string) int64 {
+		t.Helper()
+		var id int64
+		if err := pool.QueryRow(ctx, `INSERT INTO _logs (level, message, created_at) VALUES ('info', $1, now() - $2::interval) RETURNING id`, msg, age).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	oldLog := log("lama", "45 days")
+	log("lama2", "31 days")
+	log("baru", "29 days")
+	log("hariini", "1 minute")
+	// Riwayat rule permanen menunjuk baris _logs lama; harus tetap ada walau log-nya dihapus.
+	exec(t, pool, `INSERT INTO _rule_changes (collection_id, collection, op, before, after, log_id)
+		VALUES (gen_random_uuid(), 'posts', 'list', NULL, 'true', $1)`, oldLog)
+
+	h := &housekeeping.Housekeeper{Pool: pool, Batch: 1}
+	rep, err := h.Sweep(ctx)
+	if err != nil || rep.Counts[housekeeping.StepLogs] != 2 {
+		t.Fatalf("bawaan 30 hari: %v %v", rep.Counts, err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM _logs WHERE message IN ('lama', 'lama2')`); n != 0 {
+		t.Error("log lama tidak terhapus")
+	}
+	if n := count(t, pool, `SELECT count(*) FROM _logs WHERE message IN ('baru', 'hariini')`); n != 2 {
+		t.Error("log yang masih berlaku ikut terhapus")
+	}
+	if n := count(t, pool, `SELECT count(*) FROM _rule_changes WHERE collection = 'posts' AND log_id IS NULL`); n != 1 {
+		t.Errorf("_rule_changes harus tetap ada (log_id menjadi NULL): %d", n)
+	}
+
+	// Setelan 1 hari: log 29 hari ikut dihapus; ringkasan housekeeping barusan (baru) tetap.
+	exec(t, pool, `INSERT INTO _settings (key, value) VALUES ('logs.retention_days', '1')`)
+	if rep, err = h.Sweep(ctx); err != nil || rep.Counts[housekeeping.StepLogs] != 1 {
+		t.Fatalf("1 hari: %v %v", rep.Counts, err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM _logs WHERE message = 'baru'`); n != 0 {
+		t.Error("log 29 hari harus terhapus pada retensi 1 hari")
+	}
+	if n := count(t, pool, `SELECT count(*) FROM _logs WHERE message = 'hariini'`); n != 1 {
+		t.Error("log hari ini harus tetap ada")
+	}
+
+	// 0 = simpan selamanya.
+	log("kuno", "400 days")
+	exec(t, pool, `UPDATE _settings SET value = '0' WHERE key = 'logs.retention_days'`)
+	if rep, err = h.Sweep(ctx); err != nil || rep.Counts[housekeeping.StepLogs] != 0 {
+		t.Fatalf("retensi 0: %v %v", rep.Counts, err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM _logs WHERE message = 'kuno'`); n != 1 {
+		t.Error("retensi 0 tidak boleh menghapus apa pun")
+	}
+
+	// Nilai rusak jatuh ke bawaan 30 hari (bukan menghapus semuanya).
+	for _, bad := range []string{`"abc"`, `-5`, `99999`, `1.5`, `null`} {
+		exec(t, pool, `UPDATE _settings SET value = $1::jsonb WHERE key = 'logs.retention_days'`, bad)
+		days, err := housekeeping.LogRetentionDays(ctx, pool)
+		if err != nil || days != housekeeping.DefaultLogRetentionDays {
+			t.Errorf("nilai rusak %s → %d (%v), want %d", bad, days, err, housekeeping.DefaultLogRetentionDays)
+		}
+	}
+	if rep, err = h.Sweep(ctx); err != nil || rep.Counts[housekeeping.StepLogs] != 1 {
+		t.Fatalf("nilai rusak memakai bawaan: %v %v", rep.Counts, err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM _logs WHERE message = 'hariini'`); n != 1 {
+		t.Error("log hari ini hilang")
+	}
+}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/Ramdhannp/kancilbase/internal/auth"
 	"github.com/Ramdhannp/kancilbase/internal/mailer"
+	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
@@ -279,18 +280,28 @@ func (s *Server) confirmVerification(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	var email string
-	err := pgx.BeginFunc(r.Context(), s.Pool, func(tx pgx.Tx) error {
-		t, err := auth.ConsumeToken(r.Context(), tx, c.Name, auth.TokenVerification, body.Token, time.Now())
-		if err != nil {
-			return err
+	// Perubahan verified lewat jalur update record yang sama dengan PATCH (hook before/after dan
+	// event realtime ikut berjalan) dalam konteks sistem. Token dikonsumsi di transaksi yang sama,
+	// sebelum hook, jadi token yang tidak berlaku tidak pernah memicu hook.
+	ctx := r.Context()
+	tok, err := auth.LookupToken(ctx, s.Pool, c.Name, auth.TokenVerification, body.Token)
+	var rec records.Record
+	if err == nil {
+		rec, err = s.Records.UpdateSystem(ctx, c, tok.RecordID, map[string]any{"verified": true}, func(ctx context.Context, tx pgx.Tx) error {
+			t, err := auth.ConsumeToken(ctx, tx, c.Name, auth.TokenVerification, body.Token, time.Now())
+			if err != nil {
+				return err
+			}
+			if t.RecordID != tok.RecordID {
+				return auth.ErrMailTokenInvalid
+			}
+			return nil
+		})
+		if errors.Is(err, records.ErrNotFound) {
+			err = auth.ErrMailTokenInvalid // akun sudah dihapus
 		}
-		err = tx.QueryRow(r.Context(), `UPDATE `+schema.Ident(c.Name)+` SET verified = true, updated_at = now() WHERE id::text = $1 RETURNING email`, t.RecordID).Scan(&email)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return auth.ErrMailTokenInvalid // akun sudah dihapus
-		}
-		return err
-	})
+	}
+	email, _ := rec["email"].(string)
 	if errors.Is(err, auth.ErrMailTokenInvalid) {
 		writeError(w, http.StatusBadRequest, "Tautan verifikasi tidak berlaku lagi. Minta tautan baru.", map[string]any{"code": "invalid_token"})
 		return

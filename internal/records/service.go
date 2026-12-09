@@ -679,7 +679,7 @@ func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[str
 		// Hook before* berjalan di transaksi yang sama: perubahan lewat $app.db() ikut ROLLBACK bila
 		// rule create gagal. Field yang diubah hook divalidasi ulang sebagai kode server (tepercaya).
 		before = func(tx pgx.Tx) (map[string]any, error) {
-			ev := &HookEvent{Collection: c, Action: HookCreate, Record: maps.Clone(body), Auth: authFrom(ctx), DB: tx}
+			ev := &HookEvent{Collection: c, Action: HookCreate, Record: maps.Clone(body), Auth: authFrom(ctx), System: systemFrom(ctx), DB: tx}
 			if err := s.Hooks.RunBefore(ctx, ev); err != nil {
 				return nil, err
 			}
@@ -871,7 +871,17 @@ func (s *Service) Shape(ctx context.Context, c *schema.Collection, rec Record, f
 // UPDATE ... WHERE id = $n AND <rule>. Tidak ada baris yang cocok = ErrNotFound; pemanggil
 // memutuskan 404/403 dari akses view.
 func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, body map[string]any, superuser bool, check Cond) (Record, error) {
-	return s.update(ctx, c, id, body, superuser, check, nil)
+	return s.update(ctx, c, id, body, superuser, check, nil, nil)
+}
+
+// UpdateSystem mengubah record lewat jalur update yang sama dengan PATCH (hook before/after,
+// sinkronisasi berkas, event realtime lewat outbox) dalam konteks sistem: rule update pengguna
+// tidak dinilai, field sistem seperti verified boleh diisi, dan hook menerima HookEvent.System =
+// true tanpa Auth. Untuk perubahan yang sahnya sudah dibuktikan di luar rule, mis. token
+// verifikasi email. within (opsional) dijalankan lebih dulu di transaksi yang sama, sebelum hook
+// before*; errornya membatalkan semuanya (token yang sudah terpakai tidak memicu hook).
+func (s *Service) UpdateSystem(ctx context.Context, c *schema.Collection, id string, body map[string]any, within func(context.Context, pgx.Tx) error) (Record, error) {
+	return s.update(WithSystem(ctx), c, id, body, true, All, nil, within)
 }
 
 // RemoveFile melepas satu berkas dari field berkas banyak sebuah record lewat jalur update biasa (rule
@@ -901,12 +911,12 @@ func (s *Service) RemoveFile(ctx context.Context, c *schema.Collection, id, fiel
 			return nil, ErrNotFound
 		}
 		return map[string]any{f.Name: rest}, nil
-	})
+	}, nil)
 }
 
 // update adalah isi Update. adjust (opsional) dijalankan di dalam transaksi, sesudah baris dikunci, dan
 // menghasilkan body yang dipakai; tanpa adjust, body dari pemanggil.
-func (s *Service) update(ctx context.Context, c *schema.Collection, id string, body map[string]any, superuser bool, check Cond, adjust func(pgx.Tx) (map[string]any, error)) (Record, error) {
+func (s *Service) update(ctx context.Context, c *schema.Collection, id string, body map[string]any, superuser bool, check Cond, adjust func(pgx.Tx) (map[string]any, error), within func(context.Context, pgx.Tx) error) (Record, error) {
 	if !IsUUID(id) || check.none() {
 		return nil, ErrNotFound
 	}
@@ -920,6 +930,11 @@ func (s *Service) update(ctx context.Context, c *schema.Collection, id string, b
 	}
 	var rec, original Record
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if within != nil {
+			if err := within(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if adjust != nil {
 			if _, err := lockRow(ctx, tx, c, id, check); err != nil {
 				return err
@@ -945,7 +960,7 @@ func (s *Service) update(ctx context.Context, c *schema.Collection, id string, b
 			// e.record = baris lama + perubahan dari body, seperti hasil akhir yang akan disimpan.
 			merged := maps.Clone(map[string]any(row))
 			maps.Copy(merged, body)
-			ev := &HookEvent{Collection: c, Action: HookUpdate, Record: merged, Original: maps.Clone(row), Auth: authFrom(ctx), DB: tx}
+			ev := &HookEvent{Collection: c, Action: HookUpdate, Record: merged, Original: maps.Clone(row), Auth: authFrom(ctx), System: systemFrom(ctx), DB: tx}
 			if err := s.Hooks.RunBefore(ctx, ev); err != nil {
 				return err
 			}
@@ -1038,7 +1053,7 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 			}
 			deleted = row
 			if s.hasHook(HookDelete.BeforeEvent(), c) {
-				if err := s.Hooks.RunBefore(ctx, &HookEvent{Collection: c, Action: HookDelete, Record: maps.Clone(row), Original: row, Auth: authFrom(ctx), DB: tx}); err != nil {
+				if err := s.Hooks.RunBefore(ctx, &HookEvent{Collection: c, Action: HookDelete, Record: maps.Clone(row), Original: row, Auth: authFrom(ctx), System: systemFrom(ctx), DB: tx}); err != nil {
 					return err
 				}
 			}

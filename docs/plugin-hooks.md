@@ -46,6 +46,24 @@ reg.SetEnabled("midtrans", true)             // plugin baru NONAKTIF
 - Registri aman dipakai bersamaan (RWMutex); `List()` mengembalikan ringkasan hook (plugin, event,
   collection, order, aktif) dalam urutan eksekusi untuk admin UI.
 
+## Konteks sistem
+
+Beberapa perubahan record dibuat server sendiri setelah membuktikan haknya di luar rule pengguna.
+Saat ini satu-satunya: `POST /api/collections/{auth}/confirm-verification` mengubah `verified`
+menjadi `true` lewat `records.Service.UpdateSystem`. Jalurnya sama dengan `PATCH` record, jadi
+hook `onRecordBeforeUpdate`/`onRecordAfterUpdate` (plugin dan JS) berjalan, berkas disinkronkan, dan
+event update masuk `_realtime_outbox` (snapshot tanpa field tersembunyi, seperti perubahan lain).
+
+Bedanya untuk hook:
+
+- `ev.System` bernilai `true` (di hook JS: `e.system`), dan `ev.Auth` kosong (`e.auth === null`).
+  Jangan memakai `Auth` untuk memutuskan siapa pelakunya; periksa `System`.
+- Rule `update` pengguna tidak dinilai. Field sistem seperti `verified` boleh diisi.
+- Token verifikasi dikonsumsi di transaksi yang sama, **sebelum** hook `before*`. Token yang tidak
+  berlaku tidak pernah memicu hook. Hook `before*` yang menolak (4xx) membatalkan seluruh
+  transaksi: `verified` tetap `false` dan tokennya belum terpakai.
+- Perubahan lewat `PATCH` biasa selalu `System == false`.
+
 ## Rollback dan cek akses
 
 Urutan satu request (sama dengan hook JS, PRD 5.2): pre-check login → transaksi dibuka →

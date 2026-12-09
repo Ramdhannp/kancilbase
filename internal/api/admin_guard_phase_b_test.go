@@ -13,6 +13,7 @@ func TestPhaseBAdminEndpointsGuard(t *testing.T) {
 		"/api/admin/migrations",
 		"/api/admin/plugins/logs/payments",
 		"/api/admin/plugins/logs/otp",
+		"/api/admin/files",
 	} {
 		if code, _ := e.send("GET", path, nil, nil); code != 401 {
 			t.Errorf("%s anonim: %d", path, code)

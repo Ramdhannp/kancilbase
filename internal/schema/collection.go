@@ -42,6 +42,27 @@ type Field struct {
 	// Public (hanya field file): berkas yang sudah terpasang boleh diunduh tanpa token (GET /api/files/{id}),
 	// dengan ETag dan Cache-Control publik. Berkas privat tetap mengikuti rule view record pemilik.
 	Public bool `json:"public,omitempty"`
+	// MaxFiles (hanya field file): jumlah berkas maksimum. 0 atau 1 = satu berkas, id-nya di kolom record;
+	// 2–MaxFilesLimit = daftar berurutan di _record_files dan field ini tidak punya kolom di tabel record.
+	MaxFiles int `json:"maxFiles,omitempty"`
+}
+
+// MaxFilesLimit adalah batas atas Field.MaxFiles.
+const MaxFilesLimit = 99
+
+// Multi melaporkan field file yang menyimpan banyak berkas (maxFiles > 1).
+func (f Field) Multi() bool { return f.Type == FieldFile && f.MaxFiles > 1 }
+
+// HasColumn melaporkan apakah field punya kolom di tabel record. Field berkas banyak tidak punya:
+// nilainya (array id berkas berurutan) dibaca dari _record_files.
+func (f Field) HasColumn() bool { return !f.Multi() }
+
+// FileLimit adalah jumlah berkas maksimum sebuah field file (minimal 1).
+func (f Field) FileLimit() int {
+	if f.MaxFiles > 1 {
+		return f.MaxFiles
+	}
+	return 1
 }
 
 // Rules per operasi. nil = rule kosong (hanya superuser), "@public" = terbuka.

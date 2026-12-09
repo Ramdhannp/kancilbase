@@ -86,18 +86,32 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
 		writeFileNotFound(w)
 		return
 	}
-	body := map[string]any{fld.Name: nil}
-	var args filter.Args
-	res := s.rule(r, c, c.Rules.Update, body, &args)
-	if res.SQL == "FALSE" {
-		s.handleError(w, r, errRuleDenied)
-		return
+	if fld.Multi() {
+		// Berkas banyak: berkas dikeluarkan dari daftar, berkas lain tetap. Daftar sisa dihitung di
+		// transaksi update (records.Service.RemoveFile), yang juga memastikan berkas ini masih di daftar.
+		body := map[string]any{fld.Name: []any{}}
+		var args filter.Args
+		res := s.rule(r, c, c.Rules.Update, body, &args)
+		if res.SQL == "FALSE" {
+			s.handleError(w, r, errRuleDenied)
+			return
+		}
+		check := records.Cond{SQL: res.SQL, Args: args.Values}
+		_, err = s.Records.RemoveFile(s.hookCtx(r), c, recordID, fld.Name, f.ID, s.superuser(r), check)
+	} else {
+		body := map[string]any{fld.Name: nil}
+		var args filter.Args
+		res := s.rule(r, c, c.Rules.Update, body, &args)
+		if res.SQL == "FALSE" {
+			s.handleError(w, r, errRuleDenied)
+			return
+		}
+		// Hanya berlaku bila berkas ini masih berkas yang terpasang di kolom: update lain yang menggantinya
+		// di sela pemeriksaan ini tidak boleh ikut terhapus.
+		check := records.Cond{SQL: "(" + res.SQL + ") AND " + records.Alias + "." + schema.Ident(fld.Name) + "::text = $" + strconv.Itoa(len(args.Values)+1),
+			Args: append(append([]any{}, args.Values...), f.ID)}
+		_, err = s.Records.Update(s.hookCtx(r), c, recordID, body, s.superuser(r), check)
 	}
-	// Hanya berlaku bila berkas ini masih berkas yang terpasang di kolom: update lain yang menggantinya
-	// di sela pemeriksaan ini tidak boleh ikut terhapus.
-	check := records.Cond{SQL: "(" + res.SQL + ") AND " + records.Alias + "." + schema.Ident(fld.Name) + "::text = $" + strconv.Itoa(len(args.Values)+1),
-		Args: append(append([]any{}, args.Values...), f.ID)}
-	_, err = s.Records.Update(s.hookCtx(r), c, recordID, body, s.superuser(r), check)
 	switch {
 	case errors.Is(err, records.ErrNotFound):
 		// Rule update menolak, atau berkas berpindah/terhapus sementara itu.

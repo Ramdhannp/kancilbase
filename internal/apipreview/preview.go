@@ -96,6 +96,9 @@ func sampleValue(f schema.Field) any {
 		}
 		return nil
 	case schema.FieldFile:
+		if f.Multi() {
+			return []any{"dokumen_a1b2c3.png"}
+		}
 		return "dokumen_a1b2c3.png"
 	}
 	if f.Name == "email" {

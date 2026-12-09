@@ -133,14 +133,20 @@ func visibleFields(c *schema.Collection) []schema.Field {
 	return out
 }
 
-func selectList(c *schema.Collection) string { return selectFields(visibleFields(c)) }
+func selectList(c *schema.Collection) string { return selectFields(c, visibleFields(c)) }
 
-func selectFields(fields []schema.Field) string {
+// selectFields menyusun daftar kolom SELECT untuk fields milik c (alias tabel: Alias). Field berkas
+// banyak tidak punya kolom: nilainya array id berkas berurutan yang dirangkai dari _record_files.
+func selectFields(c *schema.Collection, fields []schema.Field) string {
 	if len(fields) == 0 {
 		return "1 AS " + schema.Ident("_") // tidak ada kolom diminta: tetap satu baris per record
 	}
 	cols := make([]string, len(fields))
 	for i, f := range fields {
+		if f.Multi() {
+			cols[i] = multiFilesExpr(c, f) + " AS " + schema.Ident(f.Name)
+			continue
+		}
 		col := schema.Ident(f.Name)
 		if f.Name == "id" || f.Type == schema.FieldRelation {
 			col += "::text"
@@ -148,6 +154,37 @@ func selectFields(fields []schema.Field) string {
 		cols[i] = col + " AS " + schema.Ident(f.Name)
 	}
 	return strings.Join(cols, ", ")
+}
+
+// multiFilesExpr: subquery yang mengembalikan array JSON id berkas (berurutan) sebuah field berkas banyak.
+// Nama collection dan field sudah lolos validasi nama (huruf kecil, angka, "_"), tetap di-escape.
+func multiFilesExpr(c *schema.Collection, f schema.Field) string {
+	lit := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	return `(SELECT COALESCE(jsonb_agg(rf.file_id::text ORDER BY rf.position), '[]'::jsonb) FROM _record_files rf WHERE rf.collection = ` +
+		lit(c.Name) + ` AND rf.field = ` + lit(f.Name) + ` AND rf.record_id = ` + Alias + `.id)`
+}
+
+// applyMultiFiles mengisi field berkas banyak pada record hasil tulis dengan daftar yang baru disimpan
+// (SELECT/RETURNING terjadi sebelum _record_files diselaraskan, jadi masih memuat daftar lama).
+func applyMultiFiles(c *schema.Collection, rec Record, values map[string]any) {
+	for _, f := range c.Fields {
+		if !f.Multi() {
+			continue
+		}
+		if v, ok := values[f.Name]; ok {
+			rec[f.Name] = idList(v)
+		}
+	}
+}
+
+// idList menyalin daftar id berkas sebagai []any, bentuk yang sama dengan hasil SELECT.
+func idList(v any) []any {
+	list, _ := v.([]string)
+	out := make([]any, len(list))
+	for i, id := range list {
+		out[i] = id
+	}
+	return out
 }
 
 func scanRecords(rows pgx.Rows) ([]Record, error) {
@@ -185,7 +222,7 @@ const MaxSortFields = 8
 func ParseSort(c *schema.Collection, sort string) (string, error) {
 	visible := map[string]bool{}
 	for _, f := range visibleFields(c) {
-		visible[f.Name] = true
+		visible[f.Name] = f.HasColumn() // berkas banyak bukan kolom: tidak bisa dipakai mengurutkan
 	}
 	var current string // item sort yang sedang diperiksa, ikut dikirim di data.sort.item
 	invalid := func(format string, a ...any) error {
@@ -299,7 +336,7 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 			}
 		}
 		rows, err := tx.Query(ctx,
-			`SELECT `+selectFields(proj.columns(c))+from+` ORDER BY `+orderBy+` LIMIT `+where.param(1)+` OFFSET `+where.param(2),
+			`SELECT `+selectFields(c, proj.columns(c))+from+` ORDER BY `+orderBy+` LIMIT `+where.param(1)+` OFFSET `+where.param(2),
 			args...)
 		if err != nil {
 			return err
@@ -344,7 +381,7 @@ func (s *Service) Get(ctx context.Context, c *schema.Collection, id string, wher
 		return nil, ErrNotFound
 	}
 	rows, err := s.Pool.Query(ctx,
-		`SELECT `+selectFields(proj.columns(c))+` FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+where.param(1)+` AND `+where.sql(),
+		`SELECT `+selectFields(c, proj.columns(c))+` FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+where.param(1)+` AND `+where.sql(),
 		append(append([]any{}, where.Args...), id)...)
 	if err != nil {
 		return nil, err
@@ -470,6 +507,9 @@ func convert(f schema.Field, v any) (any, string) {
 		}
 		return nil, "Pilih salah satu opsi: " + strings.Join(f.Options, ", ") + "."
 	case schema.FieldFile:
+		if f.Multi() {
+			return convertFileList(f, v)
+		}
 		s, ok := v.(string)
 		if !ok {
 			return nil, "Harus berupa id berkas hasil unggahan."
@@ -484,6 +524,47 @@ func convert(f schema.Field, v any) (any, string) {
 		return id, ""
 	}
 	return nil, "Tipe field tidak dikenal."
+}
+
+// convertFileList memvalidasi nilai field berkas banyak: array id berkas hasil unggahan (urutannya
+// dipertahankan). null atau [] mengosongkan field. Kepemilikan dan status berkas diperiksa saat
+// dipasang (files.Service.Sync) di transaksi yang sama dengan penyimpanan record.
+func convertFileList(f schema.Field, v any) (any, string) {
+	if v == nil {
+		return []string{}, ""
+	}
+	var raw []any
+	switch x := v.(type) {
+	case []any:
+		raw = x
+	case []string:
+		for _, s := range x {
+			raw = append(raw, s)
+		}
+	default:
+		return nil, "Harus berupa array id berkas hasil unggahan."
+	}
+	if len(raw) > f.MaxFiles {
+		return nil, fmt.Sprintf("Maksimal %d berkas.", f.MaxFiles)
+	}
+	out := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, item := range raw {
+		s, ok := item.(string)
+		if !ok {
+			return nil, "Setiap isi array harus berupa id berkas hasil unggahan."
+		}
+		id, ok := files.ParseID(s)
+		if !ok {
+			return nil, "Id berkas tidak valid. Unggah dulu lewat POST /api/files."
+		}
+		if seen[id] {
+			return nil, "Berkas yang sama diisi lebih dari sekali."
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, ""
 }
 
 // prepare memvalidasi body dan menghasilkan kolom → nilai. create=true mewajibkan field required.
@@ -519,7 +600,7 @@ func prepare(c *schema.Collection, body map[string]any, create, superuser bool) 
 			errs[f.Name] = msg
 			continue
 		}
-		if v == nil && f.Required {
+		if f.Required && (v == nil || (f.Multi() && len(v.([]string)) == 0)) {
 			errs[f.Name] = "Wajib diisi."
 			continue
 		}
@@ -651,6 +732,7 @@ func (s *Service) insertChecked(ctx context.Context, c *schema.Collection, value
 			return ErrForbidden // ROLLBACK
 		}
 		rec = items[0]
+		applyMultiFiles(c, rec, values)
 		// Berkas dipasang setelah rule create lolos, di transaksi yang sama: gagal di sini
 		// membatalkan INSERT.
 		// Simulasi hanya menguji rule: tidak ada berkas yang dipasang atau diperiksa.
@@ -691,6 +773,9 @@ func (s *Service) SimulateCreate(ctx context.Context, c *schema.Collection, body
 func insertSQL(c *schema.Collection, values map[string]any) (string, []any) {
 	cols := make([]string, 0, len(values))
 	for col := range values {
+		if f, ok := c.Field(col); ok && f.Multi() {
+			continue // berkas banyak: tidak punya kolom, dipasang lewat files.Sync
+		}
 		cols = append(cols, col)
 	}
 	sort.Strings(cols)
@@ -740,6 +825,9 @@ func (s *Service) LoadAuth(ctx context.Context, c *schema.Collection, id string)
 	}
 	cols := make([]string, 0, len(c.Fields))
 	for _, f := range c.Fields {
+		if !f.HasColumn() {
+			continue // berkas banyak: bukan kolom, tidak dipakai sebagai @request.auth.*
+		}
 		col := schema.Ident(f.Name)
 		if f.Name == "id" || f.Type == schema.FieldRelation {
 			col += "::text"
@@ -783,15 +871,70 @@ func (s *Service) Shape(ctx context.Context, c *schema.Collection, rec Record, f
 // UPDATE ... WHERE id = $n AND <rule>. Tidak ada baris yang cocok = ErrNotFound; pemanggil
 // memutuskan 404/403 dari akses view.
 func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, body map[string]any, superuser bool, check Cond) (Record, error) {
+	return s.update(ctx, c, id, body, superuser, check, nil)
+}
+
+// RemoveFile melepas satu berkas dari field berkas banyak sebuah record lewat jalur update biasa (rule
+// update, hook, event realtime). Daftar sisanya dihitung di transaksi yang sama setelah barisnya dikunci,
+// jadi dua penghapusan atau update serentak tidak saling menimpa. ErrNotFound bila record tidak lolos
+// check atau berkas sudah tidak ada di daftar; FieldErrors bila field wajib dan daftarnya jadi kosong.
+func (s *Service) RemoveFile(ctx context.Context, c *schema.Collection, id, field, fileID string, superuser bool, check Cond) (Record, error) {
+	f, ok := c.Field(field)
+	if !ok || !f.Multi() {
+		return nil, ErrNotFound
+	}
+	return s.update(ctx, c, id, nil, superuser, check, func(tx pgx.Tx) (map[string]any, error) {
+		cur, err := files.Current(ctx, tx, files.Link{Collection: c.Name, Field: f.Name, RecordID: id})
+		if err != nil {
+			return nil, err
+		}
+		rest := make([]any, 0, len(cur))
+		found := false
+		for _, x := range cur {
+			if x == fileID {
+				found = true
+				continue
+			}
+			rest = append(rest, x)
+		}
+		if !found {
+			return nil, ErrNotFound
+		}
+		return map[string]any{f.Name: rest}, nil
+	})
+}
+
+// update adalah isi Update. adjust (opsional) dijalankan di dalam transaksi, sesudah baris dikunci, dan
+// menghasilkan body yang dipakai; tanpa adjust, body dari pemanggil.
+func (s *Service) update(ctx context.Context, c *schema.Collection, id string, body map[string]any, superuser bool, check Cond, adjust func(pgx.Tx) (map[string]any, error)) (Record, error) {
 	if !IsUUID(id) || check.none() {
 		return nil, ErrNotFound
 	}
-	values, errs := prepare(c, body, false, superuser)
-	if errs != nil {
-		return nil, errs
+	var values map[string]any
+	if adjust == nil {
+		v, errs := prepare(c, body, false, superuser)
+		if errs != nil {
+			return nil, errs
+		}
+		values = v
 	}
 	var rec, original Record
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if adjust != nil {
+			if _, err := lockRow(ctx, tx, c, id, check); err != nil {
+				return err
+			}
+			b, err := adjust(tx)
+			if err != nil {
+				return err
+			}
+			body = b
+			v, errs := prepare(c, body, false, superuser)
+			if errs != nil {
+				return errs
+			}
+			values = v
+		}
 		if s.hasHook(HookUpdate.BeforeEvent(), c) {
 			// Hook hanya berjalan bila baris lolos rule update; barisnya dikunci sampai COMMIT.
 			row, err := lockRow(ctx, tx, c, id, check)
@@ -825,6 +968,7 @@ func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, b
 			return err
 		}
 		rec = r
+		applyMultiFiles(c, rec, values)
 		if err := s.syncUpdated(ctx, tx, c, id, values, oldFiles); err != nil {
 			return err
 		}
@@ -851,6 +995,9 @@ func updateRow(ctx context.Context, tx pgx.Tx, c *schema.Collection, id string, 
 	sets := []string{schema.Ident("updated_at") + " = now()"}
 	cols := make([]string, 0, len(values))
 	for col := range values {
+		if f, ok := c.Field(col); ok && f.Multi() {
+			continue // berkas banyak: tidak punya kolom, diselaraskan lewat files.Sync
+		}
 		cols = append(cols, col)
 	}
 	sort.Strings(cols) // urutan parameter stabil

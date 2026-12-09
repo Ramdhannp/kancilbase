@@ -41,7 +41,11 @@ func NormalizeField(f Field) Field {
 		if f.MaxSizeMB == 0 {
 			f.MaxSizeMB = DefaultFileSizeMB
 		}
+		if f.MaxFiles == 1 {
+			f.MaxFiles = 0 // bentuk tersimpan tunggal: tanpa maxFiles
+		}
 	} else {
+		f.MaxFiles = 0
 		f.MimeTypes = nil
 		f.MaxSizeMB = 0
 		f.Public = false
@@ -110,12 +114,19 @@ func ValidateField(f Field, existing []Field, ignoreName string) error {
 				return invalid("mimeTypes", "Format MIME tidak valid, mis. image/png.")
 			}
 		}
+		if f.MaxFiles < 0 || f.MaxFiles > MaxFilesLimit {
+			return invalid("maxFiles", "Isi angka 1–%d.", MaxFilesLimit)
+		}
 	}
 	return nil
 }
 
 // AddColumnSQL menambah kolom untuk field baru.
+// Field berkas banyak (maxFiles > 1) tidak punya kolom, jadi hasilnya kosong.
 func AddColumnSQL(table string, f Field) []string {
+	if !f.HasColumn() {
+		return nil
+	}
 	return []string{"ALTER TABLE " + Ident(table) + " ADD COLUMN " + ColumnDef(f)}
 }
 
@@ -124,9 +135,26 @@ func DropColumnSQL(table, column string) []string {
 	return []string{"ALTER TABLE " + Ident(table) + " DROP COLUMN " + Ident(column)}
 }
 
+// DropFieldSQL seperti DropColumnSQL untuk sebuah field; kosong bila field tidak punya kolom.
+func DropFieldSQL(table string, f Field) []string {
+	if !f.HasColumn() {
+		return nil
+	}
+	return DropColumnSQL(table, f.Name)
+}
+
 // AlterColumnSQL mengubah field yang sudah ada: nama, tipe (hanya konversi yang lolos
 // ValidateTypeChange, lihat AlterTypeSQL), dan NOT NULL. Kosong bila perubahannya cuma di metadata.
 func AlterColumnSQL(table string, before, after Field) []string {
+	// Perpindahan tunggal ↔ banyak berkas menambah atau membuang kolom (UpdateField menolaknya bila ada data).
+	switch {
+	case !before.HasColumn() && !after.HasColumn():
+		return nil
+	case before.HasColumn() && !after.HasColumn():
+		return DropColumnSQL(table, before.Name)
+	case !before.HasColumn() && after.HasColumn():
+		return AddColumnSQL(table, after)
+	}
 	var stmts []string
 	if before.Name != after.Name {
 		stmts = append(stmts, "ALTER TABLE "+Ident(table)+" RENAME COLUMN "+Ident(before.Name)+" TO "+Ident(after.Name))

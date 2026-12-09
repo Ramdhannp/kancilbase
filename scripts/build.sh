@@ -13,8 +13,8 @@
 # Yang dilakukan (diukur di docs/binary-size.md):
 #   - CGO_ENABLED=0, -trimpath, -ldflags "-s -w"
 #   - -gcflags=<paket>=-l (tanpa inlining) HANYA untuk dependensi di jalur dingin: esbuild (hanya
-#     jalan saat memuat hook .ts), x/text, minio-go, dan lainnya. goja (VM hook) dan kode kita
-#     sendiri tetap di-inline penuh karena jalur panas.
+#     jalan saat memuat hook .ts), x/text, minio-go, dan lainnya. goja (VM hook), pgx (driver
+#     database di setiap request) dan kode kita sendiri tetap di-inline penuh karena jalur panas.
 #   - -tags nethttpomithttp2: tanpa HTTP/2 di net/http. Server kancil melayani HTTP/1.1 dan klien
 #     keluar (S3, penyedia pembayaran, OTP) otomatis memakai HTTP/1.1.
 set -euo pipefail
@@ -32,7 +32,8 @@ if [ -n "${VERSION:-}" ]; then
   ldflags="$ldflags -X github.com/Ramdhannp/kancilbase/internal/cli.Version=${VERSION}"
 fi
 
-# Dependensi jalur dingin atau terikat I/O (selisih kecepatan di bawah derau pengukuran).
+# Dependensi jalur dingin atau terikat I/O. pgx/puddle SENGAJA tidak ada di sini: jalur panas,
+# dan -l hanya menghemat ±0,14 MB (review #200).
 cold=(
   github.com/evanw/esbuild
   golang.org/x/text
@@ -47,7 +48,6 @@ cold=(
   github.com/philhofer
   github.com/dustin
   github.com/rs
-  github.com/jackc
 )
 gcflags=()
 for p in "${cold[@]}"; do

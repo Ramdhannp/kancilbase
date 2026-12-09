@@ -25,7 +25,7 @@ jalan, hanya ±2,5 MB lebih besar.
 | Langkah | Efek (linux/amd64) | Catatan |
 | --- | --- | --- |
 | Admin UI tertanam sebagai `.gz` (`ui/scripts/embed.mjs`, `internal/webui`) | ±0,7 MB | Disajikan dengan `Content-Encoding: gzip`, `Vary: Accept-Encoding`, ETag per varian; klien tanpa `Accept-Encoding: gzip` menerima hasil dekompresi. |
-| `-gcflags=<paket>/...=-l` untuk dependensi jalur dingin (esbuild, x/text, minio-go, pgx, dll.) | ±1,3 MB | Hanya dependensi yang jalan sekali atau terikat I/O. goja (VM hook) dan kode kita tetap di-inline penuh: tanpa inlining goja melambat 15–20% pada benchmark. |
+| `-gcflags=<paket>/...=-l` untuk dependensi jalur dingin (esbuild, x/text, minio-go, dll.) | ±1,2 MB | Hanya dependensi yang jalan sekali atau terikat I/O. goja (VM hook), pgx (driver database, dipakai setiap request) dan kode kita tetap di-inline penuh: tanpa inlining goja melambat 15–20% pada benchmark; pgx hanya akan menghemat ±0,14 MB (diukur di review #200), tidak sepadan dengan risiko memperlambat driver. |
 | `-tags nethttpomithttp2` | ±0,5 MB | `net/http` tanpa HTTP/2. Server melayani HTTP/1.1; klien keluar (S3, penyedia pembayaran, OTP) otomatis HTTP/1.1. |
 | `-trimpath -ldflags "-s -w"`, `CGO_ENABLED=0` | (sudah ada) | |
 
@@ -33,12 +33,17 @@ Ukuran terukur di mesin pengembangan (Go 1.25):
 
 | Build | Sebelum | Sesudah |
 | --- | ---: | ---: |
-| linux/amd64 (bawaan, UI tertanam) | 29.565.112 | 26.931.384 |
-| linux/amd64 `MINIMAL=1` (`noesbuild`) | - | 23.699.640 |
-| windows/amd64 (bawaan) | ±30,4 MB | 27.716.608 |
+| linux/amd64 (bawaan, UI tertanam) | 29.565.112 | 27.070.648 |
+| linux/amd64 `MINIMAL=1` (`noesbuild`) | - | 23.838.904 |
+| windows/amd64 (bawaan) | ±30,4 MB | ±27,9 MB (perkiraan; angka pasti di gerbang CI) |
 
-Angka di CI (`$GITHUB_STEP_SUMMARY` job `Build linux/amd64`) bisa berbeda beberapa puluh KB
+Angka di CI (`$GITHUB_STEP_SUMMARY` job `Gerbang ukuran binary`) bisa berbeda beberapa puluh KB
 karena toolchain runner; angka CI-lah yang dipakai gerbang.
+
+**Target 27.000.000 byte sedikit terlampaui** (±27,1 MB, sisa ±9,6% di bawah batas keras 30 MB):
+keputusan maintainer pada review #200 adalah tidak memakai `-l` pada pgx demi kecepatan driver.
+Target 27 MB adalah alat untuk memberi ruang tumbuh, bukan batas keras; yang memblokir PR tetap
+30 MB dan kenaikan > 10%.
 
 ## Penyumbang terbesar
 

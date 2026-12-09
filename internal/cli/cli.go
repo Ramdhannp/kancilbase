@@ -140,6 +140,7 @@ Variabel lingkungan:
   KANCIL_MIGRATIONS_DIR  folder file migrasi (bawaan ./migrations)
   KANCIL_HTTP            alamat HTTP (bawaan :8090)
   KANCIL_PUBLIC_URL      URL publik, untuk callback OAuth2
+  KANCIL_CORS_ORIGINS    origin yang boleh memanggil API dari peramban, mis. https://app.contoh.id (kosong = tanpa CORS)
   KANCIL_TRUSTED_PROXIES CIDR proxy/load balancer tepercaya, mis. 10.0.0.0/8 (X-Forwarded-For dipercaya hanya dari sini)
 
 Contoh:

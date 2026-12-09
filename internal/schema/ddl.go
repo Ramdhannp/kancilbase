@@ -48,9 +48,11 @@ func ColumnDef(f Field) string {
 
 // CreateTableSQL menghasilkan statement pembuatan tabel collection.
 func CreateTableSQL(name string, fields []Field) []string {
-	cols := make([]string, len(fields))
-	for i, f := range fields {
-		cols[i] = "  " + ColumnDef(f)
+	var cols []string
+	for _, f := range fields {
+		if f.HasColumn() {
+			cols = append(cols, "  "+ColumnDef(f))
+		}
 	}
 	stmts := []string{"CREATE TABLE " + Ident(name) + " (\n" + strings.Join(cols, ",\n") + "\n)"}
 	for _, f := range fields {

@@ -23,7 +23,7 @@ func fileFields(c *schema.Collection) []schema.Field {
 
 // fileLink menyusun Link satu field file untuk record id oleh pelaku di ctx.
 func fileLink(ctx context.Context, c *schema.Collection, f schema.Field, id string) files.Link {
-	return files.Link{Collection: c.Name, Field: f.Name, RecordID: id, Max: 1, Actor: files.ActorFrom(ctx)}
+	return files.Link{Collection: c.Name, Field: f.Name, RecordID: id, Max: f.FileLimit(), Actor: files.ActorFrom(ctx)}
 }
 
 // checkFilesEnabled menolak nilai field file bila layanan berkas tidak aktif: tanpa layanan itu
@@ -34,7 +34,7 @@ func (s *Service) checkFilesEnabled(c *schema.Collection, values map[string]any)
 	}
 	var errs FieldErrors
 	for _, f := range fileFields(c) {
-		if v, ok := values[f.Name]; ok && v != nil {
+		if v, ok := values[f.Name]; ok && v != nil && !emptyList(v) {
 			if errs == nil {
 				errs = FieldErrors{}
 			}
@@ -51,6 +51,12 @@ func linkError(field string, err error) error {
 		return FieldErrors{field: le.Message}
 	}
 	return err
+}
+
+// emptyList: nilai field berkas banyak yang kosong ([]) tidak butuh layanan berkas.
+func emptyList(v any) bool {
+	list, ok := v.([]string)
+	return ok && len(list) == 0
 }
 
 func asID(v any) string {
@@ -74,6 +80,16 @@ func (s *Service) attachNew(ctx context.Context, tx pgx.Tx, c *schema.Collection
 		return nil
 	}
 	for _, f := range fileFields(c) {
+		if f.Multi() {
+			list, _ := values[f.Name].([]string)
+			if len(list) == 0 {
+				continue
+			}
+			if err := s.Files.Sync(ctx, tx, fileLink(ctx, c, f, id), nil, list); err != nil {
+				return linkError(f.Name, err)
+			}
+			continue
+		}
 		next := asID(values[f.Name])
 		if next == "" {
 			continue
@@ -90,6 +106,9 @@ func (s *Service) attachNew(ctx context.Context, tx pgx.Tx, c *schema.Collection
 func fileColumns(ctx context.Context, tx pgx.Tx, c *schema.Collection, id string, only map[string]any) (map[string]string, error) {
 	var cols []schema.Field
 	for _, f := range fileFields(c) {
+		if f.Multi() {
+			continue // daftarnya dibaca files.Sync dari _record_files
+		}
 		if only != nil {
 			if _, ok := only[f.Name]; !ok {
 				continue
@@ -137,6 +156,14 @@ func (s *Service) syncUpdated(ctx context.Context, tx pgx.Tx, c *schema.Collecti
 	for _, f := range fileFields(c) {
 		v, ok := values[f.Name]
 		if !ok {
+			continue
+		}
+		if f.Multi() {
+			// Daftar lama dibaca Sync dari _record_files; baris record sudah dikunci oleh UPDATE.
+			list, _ := v.([]string)
+			if err := s.Files.Sync(ctx, tx, fileLink(ctx, c, f, id), nil, list); err != nil {
+				return linkError(f.Name, err)
+			}
 			continue
 		}
 		if err := s.Files.Sync(ctx, tx, fileLink(ctx, c, f, id), ids(old[f.Name]), ids(asID(v))); err != nil {

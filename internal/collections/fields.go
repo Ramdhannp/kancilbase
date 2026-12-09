@@ -81,7 +81,7 @@ func checkConvertible(ctx context.Context, tx pgx.Tx, table string, before, afte
 	if after.Type == schema.FieldSelect {
 		args = append(args, after.Options)
 	}
-	var n int
+	var n int64
 	var samples []string
 	if err := tx.QueryRow(ctx, q, args...).Scan(&n, &samples); err != nil {
 		return err
@@ -211,13 +211,18 @@ func (s *Service) UpdateField(ctx context.Context, idOrName, fieldName string, f
 			}
 		}
 		if after.Required && !before.Required && after.Type != schema.FieldBool {
-			n, err := countRows(ctx, tx, c.Name, schema.Ident(before.Name)+" IS NULL")
+			n, err := countEmpty(ctx, tx, c.Name, before)
 			if err != nil {
 				return err
 			}
 			if n > 0 {
 				return &schema.ValidationError{Field: "required", Message: fmt.Sprintf(
 					"%d record masih kosong di field ini. Isi dulu sebelum menjadikannya wajib.", n)}
+			}
+		}
+		if before.Type == schema.FieldFile && after.Type == schema.FieldFile && before.Multi() != after.Multi() {
+			if err := checkFileModeChange(ctx, tx, c.Name, before); err != nil {
+				return err
 			}
 		}
 		res.SQL = schema.AlterColumnSQL(c.Name, before, after)
@@ -280,11 +285,11 @@ func (s *Service) DeleteField(ctx context.Context, idOrName, fieldName string, d
 		if c.Fields[i].System {
 			return &ConflictError{Message: "Field sistem tidak bisa dihapus."}
 		}
-		filled, err := countRows(ctx, tx, c.Name, schema.Ident(fieldName)+" IS NOT NULL")
+		filled, err := countFilled(ctx, tx, c.Name, c.Fields[i])
 		if err != nil {
 			return err
 		}
-		res.SQL = schema.DropColumnSQL(c.Name, fieldName)
+		res.SQL = schema.DropFieldSQL(c.Name, c.Fields[i])
 		if err := execAll(ctx, tx, res.SQL); err != nil {
 			return err
 		}
@@ -324,4 +329,41 @@ func hasFileField(c *schema.Collection) bool {
 		}
 	}
 	return false
+}
+
+// countFilled menghitung record yang field-nya berisi nilai; field berkas banyak dihitung dari _record_files.
+func countFilled(ctx context.Context, tx pgx.Tx, table string, f schema.Field) (int64, error) {
+	if f.HasColumn() {
+		return countRows(ctx, tx, table, schema.Ident(f.Name)+" IS NOT NULL")
+	}
+	var n int64
+	err := tx.QueryRow(ctx, `SELECT count(DISTINCT record_id) FROM _record_files WHERE collection = $1 AND field = $2`, table, f.Name).Scan(&n)
+	return n, err
+}
+
+// countEmpty menghitung record yang field-nya masih kosong.
+func countEmpty(ctx context.Context, tx pgx.Tx, table string, f schema.Field) (int64, error) {
+	if f.HasColumn() {
+		return countRows(ctx, tx, table, schema.Ident(f.Name)+" IS NULL")
+	}
+	var n int64
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM `+schema.Ident(table)+` t WHERE NOT EXISTS (
+		SELECT 1 FROM _record_files rf WHERE rf.collection = $1 AND rf.field = $2 AND rf.record_id = t.id)`, table, f.Name).Scan(&n)
+	return n, err
+}
+
+// checkFileModeChange menolak perpindahan satu berkas ↔ banyak berkas (maxFiles 1 ↔ >1) bila sudah ada
+// record yang berisi berkas di field itu: lokasi nilainya berbeda (kolom vs _record_files) dan konversi
+// data di luar lingkup. Tanpa data, perpindahan hanya menambah atau membuang kolom kosong.
+func checkFileModeChange(ctx context.Context, tx pgx.Tx, table string, before schema.Field) error {
+	n, err := countFilled(ctx, tx, table, before)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	return &schema.ValidationError{Field: "maxFiles", Message: fmt.Sprintf(
+		"%d record sudah punya berkas di field ini. Mengubah maxFiles antara 1 dan lebih dari 1 tidak mengonversi data; "+
+			"kosongkan field itu dulu atau buat field baru.", n)}
 }

@@ -271,10 +271,12 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 		AllowedMime: f.MimeTypes, MaxBytes: maxBytes,
 	}, part)
 	if err != nil {
+		s.appMetrics().observeUpload("failed", 0)
 		s.logFile(r, "warn", "file.upload_failed", c.Name, map[string]any{"field": f.Name, "reason": uploadFailReason(err)})
 		s.writeUploadError(w, r, err, sizeLim)
 		return
 	}
+	s.appMetrics().observeUpload("ok", file.Size)
 	s.logFile(r, "info", "file.upload", c.Name, map[string]any{
 		"fileId": file.ID, "field": f.Name, "driver": file.Driver, "size": file.Size, "mime": file.MimeType,
 	})

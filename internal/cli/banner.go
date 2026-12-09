@@ -25,6 +25,8 @@ type startupInfo struct {
 	// NeedsSetup: belum ada superuser. SetupToken: KANCIL_SETUP_TOKEN diatur (halaman setup meminta token).
 	NeedsSetup bool
 	SetupToken bool
+	// Metrics: KANCIL_METRICS_TOKEN diatur, jadi /api/metrics aktif (tokennya tidak pernah dicetak).
+	Metrics bool
 	// MigrationsDir dan Pending (-1 = tidak diketahui).
 	MigrationsDir string
 	Pending       int
@@ -57,7 +59,10 @@ func printStartup(w io.Writer, s startupInfo) {
 	fmt.Fprintf(w, "\n%s berjalan (mode %s)\n\n", name, s.Env)
 	fmt.Fprintf(w, "  Admin UI   %s/_/\n", s.BaseURL)
 	fmt.Fprintf(w, "  REST API   %s/api/\n", s.BaseURL)
-	fmt.Fprintf(w, "  Health     %s/api/health\n", s.BaseURL)
+	fmt.Fprintf(w, "  Health     %s/api/health (siap: %s/api/health?ready=1)\n", s.BaseURL, s.BaseURL)
+	if s.Metrics {
+		fmt.Fprintf(w, "  Metrics    %s/api/metrics (Authorization: Bearer %s)\n", s.BaseURL, EnvMetricsToken)
+	}
 	switch {
 	case s.setupUnprotected():
 		fmt.Fprintln(w, "\n  ⚠ PERINGATAN: instance production ini belum punya superuser dan KANCIL_SETUP_TOKEN tidak diatur.")

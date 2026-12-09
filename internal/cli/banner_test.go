@@ -99,3 +99,36 @@ func TestSetupTokenEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestMetricsTokenEnv(t *testing.T) {
+	for token, wantErr := range map[string]bool{"": false, "abc123": true, "0123456789abcdef": false} {
+		a := &App{Getenv: func(k string) (string, bool) {
+			if k == EnvMetricsToken && token != "" {
+				return token, true
+			}
+			return "", false
+		}}
+		got, err := a.metricsToken()
+		if (err != nil) != wantErr || (err == nil && got != token) {
+			t.Errorf("token %q: %q, %v", token, got, err)
+		}
+		if err != nil && (!strings.Contains(err.Error(), EnvMetricsToken) || strings.Contains(err.Error(), token)) {
+			t.Errorf("pesan galat harus menyebut variabel, bukan nilainya: %v", err)
+		}
+	}
+}
+
+func TestPrintStartupMetricsLine(t *testing.T) {
+	render := func(metrics bool) string {
+		var b strings.Builder
+		printStartup(&b, startupInfo{Version: "v1", Env: "production", BaseURL: "https://api.contoh.id", Metrics: metrics})
+		return b.String()
+	}
+	if out := render(false); strings.Contains(out, "Metrics") || !strings.Contains(out, "?ready=1") {
+		t.Errorf("tanpa metrik:\n%s", out)
+	}
+	out := render(true)
+	if !strings.Contains(out, "Metrics    https://api.contoh.id/api/metrics") || strings.Contains(out, "0123456789") {
+		t.Errorf("dengan metrik:\n%s", out)
+	}
+}

@@ -145,11 +145,20 @@ const (
 	MinSetupTokenLen = 16
 )
 
+// EnvMetricsToken mengaktifkan GET /api/metrics (Prometheus) dan menjadi bearer token-nya; panjang
+// minimumnya sama dengan token setup.
+const EnvMetricsToken = "KANCIL_METRICS_TOKEN"
+
 // setupToken membaca KANCIL_SETUP_TOKEN ("" = tidak diatur) dan menolak token yang terlalu pendek.
-func (a *App) setupToken() (string, error) {
-	tok := a.env(EnvSetupToken)
+func (a *App) setupToken() (string, error) { return a.secretToken(EnvSetupToken) }
+
+// metricsToken membaca KANCIL_METRICS_TOKEN ("" = metrik mati) dan menolak token yang terlalu pendek.
+func (a *App) metricsToken() (string, error) { return a.secretToken(EnvMetricsToken) }
+
+func (a *App) secretToken(name string) (string, error) {
+	tok := a.env(name)
 	if tok != "" && len(tok) < MinSetupTokenLen {
-		return "", fmt.Errorf("%s terlalu pendek: minimal %d karakter (contoh: openssl rand -hex 24)", EnvSetupToken, MinSetupTokenLen)
+		return "", fmt.Errorf("%s terlalu pendek: minimal %d karakter (contoh: openssl rand -hex 24)", name, MinSetupTokenLen)
 	}
 	return tok, nil
 }
@@ -171,6 +180,10 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	if err != nil {
 		return err
 	}
+	metricsToken, err := a.metricsToken()
+	if err != nil {
+		return err
+	}
 	pool, err := openDB(ctx, dsn)
 	if err != nil {
 		return err
@@ -182,6 +195,8 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL, Version: Version, StartedAt: time.Now()}
 	// Token setup opsional: bila diisi, halaman/endpoint setup superuser pertama wajib membawanya.
 	srv.SetupToken = setupToken
+	// Metrik Prometheus opt-in: hanya aktif bila KANCIL_METRICS_TOKEN diisi.
+	srv.MetricsToken = metricsToken
 	// Setelan SMTP non-rahasia ada di _settings (admin UI); kredensial hanya dari environment.
 	srv.SMTPCredentials = mailer.Credentials{Username: a.env(mailer.EnvUsername), Password: a.env(mailer.EnvPassword)}
 
@@ -267,7 +282,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	go func() { errc <- hs.Serve(ln) }()
 	base := baseURL(f.publicURL, ln.Addr())
 	log.Info("KancilBase berjalan", "versi", Version, "alamat", base, "admin", base+"/_/", "env", cfg.Env, "migrasi", cfg.MigrationsDir)
-	info := startupInfo{Version: Version, Env: cfg.Env, BaseURL: base, Postgres: localPG, SetupToken: srv.SetupToken != "",
+	info := startupInfo{Version: Version, Env: cfg.Env, BaseURL: base, Postgres: localPG, SetupToken: srv.SetupToken != "", Metrics: srv.MetricsToken != "",
 		MigrationsDir: relPath(a.WorkDir, cfg.MigrationsDir), Watching: cfg.Env == config.EnvDev}
 	if hooksActive {
 		info.HooksDir = hooksDir

@@ -341,7 +341,9 @@ func (g *Generator) Prepare(f File) (Pending, bool) {
 	for name := range g.reserved {
 		if m := tsPrefix.FindStringSubmatch(name); m != nil {
 			var n int64
-			fmt.Sscan(m[1], &n)
+			if _, err := fmt.Sscan(m[1], &n); err != nil {
+				continue
+			}
 			if n >= ts {
 				ts = n + 1
 			}
@@ -417,7 +419,9 @@ func lastTimestamp(dir string) int64 {
 			continue
 		}
 		var n int64
-		fmt.Sscan(m[1], &n)
+		if _, err := fmt.Sscan(m[1], &n); err != nil {
+			continue
+		}
 		if n > last {
 			last = n
 		}

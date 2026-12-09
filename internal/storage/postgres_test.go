@@ -115,11 +115,12 @@ func TestPostgresDriver(t *testing.T) {
 
 	t.Run("hanya untuk berkas ber-driver postgres", func(t *testing.T) {
 		obj := Object{ID: newPGFile(t, pool, DriverLocal)}
+		before := chunkCount(t, pool)
 		if _, err := d.Put(ctx, obj, bytes.NewReader([]byte("x")), PutOptions{}); err == nil {
 			t.Fatal("seharusnya ditolak trigger")
 		}
-		if chunkCount(t, pool) != chunkCount(t, pool) { // tidak ada sisa
-			t.Fatal("tidak mungkin")
+		if chunkCount(t, pool) != before { // tidak ada sisa
+			t.Fatal("potongan tersisa setelah penolakan trigger")
 		}
 	})
 

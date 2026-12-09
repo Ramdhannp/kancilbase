@@ -12,6 +12,12 @@ import (
 // dilihat siapa pun yang login, satu superuser, dan satu pengguna.
 func newRealtimeJWTEnv(t *testing.T) (e *testEnv, suToken, userToken, userID string) {
 	t.Helper()
+	return newRealtimeJWTEnvHeartbeat(t, 150*time.Millisecond)
+}
+
+// newRealtimeJWTEnvHeartbeat seperti newRealtimeJWTEnv dengan heartbeat broker tertentu.
+func newRealtimeJWTEnvHeartbeat(t *testing.T, heartbeat time.Duration) (e *testEnv, suToken, userToken, userID string) {
+	t.Helper()
 	e = newJWTEnv(t)
 	seedSuperuser(e, "admin@contoh.id", "kancil12345")
 	su := login(e, "admin@contoh.id", "kancil12345")
@@ -33,7 +39,7 @@ func newRealtimeJWTEnv(t *testing.T) (e *testEnv, suToken, userToken, userID str
 		t.Fatalf("login pengguna: %d %v", code, out)
 	}
 	userToken = out["token"].(string)
-	startRealtime(e)
+	startRealtimeHeartbeat(e, "test-1", heartbeat)
 	return e, suToken, userToken, userID
 }
 
@@ -77,14 +83,13 @@ func (c *sseConn) wantDisconnect(reason string) {
 
 // Stream berakhir tepat saat access token pemanggilnya habis; klien membuka ulang dengan token baru.
 func TestRealtimeEndsWhenAccessTokenExpires(t *testing.T) {
-	e, suToken, _, _ := newRealtimeJWTEnv(t)
+	// Heartbeat panjang: hanya pewaktu kedaluwarsa yang bisa mengakhiri stream tepat waktu.
+	e, suToken, _, _ := newRealtimeJWTEnvHeartbeat(t, time.Minute)
 	secret, _ := auth.LoadOrCreateSecret(context.Background(), e.pool)
 	claims, _ := auth.ParseToken(secret, suToken, time.Now())
 	claims.ExpiresAt = time.Now().Add(2 * time.Second).Unix()
 	short, _ := auth.SignToken(secret, *claims)
 
-	// Heartbeat panjang: hanya pewaktu kedaluwarsa yang bisa mengakhiri stream tepat waktu.
-	e.api.Realtime.Heartbeat = time.Minute
 	c := e.sse("posts", bearer(short))
 	e.addPost(suToken, "sebelum habis")
 	if ev := c.next(); ev.Event != "posts" || ev.Data["action"] != "create" {

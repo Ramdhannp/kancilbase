@@ -99,7 +99,9 @@ func TestDevGitignoreRules(t *testing.T) {
 		dsn := env["DATABASE_URL"]
 		delete(env, "DATABASE_URL")
 		if preGitignore != nil {
-			os.WriteFile(filepath.Join(wd, ".gitignore"), []byte(*preGitignore), 0o644)
+			if err := os.WriteFile(filepath.Join(wd, ".gitignore"), []byte(*preGitignore), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		var got devpg.Options
 		stopped := false

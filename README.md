@@ -1,0 +1,97 @@
+# KancilBase
+
+[![Go CI](https://github.com/Ramdhannp/kancilbase/actions/workflows/go.yml/badge.svg)](https://github.com/Ramdhannp/kancilbase/actions/workflows/go.yml)
+[![UI CI](https://github.com/Ramdhannp/kancilbase/actions/workflows/ui.yml/badge.svg)](https://github.com/Ramdhannp/kancilbase/actions/workflows/ui.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**The lightest open-source BaaS built on PostgreSQL.** *"Cilik, irit, lincah"* — small, frugal, nimble.
+
+> 🇮🇩 Versi Indonesia: [README.id.md](README.id.md)
+
+*Kancil* is the mouse-deer of Javanese folklore: tiny, but it outsmarts everyone. KancilBase
+follows that spirit: one static Go binary (no CGO), an embedded admin UI, and PostgreSQL as the
+only dependency. No extra services to run.
+
+> **Status:** pre-release. The road to `v0.5.0` (production-ready) is tracked in
+> [`docs/plans/plan-3.md`](docs/plans/plan-3.md) and the issues labelled `plan-3`. Until that
+> release, do not rely on KancilBase for production workloads.
+
+<!-- TODO(P3-F5): add the demo GIF here once examples/notes exists. -->
+<p align="center"><em>Demo GIF coming soon.</em></p>
+
+## Features
+
+| Area | What you get |
+| --- | --- |
+| Collections | Collections and typed fields, REST CRUD with filter, sort, `expand`, and `fields`. |
+| Access rules | Per-operation rules written in a small expression language, compiled to parameterised SQL. |
+| Auth | Email/password, JWT with rotating refresh tokens, OAuth2 (Google, GitHub) with PKCE, email verification and password reset over SMTP. |
+| Migrations | DDL + metadata migrations with checksums, drift detection, advisory locks, `migrate up/down/status/snapshot`, and a schema lock in production. |
+| Files & media | Local, PostgreSQL, and S3-compatible storage drivers, signed URLs, size limits, quotas, background cleanup. |
+| JS hooks | `kb_hooks/` with before/after record hooks, `routerAdd`, `cronAdd`; TypeScript via embedded esbuild, hot reload in dev. |
+| Realtime | Server-Sent Events with an outbox, `LISTEN/NOTIFY`, replay with `Last-Event-ID`, and rule-checked fan-out. Hidden fields never leave the server. |
+| Plugins | Compiled-in Go plugins (hooks, routes, jobs) with official Midtrans, Xendit, and WhatsApp OTP plugins. |
+| Admin UI | React admin panel embedded in the binary and served at `/_/`. |
+
+Features by release are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## Quickstart
+
+You need PostgreSQL 14 or newer for production. For trying things out you do not need to install
+it: both paths below start one for you.
+
+### Path A: Docker Compose
+
+```bash
+git clone https://github.com/Ramdhannp/kancilbase.git
+cd kancilbase
+docker compose up
+```
+
+This starts PostgreSQL, applies migrations, and serves KancilBase at <http://localhost:8090>.
+Create the first superuser from the setup page in the admin UI (`/_/`), or from the terminal:
+
+```bash
+docker compose exec kancil kancil superuser create --email admin@example.com
+```
+
+Details: [docs/docker.md](docs/docker.md).
+
+### Path B: `kancil dev`
+
+Requires Go 1.24+ and Node.js 22+ to build from source (prebuilt binaries arrive with `v0.5.0`).
+
+```bash
+git clone https://github.com/Ramdhannp/kancilbase.git
+cd kancilbase
+(cd ui && npm ci && npm run build:embed)
+go run ./cmd/kancil dev
+```
+
+With `DATABASE_URL` empty, `kancil dev` downloads a local PostgreSQL 16 once into
+`~/.kancilbase/` (internet required on first run), keeps project data in `./kb_data`, applies
+pending migrations, and prints the admin UI and API addresses. Open <http://localhost:8090>.
+In dev mode, schema changes made in the admin UI are written as files to `./migrations`, and
+JS hooks in `./kb_hooks` reload automatically.
+
+Run `kancil --help` or `kancil <command> --help` for all commands and flags.
+
+## Documentation
+
+All documentation is currently in Indonesian; the EN/ID documentation site is planned for `v0.5.0`.
+
+- [Docker and deployment](docs/docker.md)
+- [Quickstart audit](docs/quickstart-audit.md)
+- [Writing Go plugins](docs/plugin-authoring.md), [plugin hooks](docs/plugin-hooks.md), [`_plugins` schema](docs/plugins-schema.md)
+- Plugins: [Midtrans](docs/plugin-midtrans.md), [Xendit](docs/plugin-xendit.md), [WhatsApp OTP](docs/plugin-otp-whatsapp.md)
+- Realtime: [SSE](docs/realtime-sse.md), [schema](docs/realtime-schema.md)
+- [Admin UI](ui/README.md)
+
+## Contributing and security
+
+- Contributions are welcome: read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
+- Found a vulnerability? Do **not** open a public issue. Follow [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)

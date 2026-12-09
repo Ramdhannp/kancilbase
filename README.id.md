@@ -1,0 +1,98 @@
+# KancilBase
+
+[![Go CI](https://github.com/Ramdhannp/kancilbase/actions/workflows/go.yml/badge.svg)](https://github.com/Ramdhannp/kancilbase/actions/workflows/go.yml)
+[![UI CI](https://github.com/Ramdhannp/kancilbase/actions/workflows/ui.yml/badge.svg)](https://github.com/Ramdhannp/kancilbase/actions/workflows/ui.yml)
+[![Lisensi: MIT](https://img.shields.io/badge/lisensi-MIT-blue.svg)](LICENSE)
+
+**BaaS open source paling ringan berbasis PostgreSQL.** *"Cilik, irit, lincah."*
+
+> 🇬🇧 English version: [README.md](README.md)
+
+*Kancil* adalah si pintar dari dongeng Nusantara: kecil, tetapi bisa mengakali semua. KancilBase
+mengikuti semangat itu: satu binary Go statis (tanpa CGO), admin UI tertanam, dan PostgreSQL
+sebagai satu-satunya dependensi. Tidak ada layanan tambahan yang harus dijalankan.
+
+> **Status:** pra-rilis. Jalan menuju `v0.5.0` (siap production) dilacak di
+> [`docs/plans/plan-3.md`](docs/plans/plan-3.md) dan issue berlabel `plan-3`. Sebelum rilis itu,
+> jangan andalkan KancilBase untuk beban kerja production.
+
+<!-- TODO(P3-F5): pasang GIF demo di sini setelah examples/notes tersedia. -->
+<p align="center"><em>GIF demo menyusul.</em></p>
+
+## Fitur
+
+| Area | Isi |
+| --- | --- |
+| Collections | Collection dan field bertipe, REST CRUD dengan filter, sort, `expand`, dan `fields`. |
+| Aturan akses | Rule per operasi dalam bahasa ekspresi kecil, dikompilasi menjadi SQL berparameter. |
+| Auth | Email/password, JWT dengan refresh berotasi, OAuth2 (Google, GitHub) dengan PKCE, verifikasi email dan reset password lewat SMTP. |
+| Migrasi | Migrasi DDL + metadata dengan checksum, deteksi drift, advisory lock, `migrate up/down/status/snapshot`, dan kunci skema di production. |
+| Berkas & media | Driver penyimpanan lokal, PostgreSQL, dan S3, URL bertanda tangan, batas ukuran, kuota, pembersihan berkala. |
+| JS hooks | `kb_hooks/` dengan hook before/after record, `routerAdd`, `cronAdd`; TypeScript lewat esbuild tertanam, hot reload di dev. |
+| Realtime | Server-Sent Events dengan outbox, `LISTEN/NOTIFY`, replay lewat `Last-Event-ID`, dan penyebaran yang dicek rule. Field hidden tidak pernah keluar dari server. |
+| Plugin | Plugin Go yang dikompilasi ke binary (hook, route, job) dengan plugin resmi Midtrans, Xendit, dan OTP WhatsApp. |
+| Admin UI | Panel admin React tertanam di binary, disajikan di `/_/`. |
+
+Daftar fitur per rilis ada di [CHANGELOG.md](CHANGELOG.md).
+
+## Mulai cepat
+
+PostgreSQL 14 atau lebih baru dibutuhkan untuk production. Untuk mencoba, Anda tidak perlu
+memasangnya: kedua jalur di bawah menyalakannya sendiri.
+
+### Jalur A: Docker Compose
+
+```bash
+git clone https://github.com/Ramdhannp/kancilbase.git
+cd kancilbase
+docker compose up
+```
+
+Perintah ini menyalakan PostgreSQL, menerapkan migrasi, dan menyajikan KancilBase di
+<http://localhost:8090>. Buat superuser pertama dari halaman setup di admin UI (`/_/`), atau
+dari terminal:
+
+```bash
+docker compose exec kancil kancil superuser create --email admin@contoh.id
+```
+
+Rincian: [docs/docker.md](docs/docker.md).
+
+### Jalur B: `kancil dev`
+
+Butuh Go 1.24+ dan Node.js 22+ untuk membangun dari sumber (binary siap pakai hadir bersama `v0.5.0`).
+
+```bash
+git clone https://github.com/Ramdhannp/kancilbase.git
+cd kancilbase
+(cd ui && npm ci && npm run build:embed)
+go run ./cmd/kancil dev
+```
+
+Bila `DATABASE_URL` kosong, `kancil dev` mengunduh Postgres 16 lokal sekali ke `~/.kancilbase/`
+(butuh internet pada pemakaian pertama), menyimpan data proyek di `./kb_data`, menerapkan migrasi
+yang tertunda, lalu mencetak alamat admin UI dan API. Buka <http://localhost:8090>. Di mode dev,
+perubahan skema dari admin UI ditulis sebagai file ke `./migrations`, dan JS hooks di `./kb_hooks`
+dimuat ulang otomatis.
+
+Jalankan `kancil --help` atau `kancil <perintah> --help` untuk semua perintah dan flag.
+
+## Dokumentasi
+
+- [Docker dan deploy](docs/docker.md)
+- [Audit alur mulai cepat](docs/quickstart-audit.md)
+- [Menulis plugin Go](docs/plugin-authoring.md), [hook plugin](docs/plugin-hooks.md), [skema `_plugins`](docs/plugins-schema.md)
+- Plugin: [Midtrans](docs/plugin-midtrans.md), [Xendit](docs/plugin-xendit.md), [OTP WhatsApp](docs/plugin-otp-whatsapp.md)
+- Realtime: [SSE](docs/realtime-sse.md), [skema](docs/realtime-schema.md)
+- [Admin UI](ui/README.md)
+
+Situs dokumentasi EN + ID direncanakan hadir bersama `v0.5.0`.
+
+## Berkontribusi dan keamanan
+
+- Kontribusi disambut: baca [CONTRIBUTING.md](CONTRIBUTING.md) dan [Kode Etik](CODE_OF_CONDUCT.md).
+- Menemukan kerentanan? **Jangan** buka issue publik. Ikuti [SECURITY.md](SECURITY.md).
+
+## Lisensi
+
+[MIT](LICENSE)

@@ -212,6 +212,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
 	admin.HandleFunc("GET /api/admin/plugins", s.listPlugins)
 	admin.HandleFunc("PATCH /api/admin/plugins/{name}", s.updatePlugin)
+	admin.HandleFunc("GET /api/admin/plugins/logs/payments", s.paymentLogs)
+	admin.HandleFunc("GET /api/admin/plugins/logs/otp", s.otpLogs)
 	admin.HandleFunc("POST /api/admin/hooks/reload", s.reloadHooks)
 	admin.HandleFunc("GET /api/admin/hooks/logs", s.hookLogs)
 	admin.HandleFunc("GET /api/admin/hooks/cron/{name}/runs", s.cronRuns)

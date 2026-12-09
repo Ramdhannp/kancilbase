@@ -110,6 +110,34 @@ jobs:
           path: sizes
           retention-days: 7
 
+  # Dockerfile adalah jalur quickstart A (README): bangun image (tanpa push) untuk build bawaan dan
+  # minimal, lalu jalankan `kancil version` di dalam container. Uji compose lengkap ada di #191.
+  docker:
+    name: Docker build (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: bawaan
+            minimal: ""
+          - variant: minimal
+            minimal: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: docker build (tanpa push)
+        env:
+          MINIMAL: ${{ matrix.minimal }}
+        run: |
+          docker buildx build --load --tag kancilbase:ci \
+            --build-arg VERSION=v0.0.0-ci --build-arg MINIMAL="$MINIMAL" .
+      - name: kancil version di dalam container
+        run: |
+          docker run --rm kancilbase:ci version
+          docker image inspect kancilbase:ci --format 'image: {{.Size}} byte'
+
   # Ukuran linux/amd64 di branch dasar (hanya PR), dibangun ulang dengan cara yang sama.
   base-size:
     name: Ukuran branch dasar

@@ -349,16 +349,19 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	}
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
-	go func() { errc <- hs.Serve(ln) }()
 	base := baseURL(f.publicURL, ln.Addr())
-	log.Info("KancilBase berjalan", "versi", Version, "alamat", base, "admin", base+"/_/", "env", cfg.Env, "migrasi", cfg.MigrationsDir)
 	info := startupInfo{Version: Version, Env: cfg.Env, BaseURL: base, Postgres: localPG, CORS: srv.CORS.String(), TrustedProxies: f.trustedProxies, SetupToken: srv.SetupToken != "",
 		MigrationsDir: relPath(a.WorkDir, cfg.MigrationsDir), Watching: cfg.Env == config.EnvDev}
 	if hooksActive {
 		info.HooksDir = hooksDir
 	}
 	migs, migsErr := cfg.Migrations()
+	// Keadaan startup (migrasi tertunda, superuser, hooks) dihitung SEBELUM server menerima request: klien
+	// (atau tes) yang mulai membatalkan ctx begitu /api/health menjawab tidak boleh membuat query ini gagal
+	// dan banner kehilangan informasinya. Koneksi yang masuk lebih dulu menunggu di backlog listener.
 	startupState(ctx, pool, migs, migsErr, &info)
+	go func() { errc <- hs.Serve(ln) }()
+	log.Info("KancilBase berjalan", "versi", Version, "alamat", base, "admin", base+"/_/", "env", cfg.Env, "migrasi", cfg.MigrationsDir)
 	if info.HooksDir != "" {
 		info.HooksDir = relPath(a.WorkDir, hooksDir)
 	}

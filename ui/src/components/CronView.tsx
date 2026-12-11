@@ -5,6 +5,8 @@ import { ExecStatusBadge } from "@/components/HooksPage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cronTable, relativeIn, type CronEntry } from "@/lib/hooks";
+import { fetchCronRuns } from "@/lib/hooksApi";
+import { useQuery } from "@/lib/useApi";
 import { cn } from "@/lib/utils";
 
 const fmt = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
@@ -14,7 +16,7 @@ interface CronViewProps {
   executions: HookExecution[];
   /** Waktu acuan untuk menghitung jadwal berikutnya. */
   now: Date;
-  onRunNow: (job: CronEntry) => void;
+  onRunNow: (job: CronEntry) => Promise<void>;
   onOpen: (file: string, line: number) => void;
 }
 
@@ -22,6 +24,8 @@ interface CronViewProps {
 export function CronView({ files, executions, now, onRunNow, onOpen }: CronViewProps) {
   const jobs = useMemo(() => cronTable(files, executions, now), [files, executions, now]);
   const [open, setOpen] = useState<string | null>(null);
+  const [running, setRunning] = useState<string | null>(null);
+  const [runsTick, setRunsTick] = useState(0);
   const key = (j: CronEntry) => `${j.file}:${j.line}`;
   const problems = jobs.filter((j) => !j.active);
 
@@ -141,7 +145,18 @@ export function CronView({ files, executions, now, onRunNow, onOpen }: CronViewP
                           )}
                         </td>
                         <td className="py-2.5 pr-4 text-right align-top">
-                          <Button size="sm" disabled={!j.active} onClick={() => onRunNow(j)} title={j.active ? "Jalankan handler sekarang, di luar jadwal" : "Job tidak aktif"}>
+                          <Button
+                            size="sm"
+                            disabled={!j.active || running !== null}
+                            onClick={async () => {
+                              setRunning(j.name);
+                              try {
+                                await onRunNow(j);
+                              } finally {
+                                setRunning(null);
+                                setRunsTick((n) => n + 1);
+                              }
+                            }} title={j.active ? "Jalankan handler sekarang, di luar jadwal" : "Job tidak aktif"}>
                             <Play aria-hidden="true" />
                             Jalankan sekarang
                           </Button>
@@ -167,24 +182,7 @@ export function CronView({ files, executions, now, onRunNow, onOpen }: CronViewP
                                   <p className="mt-1.5 text-fg-muted">Tidak ada: job tidak aktif.</p>
                                 )}
                               </div>
-                              <div className="rounded-md border border-border p-3">
-                                <h3 className="text-[13px] font-medium">Riwayat jalan</h3>
-                                {j.runs.length ? (
-                                  <ul className="mt-1.5 space-y-1.5">
-                                    {j.runs.slice(0, 5).map((r) => (
-                                      <li key={r.id} className="flex flex-wrap items-center gap-2">
-                                        <ExecStatusBadge status={r.status} />
-                                        <span className="text-fg-muted">
-                                          {fmt.format(new Date(r.at))} · {r.durationMs} ms
-                                        </span>
-                                        {r.message && <span className="w-full break-words text-fg-muted">{r.message}</span>}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                ) : (
-                                  <p className="mt-1.5 text-fg-muted">Belum ada riwayat.</p>
-                                )}
-                              </div>
+                              <CronRunHistory name={j.name} tick={runsTick} />
                             </div>
                           </td>
                         </tr>
@@ -197,6 +195,47 @@ export function CronView({ files, executions, now, onRunNow, onOpen }: CronViewP
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+/** Riwayat jalan job dari `_cron_runs` (semua instance), terbaru dulu, dengan statistik durasi. */
+function CronRunHistory({ name, tick }: { name: string; tick: number }) {
+  const runs = useQuery((signal) => fetchCronRuns(name, signal), [name, tick]);
+  const st = runs.data?.stats;
+  return (
+    <div className="rounded-md border border-border p-3">
+      <h3 className="text-[13px] font-medium">Riwayat jalan</h3>
+      {runs.error ? (
+        <p role="alert" className="mt-1.5 text-danger">
+          Riwayat tidak bisa dimuat: {runs.error.message}
+        </p>
+      ) : !runs.data ? (
+        <p className="mt-1.5 text-fg-muted">Memuat…</p>
+      ) : runs.data.items.length === 0 ? (
+        <p className="mt-1.5 text-fg-muted">Belum ada riwayat.</p>
+      ) : (
+        <>
+          {st && st.total > 0 && (
+            <p className="mt-1 text-fg-muted">
+              {st.total} jalan · {st.ok} ok · {st.error} error · {st.skipped} dilewati{st.avgMs != null ? ` · rata-rata ${st.avgMs} ms` : ""}
+              {st.p95Ms != null ? ` · p95 ${st.p95Ms} ms` : ""}
+            </p>
+          )}
+          <ul className="mt-1.5 space-y-1.5">
+            {runs.data.items.slice(0, 5).map((r) => (
+              <li key={`${r.scheduledAt}:${r.instance}`} className="flex flex-wrap items-center gap-2">
+                <ExecStatusBadge status={(["ok", "error", "timeout", "skipped"].includes(r.status) ? r.status : "error") as "ok" | "error" | "timeout" | "skipped"} />
+                <span className="text-fg-muted">
+                  {fmt.format(new Date(r.scheduledAt))} · {r.durationMs ?? "—"} ms · {r.trigger}
+                </span>
+                {r.error && <span className="w-full break-words text-danger">{r.error}</span>}
+                {r.warning && <span className="w-full break-words text-accent">{r.warning}</span>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </div>
   );
 }

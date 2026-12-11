@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, CircleSlash, Clock, Code2, FileCode2, Globe, Menu, RefreshCw, Search, Timer, Webhook, XCircle, type LucideIcon } from "lucide-react";
 import {
   HOOKS_DIR,
   type ExecutionStatus,
+  type HookConflict,
   type HookExecution,
   type HookFile,
   type HookKind,
@@ -100,6 +101,40 @@ export function ExecStatusBadge({ status }: { status: ExecutionStatus }) {
 
 /** Kode sumber read-only dengan nomor baris; baris registrasi dan baris error ditandai. */
 function SourceView({ file, highlight }: { file: HookFile; highlight: number | null }) {
+  // API admin hanya mengirim metadata muat (bukan isi file): tampilkan registrasi dan galat muat.
+  if (file.source === undefined) {
+    return (
+      <div className="overflow-hidden rounded-lg border border-border bg-surface">
+        <div className="flex items-center gap-2 border-b border-border px-3 py-1.5">
+          <FileCode2 className="size-3.5 text-fg-muted" aria-hidden="true" />
+          <p className="font-mono text-xs">
+            {HOOKS_DIR}/{file.path}
+          </p>
+          <span className="ml-auto font-mono text-[11px] text-fg-muted">{file.sizeBytes} B</span>
+        </div>
+        <div className="space-y-2 p-3 text-xs">
+          {file.error && (
+            <p role="alert" className="rounded-md bg-danger-soft px-3 py-2 font-mono text-danger">
+              {file.path}:{file.error.line}:{file.error.column} — {file.error.message}
+            </p>
+          )}
+          {file.registrations.length === 0 ? (
+            <p className="text-fg-muted">{file.status === "error" ? "Tidak ada registrasi: file gagal dimuat." : "File ini tidak mendaftarkan hook, endpoint, atau cron."}</p>
+          ) : (
+            <ul className="divide-y divide-border rounded-md border border-border">
+              {file.registrations.map((r, i) => (
+                <li key={i} className={cn("flex items-center gap-2 px-3 py-1.5", highlight === r.line && "bg-primary-soft/40")}>
+                  <span className="w-12 shrink-0 font-mono text-fg-muted">:{r.line}</span>
+                  <span className="min-w-0 break-words font-mono">{registrationLabel(r)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-fg-muted">Isi file ada di folder hooks di server; admin UI hanya menampilkan hasil muatnya.</p>
+        </div>
+      </div>
+    );
+  }
   const lines = file.source.replace(/\n$/, "").split("\n");
   const regLines = new Set(file.registrations.map((r) => r.line));
   return (
@@ -146,26 +181,35 @@ interface HooksPageProps {
   executions: HookExecution[];
   runtime: HooksRuntime;
   reloadEvents: ReloadEvent[];
-  onReload: () => void;
-  onRunJob: (job: CronEntry) => void;
+  conflicts: HookConflict[];
+  /** false: server berjalan tanpa folder hooks. */
+  enabled: boolean;
+  dir?: string;
+  loading: boolean;
+  error: { message: string } | null;
+  onRetry: () => void;
+  /** Muat ulang log eksekusi. */
+  onRefreshLogs: () => void;
+  /** POST /api/admin/hooks/reload; selesai (berhasil atau gagal) saat promise selesai. */
+  onReload: () => Promise<void>;
+  onRunJob: (job: CronEntry) => Promise<void>;
   onOpenMenu: () => void;
 }
 
-export function HooksPage({ view, files, collections, executions, runtime, reloadEvents, onReload, onRunJob, onOpenMenu }: HooksPageProps) {
+export function HooksPage({ view, files, collections, executions, runtime, reloadEvents, conflicts, enabled, dir, loading, error, onRetry, onRefreshLogs, onReload, onRunJob, onOpenMenu }: HooksPageProps) {
   const [now, setNow] = useState(() => new Date());
   const [reloading, setReloading] = useState(false);
-  const reloadTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(reloadTimer.current), []);
 
-  /** Tiruan: nanti POST /api/admin/hooks/reload; status "Memuat ulang…" selama VM baru disiapkan. */
-  function reload() {
+  /** POST /api/admin/hooks/reload: status "Memuat ulang…" selama server menyiapkan VM baru. */
+  async function reload() {
     if (reloading) return;
     setReloading(true);
-    reloadTimer.current = window.setTimeout(() => {
-      setReloading(false);
+    try {
+      await onReload();
       setNow(new Date());
-      onReload();
-    }, 700);
+    } finally {
+      setReloading(false);
+    }
   }
   const [filter, setFilter] = useState<HookKind | "all">("all");
   const [query, setQuery] = useState("");
@@ -216,7 +260,7 @@ export function HooksPage({ view, files, collections, executions, runtime, reloa
             window.location.hash = "#/hooks";
           }}
         />
-        <p className="ml-auto font-mono text-xs text-fg-muted">{HOOKS_DIR}/</p>
+        <p className="ml-auto font-mono text-xs text-fg-muted">{dir ?? HOOKS_DIR}/</p>
         <Button size="sm" onClick={reload} disabled={reloading} title="Muat ulang semua file di folder hooks">
           <RefreshCw aria-hidden="true" className={cn(reloading && "animate-spin")} />
           Muat ulang
@@ -238,6 +282,38 @@ export function HooksPage({ view, files, collections, executions, runtime, reloa
         </nav>
       </header>
 
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 border-b border-danger/30 bg-danger-soft px-4 py-2 text-xs text-danger">
+          <span className="font-semibold">Data hooks tidak bisa dimuat.</span>
+          <span className="min-w-0 flex-1">{error.message}</span>
+          <Button size="sm" onClick={onRetry}>
+            Coba lagi
+          </Button>
+        </div>
+      )}
+      {!error && loading && (
+        <p role="status" className="border-b border-border bg-surface-muted px-4 py-2 text-xs text-fg-muted">
+          Memuat hooks…
+        </p>
+      )}
+      {!error && !loading && !enabled && (
+        <p role="status" className="border-b border-border bg-surface-muted px-4 py-2 text-xs text-fg-muted">
+          JS hooks tidak aktif di server ini (folder <span className="font-mono">kb_hooks/</span> tidak dimuat).
+        </p>
+      )}
+      {conflicts.length > 0 && (
+        <div role="alert" className="border-b border-accent/30 bg-accent-soft px-4 py-2 text-xs text-accent">
+          <p className="font-semibold">{conflicts.length} konflik antar file:</p>
+          <ul className="mt-1 list-inside list-disc space-y-0.5">
+            {conflicts.map((c) => (
+              <li key={`${c.kind}:${c.key}`}>
+                {c.message} <span className="font-mono">({c.files.join(", ")})</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {view === "records" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
           <RecordHooksView files={files} collections={collections} onOpen={openSource} />
@@ -248,6 +324,13 @@ export function HooksPage({ view, files, collections, executions, runtime, reloa
         </div>
       ) : view === "logs" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
+          <div className="mb-3 flex items-center gap-2 text-xs text-fg-muted">
+            <span>Eksekusi terbaru dari memori server (maks. 200); error dan timeout juga tersimpan di _logs.</span>
+            <Button size="sm" className="ml-auto" onClick={onRefreshLogs}>
+              <RefreshCw aria-hidden="true" />
+              Muat ulang log
+            </Button>
+          </div>
           <ExecutionLogView files={files} executions={executions} now={now} timeoutMs={runtime.timeoutMs} onOpen={openSource} />
         </div>
       ) : view === "cron" ? (
@@ -472,10 +555,6 @@ export function HooksPage({ view, files, collections, executions, runtime, reloa
             <dl className="mt-2 grid grid-cols-[9rem_1fr] gap-x-3 gap-y-1.5 text-xs">
               <dt className="text-fg-muted">Timeout per eksekusi</dt>
               <dd className="font-mono">{runtime.timeoutMs} ms</dd>
-              <dt className="text-fg-muted">Pool VM (lazy)</dt>
-              <dd className="font-mono">
-                {runtime.poolActive} aktif / maks {runtime.poolMax}
-              </dd>
               <dt className="text-fg-muted">TypeScript</dt>
               <dd className="font-mono">esbuild {runtime.esbuild}</dd>
               <dt className="text-fg-muted">Muat ulang</dt>

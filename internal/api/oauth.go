@@ -58,10 +58,12 @@ func collectionName(c *schema.Collection) string {
 	return c.Name
 }
 
-// GET /api/collections/{collection}/auth-methods → { password, oauth2: [{ name, label, configured }] }
+// GET /api/collections/{collection}/auth-methods → { password, oauth2: [{ name, label, configured }], emailEnabled, signupOpen }
+// (signupOpen hanya untuk collection auth, bukan _superusers).
 // Hanya status; client ID/secret tidak pernah dikirim.
 func (s *Server) authMethods(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authCollection(w, r); !ok {
+	c, ok := s.authCollection(w, r)
+	if !ok {
 		return
 	}
 	clients, err := auth.LoadOAuthClients(r.Context(), s.Pool)
@@ -80,7 +82,21 @@ func (s *Server) authMethods(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"password": true, "oauth2": providers, "emailEnabled": st.Configured()})
+	out := map[string]any{"password": true, "oauth2": providers, "emailEnabled": st.Configured()}
+	if c != nil {
+		// signupOpen: pengunjung anonim boleh membuat akun (rule create mengizinkan tanpa login).
+		// Rule bersyarat dihitung terbuka karena putusannya baru jatuh saat isian dikirim.
+		out["signupOpen"] = s.anonymousCanCreate(r, c)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// anonymousCanCreate: rule create collection ini tidak menolak pemanggil anonim di muka.
+func (s *Server) anonymousCanCreate(r *http.Request, c *schema.Collection) bool {
+	var args filter.Args
+	ctx := filter.Context{Now: time.Now()}
+	res := s.rules().Compile(c, c.Rules.Create, records.Alias, s.resolver(r.Context()), rules.Request{Ctx: ctx}, &args)
+	return res.Verdict == rules.Allow || res.Verdict == rules.Conditional
 }
 
 // GET /api/collections/{collection}/auth-with-oauth2/{provider}?redirect=/path

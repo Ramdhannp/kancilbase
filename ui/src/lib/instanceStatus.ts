@@ -3,7 +3,6 @@
 import { mockInstance, type InstanceInfo } from "@/data/instance";
 import type { Collection } from "@/data/types";
 import type { Migration } from "@/data/migrations";
-import { superuserEmails } from "@/lib/mockAuth";
 
 export type CheckState = "ok" | "todo" | "problem";
 
@@ -61,7 +60,8 @@ export async function fetchInstanceStatus(input: { collections: Collection[]; mi
   const dbDown = q.get("db") === "down";
   const pending = input.migrations.filter((m) => m.status === "pending").length;
   const broken = input.migrations.filter((m) => m.status === "drift" || m.status === "missing").length;
-  const su = superuserEmails().length;
+  // Tiruan sampai C14: ada yang sedang masuk, jadi minimal satu superuser.
+  const su = 1;
   const own = input.collections.filter((c) => !c.isSystem && c.type !== "auth").length;
 
   const checks: StatusCheck[] = [

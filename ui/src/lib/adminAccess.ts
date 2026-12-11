@@ -1,126 +1,112 @@
-// Kelola akses admin (tiruan): daftar superuser di `_superusers` dan sesi aktifnya (`_sessions`).
-// Nanti: GET/POST/DELETE /api/collections/_superusers/records dan DELETE /api/admin/sessions/:id.
-import { checkPassword, validateLogin, type AdminSession } from "@/lib/auth";
-import { readSuperusers, superuserEmails, writeSuperusers } from "@/lib/mockAuth";
+import { api, isApiError } from "@/lib/http";
 
-export const ADMINS_EVENT = "kb-admins-change";
-const SESSIONS_KEY = "kb_mock_admin_sessions";
+// Kelola akses admin: superuser (`/api/admin/superusers`), sesi aktif mereka (`/api/admin/sessions`),
+// dan akun sendiri (`PATCH /api/admin/me`).
 
 export interface AdminAccount {
   id: string;
   email: string;
   createdAt: string;
+  /** Akun yang sedang dipakai di sesi ini. */
+  current: boolean;
 }
 
 export interface AdminSessionInfo {
   id: string;
-  device: string;
+  userAgent: string;
   ip: string;
   createdAt: string;
   lastActiveAt: string;
+  expiresAt: string;
+  /** Sesi yang dipakai request ini. */
+  current: boolean;
 }
 
-const HOUR = 3600_000;
-const iso = (ago: number) => new Date(Date.now() - ago).toISOString();
-
-function seedSessions(): Record<string, AdminSessionInfo[]> {
-  return {
-    "admin@contoh.id": [
-      { id: "ses_mac", device: "Chrome di macOS", ip: "203.0.113.24", createdAt: iso(26 * HOUR), lastActiveAt: iso(2 * HOUR) },
-      { id: "ses_ios", device: "Safari di iPhone", ip: "198.51.100.7", createdAt: iso(70 * HOUR), lastActiveAt: iso(31 * HOUR) },
-    ],
-  };
+export async function listAdmins(signal?: AbortSignal): Promise<AdminAccount[]> {
+  const res = await api.get<{ items: AdminAccount[] }>("/api/admin/superusers", { signal });
+  return res.items;
 }
 
-function readSessions(): Record<string, AdminSessionInfo[]> {
+export async function listSessions(userId: string, signal?: AbortSignal): Promise<AdminSessionInfo[]> {
+  const res = await api.get<{ items: AdminSessionInfo[] }>("/api/admin/sessions", { query: { collection: "_superusers", recordId: userId }, signal });
+  return res.items;
+}
+
+/** Cabut satu sesi; 404 (sudah tidak aktif) dianggap berhasil. */
+export async function revokeSession(id: string): Promise<void> {
   try {
-    const raw = localStorage.getItem(SESSIONS_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, AdminSessionInfo[]>) : seedSessions();
-  } catch {
-    return seedSessions();
+    await api.del(`/api/admin/sessions/${encodeURIComponent(id)}`);
+  } catch (e) {
+    if (isApiError(e) && e.status === 404) return;
+    throw e;
   }
 }
 
-function writeSessions(map: Record<string, AdminSessionInfo[]>) {
-  try {
-    localStorage.setItem(SESSIONS_KEY, JSON.stringify(map));
-  } catch {
-    // diabaikan: data tiruan
+/** Cabut beberapa sesi berurutan; mengembalikan jumlah yang dicabut. */
+export async function revokeSessions(ids: string[]): Promise<number> {
+  let n = 0;
+  for (const id of ids) {
+    await revokeSession(id);
+    n++;
   }
-  window.dispatchEvent(new Event(ADMINS_EVENT));
-}
-
-export function listAdmins(): AdminAccount[] {
-  return readSuperusers().map((u) => ({ id: u.id, email: u.email, createdAt: u.createdAt ?? "2026-01-12T08:30:00.000Z" }));
-}
-
-/** Sesi aktif milik satu superuser; sesi browser ini ikut tercatat (id = refresh token). */
-export function listSessions(email: string): AdminSessionInfo[] {
-  return readSessions()[email] ?? [];
-}
-
-/** Catat sesi browser ini; entri lama "Browser ini" dari login sebelumnya dibuang. */
-export function ensureCurrentSession(session: AdminSession) {
-  if (session.collection !== "_superusers") return;
-  const map = readSessions();
-  const current = map[session.record.email] ?? [];
-  const mine = current.filter((s) => s.device !== "Browser ini" || s.id === session.refreshToken);
-  const missing = !mine.some((s) => s.id === session.refreshToken);
-  if (missing) mine.unshift({ id: session.refreshToken, device: "Browser ini", ip: "127.0.0.1", createdAt: new Date(session.receivedAt).toISOString(), lastActiveAt: new Date().toISOString() });
-  if (!missing && mine.length === current.length) return; // tidak ada perubahan: jangan menulis ulang
-  map[session.record.email] = mine;
-  writeSessions(map);
+  return n;
 }
 
 export type AdminFields = Partial<Record<"email" | "password" | "confirm", string>>;
-export type AddAdminResult = { ok: true; account: AdminAccount } | { ok: false; error: { status: 400 | 409; message: string; fields?: AdminFields } };
+export type AddAdminResult = { ok: true; account: { id: string; email: string; createdAt: string } } | { ok: false; error: { status: number; message: string; fields?: AdminFields } };
 
-/** POST /api/collections/_superusers/records (tiruan). */
+/** POST /api/admin/superusers; galat validasi dikembalikan per field. */
 export async function addAdmin(email: string, password: string, confirm: string): Promise<AddAdminResult> {
-  await new Promise((r) => setTimeout(r, 450));
-  const fields: AdminFields = {};
-  const v = validateLogin(email, password);
-  if (v?.email) fields.email = v.email;
-  const check = checkPassword(password, email);
-  if (check.issues.length) fields.password = check.issues[0];
-  if (!fields.password && password !== confirm) fields.confirm = "Konfirmasi password tidak sama.";
-  if (Object.keys(fields).length) return { ok: false, error: { status: 400, message: "Periksa kembali isian form.", fields } };
-  const clean = email.trim().toLowerCase();
-  if (superuserEmails().includes(clean)) {
-    return { ok: false, error: { status: 400, message: "Periksa kembali isian form.", fields: { email: "Email ini sudah menjadi superuser." } } };
+  try {
+    const account = await api.post<{ id: string; email: string; createdAt: string }>("/api/admin/superusers", { email, password, confirm });
+    return { ok: true, account };
+  } catch (e) {
+    if (!isApiError(e)) throw e;
+    const fe = e.fieldErrors;
+    return { ok: false, error: { status: e.status, message: e.message, fields: Object.keys(fe).length ? (fe as AdminFields) : undefined } };
   }
-  const user = { id: `su_${Math.random().toString(36).slice(2, 8)}`, email: clean, password, createdAt: new Date().toISOString() };
-  writeSuperusers([...readSuperusers(), user]);
-  window.dispatchEvent(new Event(ADMINS_EVENT));
-  return { ok: true, account: { id: user.id, email: user.email, createdAt: user.createdAt } };
 }
 
-export type RemoveAdminResult = { ok: true; email: string } | { ok: false; error: { status: 404 | 409; message: string } };
+export type RemoveAdminResult = { ok: true } | { ok: false; error: { status: number; message: string; code?: string } };
 
-/** DELETE /api/collections/_superusers/records/:id (tiruan): superuser terakhir tidak boleh dihapus. */
+/** DELETE /api/admin/superusers/{id}; superuser terakhir ditolak server (409 last_superuser). */
 export async function removeAdmin(id: string): Promise<RemoveAdminResult> {
-  await new Promise((r) => setTimeout(r, 350));
-  const list = readSuperusers();
-  const target = list.find((u) => u.id === id);
-  if (!target) return { ok: false, error: { status: 404, message: "Superuser ini sudah tidak ada (mungkin dihapus dari tab atau CLI lain)." } };
-  if (list.length <= 1) {
-    return { ok: false, error: { status: 409, message: "Ini superuser terakhir. Menghapusnya membuat instance tanpa admin; tambahkan superuser lain lebih dulu." } };
+  try {
+    await api.del(`/api/admin/superusers/${encodeURIComponent(id)}`);
+    return { ok: true };
+  } catch (e) {
+    if (!isApiError(e)) throw e;
+    return { ok: false, error: { status: e.status, message: e.message, code: typeof e.data.code === "string" ? e.data.code : undefined } };
   }
-  writeSuperusers(list.filter((u) => u.id !== id));
-  const map = readSessions();
-  delete map[target.email];
-  writeSessions(map);
-  return { ok: true, email: target.email };
 }
 
-/** Keluarkan satu sesi, atau semua sesi kecuali `keepId`. Mengembalikan jumlah sesi yang dicabut. */
-export function revokeSessions(email: string, opts: { id?: string; keepId?: string }): number {
-  const map = readSessions();
-  const before = map[email] ?? [];
-  const after = before.filter((s) => (opts.id ? s.id !== opts.id : s.id === opts.keepId));
-  map[email] = after;
-  writeSessions(map);
-  return before.length - after.length;
+export interface UpdateMeInput {
+  currentPassword: string;
+  email?: string;
+  newPassword?: string;
+  newPasswordConfirm?: string;
+}
+
+export interface UpdateMeResult {
+  record: { id: string; email: string };
+  changed: string[];
+  sessionsRevoked: number;
+}
+
+/** PATCH /api/admin/me: ganti email dan/atau password sendiri (password saat ini wajib). */
+export async function updateMe(input: UpdateMeInput): Promise<UpdateMeResult> {
+  const res = await api.patch<{ id: string; email: string; changed?: string[]; sessionsRevoked?: number }>("/api/admin/me", input);
+  return { record: { id: res.id, email: res.email }, changed: res.changed ?? [], sessionsRevoked: res.sessionsRevoked ?? 0 };
+}
+
+/** "Mozilla/5.0 (Macintosh; …) Chrome/120" → "Chrome di macOS". */
+export function describeDevice(userAgent: string | null | undefined): string {
+  const ua = userAgent ?? "";
+  if (!ua) return "Perangkat tidak dikenal";
+  const browser = /Edg\//.test(ua) ? "Edge" : /OPR\/|Opera/.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\/|CriOS\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : /^curl\//i.test(ua) ? "curl" : null;
+  const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Mac OS X|Macintosh/.test(ua) ? "macOS" : /Linux|X11/.test(ua) ? "Linux" : null;
+  if (browser && os) return `${browser} di ${os}`;
+  return browser ?? os ?? ua.slice(0, 40);
 }
 
 export function relativeTime(isoDate: string, now = Date.now()): string {

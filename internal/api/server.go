@@ -109,6 +109,11 @@ type Server struct {
 	// TestMailLimiter pembatas tombol "kirim email tes" (nil = 1 per 10 detik per IP).
 	TestMailLimiter *auth.LoginLimiter
 	testLimiterOnce sync.Once
+	// Version versi build yang ditampilkan di overview admin (kosong = "dev").
+	Version string
+	// StartedAt waktu server mulai (nol = saat pertama dibutuhkan).
+	StartedAt   time.Time
+	startedOnce sync.Once
 	// HTTPClient untuk memanggil provider OAuth2 (nil = klien bawaan, timeout 10 detik).
 	HTTPClient *http.Client
 }
@@ -214,6 +219,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("DELETE /api/admin/superusers/{id}", s.deleteSuperuser)
 	admin.HandleFunc("GET /api/admin/sessions", s.adminListSessions)
 	admin.HandleFunc("DELETE /api/admin/sessions/{id}", s.adminRevokeSession)
+	admin.HandleFunc("GET /api/admin/overview", s.overview)
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
 	admin.HandleFunc("GET /api/admin/plugins", s.listPlugins)
 	admin.HandleFunc("PATCH /api/admin/plugins/{name}", s.updatePlugin)
@@ -302,6 +308,24 @@ func (s *Server) adminGuard(next http.Handler) http.Handler {
 		}
 		writeError(w, http.StatusUnauthorized, "Butuh sesi superuser.", nil)
 	})
+}
+
+func (s *Server) version() string {
+	if s.Version == "" {
+		return "dev"
+	}
+	return s.Version
+}
+
+// env mode lingkungan server ("dev" bila tidak diketahui).
+func (s *Server) env() string {
+	if s.Config != nil && s.Config.Env != "" {
+		return s.Config.Env
+	}
+	if s.Collections != nil {
+		return s.Collections.Mode()
+	}
+	return "dev"
 }
 
 func (s *Server) logger() *slog.Logger {

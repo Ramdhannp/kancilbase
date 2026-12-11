@@ -244,7 +244,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 
 	svc := &collections.Service{Pool: pool, Env: cfg.Env, Migrations: cfg.Generator(), Logger: log}
 	rec := &records.Service{Pool: pool}
-	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL}
+	srv := &api.Server{Pool: pool, Collections: svc, Records: rec, Logger: log, Config: &cfg, PublicURL: f.publicURL, Version: Version, StartedAt: time.Now()}
 	// Sudah divalidasi oleh validateServerFlags; error di sini tidak mungkin terjadi.
 	srv.TrustedProxies, _ = clientip.Parse(f.trustedProxies)
 	srv.CORS, _ = api.ParseCORS(f.corsOrigins)

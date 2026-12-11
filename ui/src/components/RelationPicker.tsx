@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Check, ChevronsUpDown, Loader2, Search, X } from "lucide-react";
-import type { Collection, Field } from "@/data/types";
+import type { Field } from "@/data/types";
 import { fetchFieldOptions, type FieldOption } from "@/lib/fieldOptions";
 import { cn } from "@/lib/utils";
 
 interface RelationPickerProps {
-  collections: Collection[];
+  /** id collection pemilik field (untuk endpoint options). */
+  collectionId: string;
   field: Field;
   value: string;
   onChange: (id: string) => void;
@@ -21,7 +22,7 @@ interface RelationPickerProps {
  * Combobox untuk field relation: cari record tujuan berdasarkan label atau awalan id,
  * memakai kontrak endpoint options (q, ids, limit, hasMore).
  */
-export function RelationPicker({ collections, field, value, onChange, id, invalid, describedBy, ariaLabel, className }: RelationPickerProps) {
+export function RelationPicker({ collectionId, field, value, onChange, id, invalid, describedBy, ariaLabel, className }: RelationPickerProps) {
   const autoId = useId();
   const baseId = id ?? autoId;
   const listId = `${baseId}-list`;
@@ -44,14 +45,14 @@ export function RelationPicker({ collections, field, value, onChange, id, invali
     }
     if (selected?.value === value) return;
     let live = true;
-    fetchFieldOptions(collections, field, { ids: [value] })
+    fetchFieldOptions(collectionId, field, { ids: [value] })
       .then((r) => live && setSelected(r.items[0] ?? { value, label: "" }))
       .catch(() => live && setSelected({ value, label: "" }));
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value, field.relationTo, collections]);
+  }, [value, field.relationTo, collectionId]);
 
   // Pencarian (debounce) saat popup terbuka.
   useEffect(() => {
@@ -59,7 +60,7 @@ export function RelationPicker({ collections, field, value, onChange, id, invali
     let live = true;
     setLoading(true);
     const t = setTimeout(() => {
-      fetchFieldOptions(collections, field, { q })
+      fetchFieldOptions(collectionId, field, { q })
         .then((r) => {
           if (!live) return;
           setItems(r.items);
@@ -74,7 +75,7 @@ export function RelationPicker({ collections, field, value, onChange, id, invali
       live = false;
       clearTimeout(t);
     };
-  }, [open, q, field, collections]);
+  }, [open, q, field, collectionId]);
 
   // Klik di luar menutup popup.
   useEffect(() => {

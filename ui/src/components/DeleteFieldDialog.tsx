@@ -1,42 +1,54 @@
 import { useId, useState, type FormEvent } from "react";
 import { AlertTriangle } from "lucide-react";
-import type { Collection, Field, RuleOperation } from "@/data/types";
+import type { Collection, Field } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogBody, DialogFooter, DialogHeader, SqlPreview } from "@/components/ui/dialog";
-import { dropColumnSql } from "@/lib/collection";
+import { schemaApi, schemaErrorMessage, sqlText, type SchemaResult } from "@/lib/schemaApi";
+import { useDryRun } from "@/lib/useDryRun";
 
 interface DeleteFieldDialogProps {
   field: Field | null;
   collection: Collection;
+  env: "dev" | "production";
   onClose: () => void;
-  onConfirm: (field: Field) => void;
+  /** Dipanggil setelah server berhasil menghapus field. */
+  onDone: (field: Field, result: SchemaResult) => void;
 }
 
-export function DeleteFieldDialog({ field, collection, onClose, onConfirm }: DeleteFieldDialogProps) {
+export function DeleteFieldDialog({ field, collection, env, onClose, onDone }: DeleteFieldDialogProps) {
   return (
     <Dialog open={!!field} onClose={onClose} labelledBy="delete-field-title" className="max-w-lg">
-      {field && <DeleteFieldForm key={field.name} field={field} collection={collection} onCancel={onClose} onConfirm={onConfirm} />}
+      {field && <DeleteFieldForm key={field.name} field={field} collection={collection} env={env} onCancel={onClose} onDone={onDone} />}
     </Dialog>
   );
 }
 
-function DeleteFieldForm({ field, collection, onCancel, onConfirm }: { field: Field; collection: Collection; onCancel: () => void; onConfirm: (field: Field) => void }) {
+function DeleteFieldForm({ field, collection, env, onCancel, onDone }: { field: Field; collection: Collection; env: "dev" | "production"; onCancel: () => void; onDone: (field: Field, result: SchemaResult) => void }) {
   const [confirmText, setConfirmText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
   const inputId = useId();
 
-  const filled = collection.records.filter((r) => r[field.name] !== null && r[field.name] !== undefined && r[field.name] !== "").length;
-  // Rule yang menyebut field ini akan error setelah field dihapus.
-  const fieldPattern = new RegExp(`(^|[^\\w.@])${field.name}(\\b|\\.)`);
-  const rulesUsing = (Object.entries(collection.rules) as [RuleOperation, string | null][])
-    .filter(([, rule]) => rule && fieldPattern.test(rule))
-    .map(([op]) => op);
+  // Dampak (jumlah baris terdampak), SQL, dan kata konfirmasi dihitung server lewat dry-run.
+  const preview = useDryRun((signal) => schemaApi.deleteField(collection.id, field.name, { dryRun: true, signal }), `${collection.id}|${field.name}`, true, 0);
+  const res = preview.result;
+  const word = res ? (res.confirmWord ?? field.name) : null;
+  const canDelete = !!res && !busy && confirmText === word;
+  const rows = res?.impacts?.find((i) => i.rows !== undefined)?.rows;
 
-  const canDelete = confirmText === field.name;
-
-  function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (canDelete) onConfirm(field);
+    if (!canDelete || !word) return;
+    setBusy(true);
+    setServerError(null);
+    try {
+      const done = await schemaApi.deleteField(collection.id, field.name, res?.confirmWord ? { confirm: res.confirmWord } : {});
+      onDone(field, done);
+    } catch (err) {
+      setServerError(schemaErrorMessage(err));
+      setBusy(false);
+    }
   }
 
   return (
@@ -61,28 +73,32 @@ function DeleteFieldForm({ field, collection, onCancel, onConfirm }: { field: Fi
           <div className="space-y-1">
             <p className="font-semibold">Data yang terhapus tidak bisa dipulihkan.</p>
             <p>
-              {filled > 0 ? (
+              {preview.loading && !res ? (
+                "Menghitung dampak…"
+              ) : rows !== undefined && rows > 0 ? (
                 <>
-                  Nilai field ini di <span className="font-mono">{filled}</span> record akan hilang.
+                  Nilai field ini di <span className="font-mono">{rows}</span> record akan hilang.
                 </>
-              ) : (
+              ) : res ? (
                 "Field ini belum berisi data."
-              )}{" "}
+              ) : null}{" "}
               Struktur kolom bisa dikembalikan dengan <span className="font-mono">kancil migrate down</span>, tetapi datanya tidak. Backup dulu bila perlu.
             </p>
-            {rulesUsing.length > 0 && (
-              <p>
-                Rule <span className="font-mono">{rulesUsing.join(", ")}</span> masih memakai field ini dan perlu diperbarui.
-              </p>
-            )}
+            {res?.warnings?.filter((w) => !/record hilang/.test(w)).map((w) => <p key={w}>{w}</p>)}
           </div>
         </div>
 
-        <SqlPreview sql={dropColumnSql(collection.name, field.name)} />
+        {(preview.error || serverError) && (
+          <p role="alert" className="rounded-md bg-danger-soft px-3 py-2 text-xs text-danger">
+            {serverError ?? schemaErrorMessage(preview.error)}
+          </p>
+        )}
+
+        <SqlPreview sql={sqlText(res ?? undefined)} env={env} loading={preview.loading} empty="-- menunggu server" />
 
         <div className="space-y-1.5">
           <label htmlFor={inputId} className="text-[13px]">
-            Ketik <span className="font-mono font-semibold">{field.name}</span> untuk konfirmasi
+            Ketik <span className="font-mono font-semibold">{word ?? field.name}</span> untuk konfirmasi
           </label>
           <Input id={inputId} value={confirmText} onChange={(e) => setConfirmText(e.target.value)} autoFocus autoComplete="off" spellCheck={false} className="h-9 font-mono" />
         </div>
@@ -90,7 +106,7 @@ function DeleteFieldForm({ field, collection, onCancel, onConfirm }: { field: Fi
       <DialogFooter>
         <Button onClick={onCancel}>Batal</Button>
         <Button type="submit" variant="danger" disabled={!canDelete}>
-          Hapus field
+          {busy ? "Menghapus…" : "Hapus field"}
         </Button>
       </DialogFooter>
     </form>

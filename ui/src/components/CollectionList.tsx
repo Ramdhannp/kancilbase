@@ -67,7 +67,7 @@ export function CollectionList({ collections, selectedId, onSelect, onCreate, cr
                 <span className="min-w-0 flex-1 truncate font-mono">{c.name}</span>
                 <PublicIcon collection={c} />
                 <LockIcon collection={c} />
-                <span className={cn("w-6 text-right font-mono text-xs", active ? "text-primary" : "text-fg-muted")}>{c.records.length}</span>
+                <span className={cn("w-6 text-right font-mono text-xs", active ? "text-primary" : "text-fg-muted")}>{c.recordCount ?? c.records.length}</span>
               </button>
             </li>
           );

@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { AlertTriangle, CheckCircle2, Play, Columns3, Database, Info, KeyRound, ShieldCheck, Table2, Trash2 } from "lucide-react";
-import type { Collection } from "@/data/types";
 import type { Migration } from "@/data/migrations";
 import { CopyButton } from "@/components/CopyButton";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { RiskyChangeDialog, type RiskyChange } from "@/components/RiskyChangeDialog";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { checksumInfo } from "@/lib/migrationChecksum";
-import { analyzeMigration, type Impact, type ImpactKind } from "@/lib/migrationImpact";
+import type { Impact, ImpactKind } from "@/lib/migrationImpact";
 import { cn } from "@/lib/utils";
 
 const KIND_ICON: Record<ImpactKind, typeof Table2> = {
@@ -108,25 +107,32 @@ function ImpactRow({ impact }: { impact: Impact }) {
 interface MigrationPreviewProps {
   /** Satu migrasi, atau beberapa (pratinjau migrate up untuk semua yang belum jalan). */
   migrations: Migration[] | null;
-  collections: Collection[];
   onClose: () => void;
   /** Menjalankan migrasi yang belum jalan di pratinjau ini; tanpa ini tombol tidak tampil. */
   onRun?: (files: string[], opts: { force: boolean }) => void;
+  /** Galat dari server saat menjalankan (mis. 409 butuh konfirmasi). */
+  runError?: string | null;
+  running?: boolean;
 }
 
-export function MigrationPreview({ migrations, collections, onClose, onRun }: MigrationPreviewProps) {
+export function MigrationPreview({ migrations, onClose, onRun, runError, running }: MigrationPreviewProps) {
   const [risky, setRisky] = useState<RiskyChange | null>(null);
   const open = !!migrations && migrations.length > 0;
   const single = migrations?.length === 1 ? migrations[0] : null;
   // Urutan eksekusi = urutan nama file (awalan timestamp).
   const ordered = [...(migrations ?? [])].sort((a, b) => a.file.localeCompare(b.file));
-  const groups = ordered.map((m) => ({ m, impacts: analyzeMigration(m.sql, collections) }));
+  // Dampak dihitung server (dry-run terhadap data saat ini); file yang sudah jalan tidak punya pratinjau.
+  const groups = ordered.map((m) => ({ m, impacts: m.impacts ?? [] }));
   const all = groups.flatMap((g) => g.impacts);
   const danger = all.filter((i) => i.severity === "danger");
   const warn = all.filter((i) => i.severity === "warn");
   const runnable = ordered.filter((m) => m.status === "pending");
   const runImpacts = groups.filter((g) => g.m.status === "pending").flatMap((g) => g.impacts);
-  const conflicts = runImpacts.filter((i) => i.kind === "rule" && i.severity === "warn");
+  // Konflik metadata dari server: nilai di database berbeda dari yang diharapkan file (butuh --force).
+  const conflicts: Impact[] = runnable.flatMap((m) =>
+    (m.conflicts ?? []).map((c) => ({ kind: "rule" as const, table: c.collection, column: c.key, title: `${c.collection}.${c.key}`, detail: c.message ?? "Nilai di database berbeda dari yang diharapkan file migrasi.", severity: "warn" as const })),
+  );
+  const failed = runnable.filter((m) => m.dryRun === "failed");
 
   function run() {
     const risks = runImpacts.filter((i) => i.severity === "danger");
@@ -145,7 +151,6 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
   }
 
   const attention = [...danger, ...warn];
-  const sql = ordered.map((m) => `-- ${m.file}\n${m.sql || "-- (file tidak ada di folder)"}`).join("\n\n");
 
   return (
     <Dialog open={open} onClose={onClose} labelledBy="migration-preview-title" variant="sheet" className="max-w-2xl">
@@ -242,21 +247,23 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
                     ))}
                   </ul>
                 ) : (
-                  m.sql && <p className="text-xs text-fg-muted">Tidak ada perubahan yang terbaca.</p>
+                  <p className="text-xs text-fg-muted">{m.status === "applied" ? "Sudah dijalankan; dampaknya tidak dihitung ulang." : m.status === "missing" ? "File tidak ada di folder." : "Tidak ada perubahan yang terbaca."}</p>
                 )}
               </section>
             ))}
 
-            {sql.trim() && (
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <p className="text-[13px] font-medium">Isi file (DDL + metadata)</p>
-                  <CopyButton text={sql} label="Salin SQL" className="ml-auto bg-sidebar" />
-                </div>
-                <pre className="max-h-72 overflow-auto rounded-md bg-sidebar px-3 py-2.5 font-mono text-xs leading-relaxed text-sidebar-text">
-                  <code>{sql}</code>
-                </pre>
-              </div>
+            {failed.length > 0 && (
+              <p role="alert" className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger">
+                <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="font-semibold">Dry-run gagal.</span> {failed.map((m) => `${m.file}: ${m.error ?? "galat tidak diketahui"}`).join(" · ")}
+                </span>
+              </p>
+            )}
+            {runError && (
+              <p role="alert" className="rounded-md bg-danger-soft px-3 py-2 text-xs text-danger">
+                {runError}
+              </p>
             )}
             <p className="text-xs text-fg-muted">
               Jumlah baris dihitung dari data saat ini. Saat dijalankan, migrasi memakai advisory lock dan satu transaksi per file.
@@ -265,9 +272,9 @@ export function MigrationPreview({ migrations, collections, onClose, onRun }: Mi
           <DialogFooter>
             <Button onClick={onClose}>Tutup</Button>
             {onRun && runnable.length > 0 && (
-              <Button variant={danger.length || conflicts.length ? "danger" : "primary"} onClick={run}>
+              <Button variant={danger.length || conflicts.length ? "danger" : "primary"} onClick={run} disabled={running || failed.length > 0}>
                 <Play aria-hidden="true" />
-                Jalankan {runnable.length} migrasi
+                {running ? "Menjalankan…" : `Jalankan ${runnable.length} migrasi`}
               </Button>
             )}
           </DialogFooter>

@@ -240,6 +240,11 @@ export function RuleHistory({ collections, logs, initialCollection, onRestore }:
                         <p className="text-[11px] text-fg-muted">
                           <time dateTime={l.at}>{new Date(l.at).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}</time> · {l.actor}
                         </p>
+                        {l.reason && (
+                          <p className="text-[11px] text-fg-muted" title="Alasan perubahan">
+                            “{l.reason}”
+                          </p>
+                        )}
                       </div>
                       <div className="min-w-0 space-y-1">
                         <p className="flex flex-wrap items-center gap-1.5">

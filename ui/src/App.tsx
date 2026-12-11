@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus, Trash2 } from "lucide-react";
-import { initialRuleLogs } from "@/data/mock";
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
@@ -11,6 +10,7 @@ import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
 import { PluginsPage, type PluginsView } from "@/components/PluginsPage";
+import { UsersPage } from "@/components/UsersPage";
 import { QuickstartPage } from "@/components/QuickstartPage";
 import { OverviewPage } from "@/components/OverviewPage";
 import { LoginPage } from "@/components/LoginPage";
@@ -49,6 +49,7 @@ import { Button } from "@/components/ui/button";
 import { lockStatus, publicAccess } from "@/lib/lock";
 import { defaultSchemaSettings, fetchSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
 import { listCollections, withMigration } from "@/lib/schemaApi";
+import { fetchRuleHistory, saveRules } from "@/lib/rulesApi";
 import { schemaErrorMessage } from "@/lib/schemaApi";
 import { cn } from "@/lib/utils";
 
@@ -108,6 +109,7 @@ function pageFromHash(): Page {
   if (h.startsWith("#/files")) return "files";
   if (h.startsWith("#/quickstart")) return "quickstart";
   if (h.startsWith("#/admins")) return "admins";
+  if (h.startsWith("#/users")) return "users";
   if (h.startsWith("#/collections")) return "collections";
   // Hash kosong / tak dikenal → halaman utama panel (Beranda).
   return "overview";
@@ -117,7 +119,7 @@ export default function App() {
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionsState, setCollectionsState] = useState<{ status: "loading" } | { status: "ready" } | { status: "error"; message: string }>({ status: "loading" });
   const [filesView, setFilesView] = useState(() => filesViewFromHash(window.location.hash));
-  const [ruleLogs, setRuleLogs] = useState<RuleLogEntry[]>(initialRuleLogs);
+  const [ruleLogs, setRuleLogs] = useState<RuleLogEntry[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [tab, setTab] = useState<Tab>(() => collectionLinkFromHash().tab ?? "records");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -278,17 +280,34 @@ export default function App() {
   }, []);
 
   /** Pulihkan satu rule ke nilai sebelum entri riwayat; dicatat sebagai perubahan baru (_logs). */
-  function restoreRule(entry: RuleLogEntry) {
+  async function restoreRule(entry: RuleLogEntry) {
     const target = collections.find((c) => c.id === entry.collectionId);
     if (!target) return;
-    const at = new Date().toISOString();
-    setRuleLogs((ls) => [
-      { id: `log_${at}_${entry.op}`, collectionId: target.id, op: entry.op, before: target.rules[entry.op], after: entry.before, actor: session?.record.email ?? "admin", at },
-      ...ls,
-    ]);
-    setCollections((cs) => cs.map((c) => (c.id === target.id ? { ...c, rules: { ...c.rules, [entry.op]: entry.before } } : c)));
-    setNotice(`Rule ${entry.op} ${target.name} dipulihkan.`);
+    try {
+      const res = await saveRules(target.id, { [entry.op]: entry.before }, "Memulihkan rule dari riwayat perubahan");
+      setCollections((cs) => cs.map((c) => (c.id === target.id ? { ...res.collection, records: c.records, recordCount: c.recordCount } : c)));
+      setNotice(`Rule ${entry.op} ${target.name} dipulihkan.`);
+      reloadRuleLogs();
+    } catch (e) {
+      setNotice(`Rule tidak bisa dipulihkan: ${schemaErrorMessage(e)}`);
+    }
   }
+
+  /** Riwayat perubahan rule dari server (200 terbaru, `_logs`). */
+  function reloadRuleLogs(signal?: AbortSignal) {
+    fetchRuleHistory(signal).then(
+      (r) => !signal?.aborted && setRuleLogs(r.logs),
+      () => {},
+    );
+  }
+  const reloadLogsRef = useRef(reloadRuleLogs);
+  reloadLogsRef.current = reloadRuleLogs;
+  useEffect(() => {
+    if (!sessionId) return;
+    const ctrl = new AbortController();
+    reloadLogsRef.current(ctrl.signal);
+    return () => ctrl.abort();
+  }, [sessionId]);
 
   const selected = collections.find((c) => c.id === selectedId) ?? collections.find((c) => !c.isSystem) ?? collections[0];
 
@@ -331,10 +350,6 @@ export default function App() {
     const t = setTimeout(() => setNotice(null), 3500);
     return () => clearTimeout(t);
   }, [notice]);
-
-  function updateCollection(updated: Collection) {
-    setCollections((cs) => cs.map((c) => (c.id === updated.id ? updated : c)));
-  }
 
   async function handleFormDone(r: CollectionFormResult) {
     const created = r.result.collection;
@@ -504,6 +519,8 @@ export default function App() {
         />
       ) : page === "admins" ? (
         <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => clearSession("revoked")} />
+      ) : page === "users" ? (
+        <UsersPage collections={collections} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "quickstart" ? (
         <QuickstartPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "realtime" ? (
@@ -681,8 +698,11 @@ export default function App() {
                 collection={selected}
                 collections={collections}
                 logs={ruleLogs.filter((l) => l.collectionId === selected.id)}
-                onLog={(entries) => setRuleLogs((ls) => [...entries, ...ls])}
-                onChange={updateCollection}
+                env={schemaSettings.env}
+                onSaved={(c) => {
+                  setCollections((cs) => cs.map((x) => (x.id === c.id ? { ...c, records: x.records, recordCount: x.recordCount } : x)));
+                  reloadRuleLogs();
+                }}
                 onNotice={setNotice}
               />
           )}

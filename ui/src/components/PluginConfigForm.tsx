@@ -1,23 +1,24 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { AlertTriangle, Eye, EyeOff, KeyRound, Loader2 } from "lucide-react";
+import { AlertTriangle, Check, Copy, KeyRound, Loader2 } from "lucide-react";
 import type { Plugin, PluginSetting } from "@/data/plugins";
-import { buildPatch, checkConfig, initialDraft, isDirty, type ConfigDraft } from "@/lib/pluginConfig";
+import { buildPatch, checkConfig, editableSettings, initialDraft, isDirty, type ConfigDraft } from "@/lib/pluginConfig";
+import { settingFilled } from "@/lib/plugins";
+import { isApiError } from "@/lib/http";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 interface PluginConfigSheetProps {
   /** Plugin yang diatur; null = tertutup. */
   plugin: Plugin | null;
-  env: "dev" | "production";
   onClose: () => void;
-  /** Menyimpan perubahan (nanti PATCH /api/admin/plugins/{name}/config); ditolak bila server gagal. */
-  onSave: (name: string, patch: Record<string, string>) => Promise<void>;
+  /** PATCH /api/admin/plugins/{name}/config; galat 400 membawa pesan per field (ApiError.fieldErrors). */
+  onSave: (name: string, patch: Record<string, string | number | boolean | null>) => Promise<void>;
 }
 
-export function PluginConfigSheet({ plugin, env, onClose, onSave }: PluginConfigSheetProps) {
+export function PluginConfigSheet({ plugin, onClose, onSave }: PluginConfigSheetProps) {
   const dirtyRef = useRef(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   useEffect(() => {
@@ -45,7 +46,6 @@ export function PluginConfigSheet({ plugin, env, onClose, onSave }: PluginConfig
         <ConfigForm
           key={plugin.name}
           plugin={plugin}
-          env={env}
           onClose={requestClose}
           onDirtyChange={(d) => {
             dirtyRef.current = d;
@@ -70,24 +70,22 @@ export function PluginConfigSheet({ plugin, env, onClose, onSave }: PluginConfig
 
 interface ConfigFormProps {
   plugin: Plugin;
-  env: "dev" | "production";
   onClose: () => void;
   onDirtyChange: (dirty: boolean) => void;
   confirmDiscard: boolean;
   onKeepEditing: () => void;
   onDiscard: () => void;
-  onSave: (patch: Record<string, string>) => Promise<void>;
+  onSave: (patch: Record<string, string | number | boolean | null>) => Promise<void>;
 }
 
-function ConfigForm({ plugin, env, onClose, onDirtyChange, confirmDiscard, onKeepEditing, onDiscard, onSave }: ConfigFormProps) {
+function ConfigForm({ plugin, onClose, onDirtyChange, confirmDiscard, onKeepEditing, onDiscard, onSave }: ConfigFormProps) {
   const [draft, setDraft] = useState<ConfigDraft>(() => initialDraft(plugin));
-  // Secret yang sudah terisi: kolom baru muncul setelah "Ganti" ditekan.
-  const [replacing, setReplacing] = useState<ReadonlySet<string>>(new Set());
-  const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
   const [submitted, setSubmitted] = useState(false);
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // Galat per field dari server; hilang begitu field-nya diubah.
+  const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
   const formRef = useRef<HTMLFormElement>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -96,8 +94,9 @@ function ConfigForm({ plugin, env, onClose, onDirtyChange, confirmDiscard, onKee
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
 
-  const { errors, warnings } = checkConfig(plugin, draft, env);
-  const visibleError = (k: string) => (submitted || touched.has(k) ? errors[k] : undefined);
+  const clientErrors = checkConfig(plugin, draft);
+  const errors = { ...clientErrors, ...serverErrors };
+  const visibleError = (k: string) => serverErrors[k] ?? (submitted || touched.has(k) ? clientErrors[k] : undefined);
 
   useEffect(() => {
     if (attempt === 0) return;
@@ -106,35 +105,40 @@ function ConfigForm({ plugin, env, onClose, onDirtyChange, confirmDiscard, onKee
 
   const set = (k: string, v: string) => {
     setDraft((d) => ({ ...d, [k]: v }));
+    setServerErrors(({ [k]: _drop, ...rest }) => rest);
     setFailure(null);
   };
-  const toggleIn = (setter: typeof setReplacing, k: string, on: boolean) =>
-    setter((cur) => {
-      const next = new Set(cur);
-      if (on) next.add(k);
-      else next.delete(k);
-      return next;
-    });
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (saving) return;
     setSubmitted(true);
-    if (Object.keys(errors).length > 0) {
+    if (Object.keys(clientErrors).length > 0) {
       setAttempt((n) => n + 1);
       return;
     }
     setSaving(true);
     setFailure(null);
+    setServerErrors({});
     try {
       await onSave(buildPatch(plugin, draft));
     } catch (err) {
-      setFailure(`Konfigurasi belum tersimpan: ${err instanceof Error ? err.message : "kesalahan tidak diketahui"} Isianmu masih ada; coba simpan lagi.`);
+      const fe = isApiError(err) ? err.fieldErrors : {};
+      const known = Object.fromEntries(Object.entries(fe).filter(([k]) => plugin.settings.some((s) => s.key === k)));
+      setServerErrors(known);
+      if (Object.keys(known).length > 0) setAttempt((n) => n + 1);
+      setFailure(
+        Object.keys(known).length > 0
+          ? `Server menolak ${Object.keys(known).length} isian. Perbaiki lalu simpan lagi.`
+          : `Konfigurasi belum tersimpan: ${err instanceof Error ? err.message : "kesalahan tidak diketahui"} Isianmu masih ada; coba simpan lagi.`,
+      );
       setSaving(false);
     }
   }
 
   const errorCount = Object.keys(errors).length;
+  const editable = editableSettings(plugin);
+  const secrets = plugin.settings.filter((s) => s.secret);
 
   return (
     <form ref={formRef} onSubmit={submit} noValidate className="flex min-h-0 flex-1 flex-col">
@@ -148,36 +152,30 @@ function ConfigForm({ plugin, env, onClose, onDirtyChange, confirmDiscard, onKee
         }
         onClose={onClose}
       />
-      {/* Isi mengisi ruang yang ada dan bergulir sendiri: footer tetap di dasar panel walau pesan galat muncul, sehingga tombol Simpan tidak bergeser saat diklik. */}
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
         {!plugin.enabled && (
           <p className="rounded-md border border-border bg-surface-muted px-3 py-2 text-xs text-fg-muted" role="note">
             Plugin ini nonaktif. Konfigurasi tetap tersimpan dan berlaku setelah plugin diaktifkan.
           </p>
         )}
-        {plugin.settings.map((s) => (
-          <SettingField
-            key={s.key}
-            setting={s}
-            value={draft[s.key] ?? ""}
-            error={visibleError(s.key)}
-            warning={warnings[s.key]}
-            replacing={replacing.has(s.key)}
-            shown={shown.has(s.key)}
-            disabled={saving}
-            onChange={(v) => set(s.key, v)}
-            onBlur={() => toggleIn(setTouched, s.key, true)}
-            onReplace={(on) => {
-              toggleIn(setReplacing, s.key, on);
-              if (!on) set(s.key, "");
-            }}
-            onShow={(on) => toggleIn(setShown, s.key, on)}
-          />
+        {editable.length === 0 && <p className="text-xs text-fg-muted">Plugin ini tidak punya pengaturan yang bisa diubah dari admin UI.</p>}
+        {editable.map((s) => (
+          <SettingField key={s.key} setting={s} value={draft[s.key] ?? ""} error={visibleError(s.key)} disabled={saving} onChange={(v) => set(s.key, v)} onBlur={() => setTouched((t) => new Set(t).add(s.key))} />
         ))}
-        <p className="flex gap-1.5 text-xs text-fg-muted">
-          <KeyRound className="mt-px size-3.5 shrink-0" aria-hidden="true" />
-          Nilai rahasia hanya bisa ditulis, tidak pernah ditampilkan kembali. Kosongkan kolom ganti untuk tetap memakai nilai yang tersimpan.
-        </p>
+        {secrets.length > 0 && (
+          <section aria-labelledby="secret-settings-title" className="space-y-2 rounded-md border border-border bg-surface-muted px-3 py-3">
+            <h3 id="secret-settings-title" className="flex items-center gap-1.5 text-[13px] font-semibold">
+              <KeyRound className="size-3.5" aria-hidden="true" />
+              Rahasia (dari environment)
+            </h3>
+            <p className="text-xs text-fg-muted">Kunci API dan token tidak bisa disimpan lewat admin UI. Isi variabel lingkungan di server (mis. file .env atau secret manager), lalu mulai ulang proses.</p>
+            <ul className="space-y-2">
+              {secrets.map((s) => (
+                <SecretRow key={s.key} setting={s} />
+              ))}
+            </ul>
+          </section>
+        )}
       </div>
       {failure && (
         <p className="mx-5 mb-3 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">
@@ -197,7 +195,7 @@ function ConfigForm({ plugin, env, onClose, onDirtyChange, confirmDiscard, onKee
         </div>
       )}
       <DialogFooter>
-        {submitted && errorCount > 0 && (
+        {(submitted || Object.keys(serverErrors).length > 0) && errorCount > 0 && (
           <p className="mr-auto self-center text-xs text-danger" role="status">
             {errorCount} isian perlu diperbaiki.
           </p>
@@ -214,137 +212,109 @@ function ConfigForm({ plugin, env, onClose, onDirtyChange, confirmDiscard, onKee
   );
 }
 
+function SecretRow({ setting: s }: { setting: PluginSetting }) {
+  const [copied, setCopied] = useState(false);
+  const filled = settingFilled(s);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(s.envName);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* clipboard tidak tersedia: nama tetap terlihat dan bisa disalin manual */
+    }
+  }
+  return (
+    <li className="space-y-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[13px] font-medium">{s.label}</span>
+        {s.required && <span className="text-xs text-fg-muted">wajib</span>}
+        <Badge tone={filled ? "primary" : s.required ? "danger" : "neutral"} className="ml-auto">
+          {filled ? "Terisi dari env" : "Belum diisi"}
+        </Badge>
+      </div>
+      <div className="flex items-center gap-2">
+        <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-surface px-2 py-1 font-mono text-xs" title={s.envName}>
+          {s.envName}
+        </code>
+        <Button size="sm" onClick={copy} aria-label={`Salin nama variabel ${s.envName}`}>
+          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          {copied ? "Tersalin" : "Salin"}
+        </Button>
+      </div>
+      {s.hint && <p className="text-xs text-fg-muted">{s.hint}</p>}
+    </li>
+  );
+}
+
 interface SettingFieldProps {
   setting: PluginSetting;
   value: string;
   error?: string;
-  warning?: string;
-  replacing: boolean;
-  shown: boolean;
   disabled: boolean;
   onChange: (v: string) => void;
   onBlur: () => void;
-  onReplace: (on: boolean) => void;
-  onShow: (on: boolean) => void;
 }
 
 const control = "w-full rounded-md border border-border bg-surface px-3 text-[13px] text-fg placeholder:text-fg-muted focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-primary-soft";
 
-function SettingField({ setting: s, value, error, warning, replacing, shown, disabled, onChange, onBlur, onReplace, onShow }: SettingFieldProps) {
+function SettingField({ setting: s, value, error, disabled, onChange, onBlur }: SettingFieldProps) {
   const id = useId();
-  const describedBy = [s.hint ? `${id}-hint` : "", error ? `${id}-err` : "", warning ? `${id}-warn` : ""].filter(Boolean).join(" ") || undefined;
+  const describedBy = [s.hint ? `${id}-hint` : "", s.setInEnv ? `${id}-env` : "", error ? `${id}-err` : ""].filter(Boolean).join(" ") || undefined;
   const invalid = error ? true : undefined;
-  const label = (
-    <label htmlFor={id} className="flex items-center gap-2 text-[13px] font-medium">
-      {s.label}
-      {s.required ? <span className="text-xs font-normal text-fg-muted">wajib</span> : <span className="text-xs font-normal text-fg-muted">opsional</span>}
-    </label>
-  );
+  const def = s.default ? `bawaan: ${s.default}` : undefined;
 
   let input;
-  if (s.type === "boolean") {
-    input = (
-      <div className="flex items-center gap-2">
-        <Switch id={id} checked={value === "true"} onCheckedChange={(on) => onChange(on ? "true" : "false")} disabled={disabled} aria-describedby={describedBy} />
-        <span className="text-xs text-fg-muted">{value === "true" ? "Nyala" : "Mati"}</span>
-      </div>
-    );
-  } else if (s.type === "select") {
+  if (s.type === "boolean" || s.type === "enum") {
+    const options = s.type === "boolean" ? [{ v: "true", l: "Nyala" }, { v: "false", l: "Mati" }] : (s.options ?? []).map((o) => ({ v: o, l: o }));
     input = (
       <select id={id} value={value} onChange={(e) => onChange(e.target.value)} onBlur={onBlur} disabled={disabled} aria-invalid={invalid} aria-describedby={describedBy} className={cn(control, "h-9", error && "border-danger")}>
-        {!s.required || !value ? <option value="">— pilih —</option> : null}
-        {s.options?.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
+        <option value="">{s.required && s.type === "enum" ? "— pilih —" : def ? `— ${def} —` : "— belum diisi —"}</option>
+        {options.map((o) => (
+          <option key={o.v} value={o.v}>
+            {o.l}
           </option>
         ))}
       </select>
     );
-  } else if (s.type === "textarea") {
-    input = (
-      <>
-        <textarea id={id} value={value} onChange={(e) => onChange(e.target.value)} onBlur={onBlur} rows={4} disabled={disabled} aria-invalid={invalid} aria-describedby={describedBy} className={cn(control, "py-2", error && "border-danger")} />
-        {s.maxLength !== undefined && (
-          <p className={cn("text-right font-mono text-[11px]", value.length > s.maxLength ? "text-danger" : "text-fg-muted")}>
-            {value.length}/{s.maxLength}
-          </p>
-        )}
-      </>
-    );
-  } else if (s.type === "secret") {
-    input =
-      s.filled && !replacing ? (
-        <div className="flex items-center gap-2">
-          <span id={id} className="flex h-9 flex-1 items-center rounded-md border border-border bg-surface-muted px-3 font-mono text-[13px] text-fg-muted">
-            ••••••••••••
-          </span>
-          <Button onClick={() => onReplace(true)} disabled={disabled} aria-label={`Ganti ${s.label}`}>
-            Ganti
-          </Button>
-        </div>
-      ) : (
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <Input
-              id={id}
-              type={shown ? "text" : "password"}
-              value={value}
-              onChange={(e) => onChange(e.target.value)}
-              onBlur={onBlur}
-              placeholder={s.placeholder}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={disabled}
-              aria-invalid={invalid}
-              aria-describedby={describedBy}
-              className={cn("h-9 pr-9 font-mono", error && "border-danger")}
-            />
-            <button type="button" onClick={() => onShow(!shown)} className="absolute inset-y-0 right-0 grid w-9 place-items-center text-fg-muted hover:text-fg" aria-label={shown ? `Sembunyikan ${s.label}` : `Tampilkan ${s.label}`} aria-pressed={shown}>
-              {shown ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-            </button>
-          </div>
-          {s.filled && (
-            <Button onClick={() => onReplace(false)} disabled={disabled}>
-              Batal ganti
-            </Button>
-          )}
-        </div>
-      );
   } else {
     input = (
       <Input
         id={id}
-        type={s.type === "number" ? "number" : "text"}
-        inputMode={s.type === "number" ? "numeric" : undefined}
-        min={s.min}
-        max={s.max}
+        type={s.type === "number" ? "number" : s.type === "url" ? "url" : "text"}
+        inputMode={s.type === "number" ? "decimal" : undefined}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onBlur={onBlur}
-        placeholder={s.placeholder}
+        placeholder={def}
         autoComplete="off"
         spellCheck={false}
         disabled={disabled}
         aria-invalid={invalid}
         aria-describedby={describedBy}
-        className={cn("h-9", s.type === "text" && "font-mono", error && "border-danger")}
+        className={cn("h-9", s.type !== "number" && "font-mono", error && "border-danger")}
       />
     );
   }
 
   return (
     <div className="space-y-1.5">
-      {label}
+      <label htmlFor={id} className="flex items-center gap-2 text-[13px] font-medium">
+        {s.label}
+        <span className="text-xs font-normal text-fg-muted">{s.required ? "wajib" : "opsional"}</span>
+      </label>
       {input}
       {s.hint && (
         <p id={`${id}-hint`} className="text-xs text-fg-muted">
           {s.hint}
         </p>
       )}
-      {warning && (
-        <p id={`${id}-warn`} className="flex gap-1.5 text-xs text-accent" role="status">
+      {s.setInEnv && (
+        <p id={`${id}-env`} className="flex gap-1.5 text-xs text-accent" role="note">
           <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
-          {warning}
+          <span>
+            Variabel lingkungan <span className="font-mono">{s.envName}</span> terisi dan diutamakan; nilai di sini baru dipakai bila variabel itu dikosongkan.
+          </span>
         </p>
       )}
       {error && (

@@ -1,14 +1,15 @@
-import { Fragment, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, MessageSquareText, RotateCcw, Search, ShieldAlert, Undo2, Wallet, XCircle, type LucideIcon } from "lucide-react";
-import type { CallbackCheck, OtpLog, OtpProvider, OtpPurpose, OtpStatus, PaymentLog, PaymentPlugin, PaymentStatus } from "@/data/pluginLogs";
-import { LOG_RANGES, OTP_STATUS_LABEL, PAYMENT_STATUS_LABEL, inRange, matchesQuery, rupiah, summarizeOtp, summarizePayments, type LogRangeId } from "@/lib/pluginLogs";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Loader2, MessageSquareText, RefreshCw, RotateCcw, Search, Send, ShieldAlert, Undo2, Wallet, XCircle, type LucideIcon } from "lucide-react";
+import { fetchOtpLogs, fetchPaymentLogs, type OtpLog, type OtpPurpose, type OtpStatus, type PaymentLog, type PaymentStatus } from "@/lib/pluginsApi";
+import { LOG_RANGES, OTP_PURPOSE_LABEL, OTP_STATUS_LABEL, PAYMENT_STATUS_LABEL, count, otpVerifyRate, paymentSuccessRate, rangeFrom, rupiah, type LogRangeId } from "@/lib/pluginLogs";
+import { useQuery } from "@/lib/useApi";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 const fmt = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "UTC" });
-const PAGE = 20;
+const PER_PAGE = 20;
 
 type Tone = "primary" | "neutral" | "accent" | "danger" | "info";
 
@@ -20,16 +21,17 @@ const PAYMENT_META: Record<PaymentStatus, { icon: LucideIcon; tone: Tone }> = {
   refunded: { icon: Undo2, tone: "accent" },
 };
 const OTP_META: Record<OtpStatus, { icon: LucideIcon; tone: Tone }> = {
+  sent: { icon: Send, tone: "info" },
   verified: { icon: CheckCircle2, tone: "primary" },
   expired: { icon: CircleSlash, tone: "neutral" },
   failed: { icon: XCircle, tone: "danger" },
   rate_limited: { icon: ShieldAlert, tone: "accent" },
   send_failed: { icon: AlertTriangle, tone: "danger" },
 };
-const CALLBACK_LABEL: Record<CallbackCheck, string> = { verified: "Tanda tangan cocok", invalid_signature: "Tanda tangan tidak cocok", none: "Belum ada callback" };
-const PLUGIN_LABEL: Record<PaymentPlugin, string> = { midtrans: "Midtrans", xendit: "Xendit" };
-const PROVIDER_LABEL: Record<OtpProvider, string> = { fonnte: "Fonnte", wablas: "Wablas", twilio: "Twilio" };
-const PURPOSE_LABEL: Record<OtpPurpose, string> = { login: "Login", daftar: "Daftar", reset: "Reset password" };
+const CALLBACK_LABEL: Record<string, string> = { verified: "Tanda tangan cocok", invalid_signature: "Tanda tangan tidak cocok", none: "Belum ada callback" };
+const PAYMENT_PROVIDERS = ["midtrans", "xendit"];
+const OTP_PROVIDERS = ["fonnte", "wablas", "twilio"];
+const providerLabel = (p: string) => p.charAt(0).toUpperCase() + p.slice(1);
 
 function Stat({ label, value, sub, tone }: { label: string; value: string | number; sub?: string; tone?: string }) {
   return (
@@ -55,24 +57,18 @@ function Chips<T extends string>({ label, value, options, onChange }: { label: s
   );
 }
 
-interface PluginLogViewProps {
-  payments: PaymentLog[];
-  otps: OtpLog[];
-  now: Date;
-}
-
 type LogKind = "payments" | "otp";
 
-/** Log transaksi pembayaran (Midtrans/Xendit) dan kode OTP WhatsApp. Hanya data yang aman dilihat admin: nomor tersamarkan, tanpa kode OTP, kunci, atau tanda tangan. */
-export function PluginLogView({ payments, otps, now }: PluginLogViewProps) {
+/** Log transaksi pembayaran (Midtrans/Xendit) dan kode OTP WhatsApp dari server, dengan saringan dan paginasi server. Nomor tersamarkan; tanpa kode OTP, kunci, atau tanda tangan. */
+export function PluginLogView() {
   const [kind, setKind] = useState<LogKind>("payments");
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <div className="inline-flex rounded-lg border border-border bg-surface p-0.5" role="group" aria-label="Jenis log">
           {([
-            { id: "payments", label: "Pembayaran", icon: Wallet, n: payments.length },
-            { id: "otp", label: "OTP WhatsApp", icon: MessageSquareText, n: otps.length },
+            { id: "payments", label: "Pembayaran", icon: Wallet },
+            { id: "otp", label: "OTP WhatsApp", icon: MessageSquareText },
           ] as const).map((k) => (
             <button
               key={k.id}
@@ -83,21 +79,29 @@ export function PluginLogView({ payments, otps, now }: PluginLogViewProps) {
             >
               <k.icon className="size-3.5" aria-hidden="true" />
               {k.label}
-              <span className="font-mono text-[11px] opacity-70">{k.n}</span>
             </button>
           ))}
         </div>
         <p className="max-w-xl text-xs text-fg-muted">Nomor telepon tersamarkan dan kode OTP, kunci API, serta tanda tangan mentah tidak pernah disimpan di log atau dikirim ke halaman ini.</p>
       </div>
-      {kind === "payments" ? <PaymentLogTable rows={payments} now={now} /> : <OtpLogTable rows={otps} now={now} />}
+      {kind === "payments" ? <PaymentLogTable /> : <OtpLogTable />}
     </div>
   );
 }
 
-function Empty({ total, anyFilter, onReset, noun }: { total: number; anyFilter: boolean; onReset: () => void; noun: string }) {
+function useDebounced<T>(value: T, ms = 300): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = window.setTimeout(() => setV(value), ms);
+    return () => window.clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
+function Empty({ anyFilter, onReset, noun }: { anyFilter: boolean; onReset: () => void; noun: string }) {
   return (
     <div className="px-4 py-8 text-center text-xs text-fg-muted">
-      <p>{total === 0 ? `Belum ada ${noun} di rentang waktu ini.` : `Tidak ada ${noun} yang cocok dengan saringan.`}</p>
+      <p>{anyFilter ? `Tidak ada ${noun} yang cocok dengan saringan.` : `Belum ada ${noun} di rentang waktu ini.`}</p>
       {anyFilter && (
         <Button size="sm" className="mt-2" onClick={onReset}>
           <RotateCcw aria-hidden="true" />
@@ -112,50 +116,88 @@ function RangeChips({ value, onChange }: { value: LogRangeId; onChange: (v: LogR
   return <Chips label="Rentang waktu" value={value} options={LOG_RANGES.map((r) => ({ id: r.id, label: r.label }))} onChange={onChange} />;
 }
 
+function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger" role="alert">
+      <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+      <span className="flex-1">Log tidak bisa dimuat: {message}</span>
+      <Button size="sm" onClick={onRetry}>
+        <RefreshCw aria-hidden="true" />
+        Coba lagi
+      </Button>
+    </div>
+  );
+}
+
+function Pager({ page, totalPages, totalItems, perPage, loading, onPage }: { page: number; totalPages: number; totalItems: number; perPage: number; loading: boolean; onPage: (p: number) => void }) {
+  if (totalPages <= 1) return null;
+  const from = (page - 1) * perPage + 1;
+  const to = Math.min(page * perPage, totalItems);
+  return (
+    <nav aria-label="Halaman log" className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2.5 text-xs text-fg-muted">
+      <span className="font-mono">
+        {from}–{to} dari {totalItems}
+      </span>
+      {loading && <Loader2 className="size-3.5 animate-spin" aria-label="Memuat" />}
+      <div className="ml-auto flex items-center gap-2">
+        <Button size="sm" disabled={page <= 1 || loading} onClick={() => onPage(page - 1)}>
+          Sebelumnya
+        </Button>
+        <span className="font-mono">
+          {page}/{totalPages}
+        </span>
+        <Button size="sm" disabled={page >= totalPages || loading} onClick={() => onPage(page + 1)}>
+          Berikutnya
+        </Button>
+      </div>
+    </nav>
+  );
+}
+
 const th = "py-2 pr-3 font-medium";
 
-function PaymentLogTable({ rows, now }: { rows: PaymentLog[]; now: Date }) {
+function PaymentLogTable() {
   const [range, setRange] = useState<LogRangeId>("7d");
-  const [status, setStatus] = useState<PaymentStatus | "all" | "callback">("all");
-  const [plugin, setPlugin] = useState<PaymentPlugin | "all">("all");
+  const [status, setStatus] = useState<PaymentStatus | "all">("all");
+  const [provider, setProvider] = useState("all");
   const [query, setQuery] = useState("");
-  const [limit, setLimit] = useState(PAGE);
+  const [page, setPage] = useState(1);
   const [open, setOpen] = useState<string | null>(null);
+  const [stamp, setStamp] = useState(0);
+  const dq = useDebounced(query.trim());
+  // Batas waktu dihitung ulang hanya saat rentang diganti atau muat ulang ditekan, bukan tiap render.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const fromKey = useMemo(() => rangeFrom(range), [range, stamp]);
 
-  const ranged = useMemo(() => inRange(rows, range, now), [rows, range, now]);
-  const summary = summarizePayments(ranged);
-  const filtered = ranged.filter(
-    (r) =>
-      (status === "all" || (status === "callback" ? r.callback === "invalid_signature" : r.status === status)) &&
-      (plugin === "all" || r.plugin === plugin) &&
-      matchesQuery([r.orderId, r.providerRef, r.requestId], query),
-  );
-  const shown = filtered.slice(0, limit);
-  const anyFilter = status !== "all" || plugin !== "all" || query.trim() !== "";
+  const q = useQuery((signal) => fetchPaymentLogs({ provider: provider === "all" ? undefined : provider, status: status === "all" ? undefined : status, from: fromKey, q: dq || undefined, page, perPage: PER_PAGE }, signal), [provider, status, fromKey, dq, page, stamp]);
+  const data = q.data;
+  const summary = data?.summary;
+  const anyFilter = status !== "all" || provider !== "all" || query.trim() !== "";
   const reset = () => {
     setStatus("all");
-    setPlugin("all");
+    setProvider("all");
     setQuery("");
-    setLimit(PAGE);
+    setPage(1);
   };
+  const byStatus = summary?.byStatus ?? {};
+  const rate = summary ? paymentSuccessRate(byStatus) : null;
+  const failedOrExpired = count(byStatus, "failed") + count(byStatus, "expired");
+  const rejected = summary?.rejectedCallbacks ?? 0;
 
   return (
     <>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Transaksi" value={summary.total} />
-        <Stat label="Dibayar" value={summary.paid} sub={summary.paid ? rupiah.format(summary.paidAmount) : undefined} tone="text-primary" />
-        <Stat label="Gagal atau kedaluwarsa" value={summary.failedOrExpired} sub={summary.successRate === null ? undefined : `sukses ${summary.successRate}%`} tone={summary.failedOrExpired ? "text-accent" : undefined} />
-        <Stat label="Callback ditolak" value={summary.invalidCallbacks} tone={summary.invalidCallbacks ? "text-danger" : undefined} />
+        <Stat label="Transaksi" value={summary ? summary.total : "—"} />
+        <Stat label="Dibayar" value={summary ? count(byStatus, "paid") : "—"} sub={rate === null ? undefined : `sukses ${rate}%`} tone="text-primary" />
+        <Stat label="Gagal atau kedaluwarsa" value={summary ? failedOrExpired : "—"} tone={failedOrExpired ? "text-accent" : undefined} />
+        <Stat label="Callback ditolak" value={summary ? rejected : "—"} tone={rejected ? "text-danger" : undefined} />
       </div>
 
-      {summary.invalidCallbacks > 0 && (
+      {rejected > 0 && (
         <div className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger" role="alert">
           <ShieldAlert className="mt-px size-3.5 shrink-0" aria-hidden="true" />
           <p>
-            <span className="font-semibold">{summary.invalidCallbacks} callback pembayaran ditolak karena tanda tangan tidak cocok.</span> Status transaksinya tidak diubah. Bila berulang dari satu sumber, ada pihak yang mencoba memalsukan callback.{" "}
-            <button type="button" onClick={() => setStatus("callback")} className="underline underline-offset-2">
-              Tampilkan
-            </button>
+            <span className="font-semibold">{rejected} callback pembayaran ditolak karena tanda tangan tidak cocok.</span> Status transaksinya tidak diubah. Bila berulang dari satu sumber, ada pihak yang mencoba memalsukan callback.
           </p>
         </div>
       )}
@@ -166,40 +208,74 @@ function PaymentLogTable({ rows, now }: { rows: PaymentLog[]; now: Date }) {
             <h2 id="pay-log-title" className="text-sm font-semibold">
               Transaksi pembayaran
             </h2>
-            <span className="font-mono text-xs text-fg-muted">{filtered.length}</span>
+            <span className="font-mono text-xs text-fg-muted">{data ? data.totalItems : "…"}</span>
+            <Button size="sm" onClick={() => setStamp((n) => n + 1)} disabled={q.loading} aria-label="Muat ulang log pembayaran">
+              <RefreshCw className={cn(q.loading && "animate-spin")} aria-hidden="true" />
+            </Button>
             <div className="ml-auto">
-              <RangeChips value={range} onChange={setRange} />
+              <RangeChips
+                value={range}
+                onChange={(r) => {
+                  setRange(r);
+                  setPage(1);
+                }}
+              />
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Chips
               label="Saring status"
               value={status}
-              onChange={setStatus}
+              onChange={(v) => {
+                setStatus(v);
+                setPage(1);
+              }}
               options={[
                 { id: "all", label: "Semua status" },
-                ...(Object.keys(PAYMENT_STATUS_LABEL) as PaymentStatus[]).map((s) => ({ id: s, label: PAYMENT_STATUS_LABEL[s] })),
-                { id: "callback", label: "Callback ditolak" },
+                ...(Object.keys(PAYMENT_STATUS_LABEL) as PaymentStatus[]).map((s) => ({ id: s, label: summary ? `${PAYMENT_STATUS_LABEL[s]} ${count(byStatus, s)}` : PAYMENT_STATUS_LABEL[s] })),
               ]}
             />
-            <select value={plugin} onChange={(e) => setPlugin(e.target.value as PaymentPlugin | "all")} aria-label="Saring plugin" className="h-8 rounded-md border border-border bg-surface px-2 text-xs">
+            <select
+              value={provider}
+              onChange={(e) => {
+                setProvider(e.target.value);
+                setPage(1);
+              }}
+              aria-label="Saring plugin"
+              className="h-8 rounded-md border border-border bg-surface px-2 text-xs"
+            >
               <option value="all">Semua plugin</option>
-              {(Object.keys(PLUGIN_LABEL) as PaymentPlugin[]).map((p) => (
+              {PAYMENT_PROVIDERS.map((p) => (
                 <option key={p} value={p}>
-                  {PLUGIN_LABEL[p]}
+                  {providerLabel(p)}
                 </option>
               ))}
             </select>
             <div className="relative w-full sm:ml-auto sm:w-60">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-muted" aria-hidden="true" />
-              <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Cari nomor pesanan, id, request…" className="pl-8" aria-label="Cari transaksi" />
+              <Input
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Cari nomor pesanan atau id penyedia…"
+                className="pl-8"
+                aria-label="Cari transaksi"
+              />
             </div>
           </div>
         </div>
-        {shown.length === 0 ? (
-          <Empty total={ranged.length} anyFilter={anyFilter} onReset={reset} noun="transaksi" />
-        ) : (
-          <div className="overflow-x-auto">
+        {q.error && <div className="p-3"><LoadError message={q.error.message} onRetry={q.reload} /></div>}
+        {!data && q.loading ? (
+          <p className="flex items-center gap-2 px-4 py-6 text-xs text-fg-muted" role="status">
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            Memuat transaksi…
+          </p>
+        ) : data && data.items.length === 0 ? (
+          <Empty anyFilter={anyFilter} onReset={reset} noun="transaksi" />
+        ) : data ? (
+          <div className={cn("overflow-x-auto", q.loading && "opacity-60")}>
             <table className="w-full min-w-[46rem] text-xs">
               <thead>
                 <tr className="border-b border-border text-left text-fg-muted">
@@ -213,103 +289,117 @@ function PaymentLogTable({ rows, now }: { rows: PaymentLog[]; now: Date }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {shown.map((r) => {
-                  const expanded = open === r.id;
-                  const m = PAYMENT_META[r.status];
-                  return (
-                    <Fragment key={r.id}>
-                      <tr className={cn("align-top", r.callback === "invalid_signature" && "bg-danger-soft/25")}>
-                        <td className="py-2 pl-4">
-                          <button type="button" onClick={() => setOpen(expanded ? null : r.id)} aria-expanded={expanded} aria-label={`Detail transaksi ${r.orderId}`} className="rounded p-0.5 text-fg-muted hover:bg-surface-muted hover:text-fg">
-                            {expanded ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
-                          </button>
-                        </td>
-                        <td className="py-2 pr-3 font-mono whitespace-nowrap text-fg-muted">{fmt.format(new Date(r.at))}</td>
-                        <td className="py-2 pr-3 font-mono">{r.orderId}</td>
-                        <td className="py-2 pr-3">{PLUGIN_LABEL[r.plugin]}</td>
-                        <td className="py-2 pr-3">{r.method}</td>
-                        <td className="py-2 pr-3 text-right font-mono whitespace-nowrap">{rupiah.format(r.amount)}</td>
-                        <td className="py-2 pr-4">
-                          <span className="flex flex-wrap items-center gap-1">
-                            <Badge tone={m.tone}>
-                              <m.icon className="size-3" aria-hidden="true" />
-                              {PAYMENT_STATUS_LABEL[r.status]}
-                            </Badge>
-                            {r.callback === "invalid_signature" && (
-                              <Badge tone="danger">
-                                <ShieldAlert className="size-3" aria-hidden="true" />
-                                Callback ditolak
-                              </Badge>
-                            )}
-                          </span>
-                        </td>
-                      </tr>
-                      {expanded && (
-                        <tr>
-                          <td />
-                          <td colSpan={6} className="space-y-2 pr-4 pb-3">
-                            <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">
-                              <dt className="text-fg-muted">Id penyedia</dt>
-                              <dd className="font-mono break-all">{r.providerRef}</dd>
-                              <dt className="text-fg-muted">Verifikasi callback</dt>
-                              <dd className={cn(r.callback === "invalid_signature" && "text-danger")}>{CALLBACK_LABEL[r.callback]}</dd>
-                              <dt className="text-fg-muted">Request id</dt>
-                              <dd className="font-mono">{r.requestId}</dd>
-                            </dl>
-                            {r.message && <p className={cn("rounded-md border px-3 py-2", r.callback === "invalid_signature" ? "border-danger/30 bg-danger-soft text-danger" : "border-border bg-surface-muted text-fg-muted")}>{r.message}</p>}
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
+                {data.items.map((r) => (
+                  <PaymentRow key={r.id} row={r} expanded={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} />
+                ))}
               </tbody>
             </table>
           </div>
-        )}
-        {filtered.length > shown.length && (
-          <div className="border-t border-border px-4 py-2.5 text-center">
-            <Button size="sm" onClick={() => setLimit((n) => n + PAGE)}>
-              Muat {Math.min(PAGE, filtered.length - shown.length)} lagi
-            </Button>
-          </div>
-        )}
+        ) : null}
+        {data && <Pager page={data.page} totalPages={data.totalPages} totalItems={data.totalItems} perPage={data.perPage} loading={q.loading} onPage={setPage} />}
       </section>
     </>
   );
 }
 
-function OtpLogTable({ rows, now }: { rows: OtpLog[]; now: Date }) {
+function PaymentRow({ row: r, expanded, onToggle }: { row: PaymentLog; expanded: boolean; onToggle: () => void }) {
+  const m = PAYMENT_META[r.status] ?? PAYMENT_META.pending;
+  return (
+    <Fragment>
+      <tr className={cn("align-top", r.rejected && "bg-danger-soft/25")}>
+        <td className="py-2 pl-4">
+          <button type="button" onClick={onToggle} aria-expanded={expanded} aria-label={`Detail transaksi ${r.orderId}`} className="rounded p-0.5 text-fg-muted hover:bg-surface-muted hover:text-fg">
+            {expanded ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+          </button>
+        </td>
+        <td className="py-2 pr-3 font-mono whitespace-nowrap text-fg-muted">{fmt.format(new Date(r.createdAt))}</td>
+        <td className="py-2 pr-3 font-mono">{r.orderId}</td>
+        <td className="py-2 pr-3">{providerLabel(r.provider)}</td>
+        <td className="py-2 pr-3">{r.method}</td>
+        <td className="py-2 pr-3 text-right font-mono whitespace-nowrap">{r.currency === "IDR" ? rupiah.format(r.amount) : `${r.amount} ${r.currency}`}</td>
+        <td className="py-2 pr-4">
+          <span className="flex flex-wrap items-center gap-1">
+            <Badge tone={m.tone}>
+              <m.icon className="size-3" aria-hidden="true" />
+              {PAYMENT_STATUS_LABEL[r.status] ?? r.status}
+            </Badge>
+            {r.rejected && (
+              <Badge tone="danger">
+                <ShieldAlert className="size-3" aria-hidden="true" />
+                Callback ditolak
+              </Badge>
+            )}
+          </span>
+        </td>
+      </tr>
+      {expanded && (
+        <tr>
+          <td />
+          <td colSpan={6} className="space-y-2 pr-4 pb-3">
+            <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">
+              <dt className="text-fg-muted">Id penyedia</dt>
+              <dd className="font-mono break-all">{r.providerRef ?? "—"}</dd>
+              <dt className="text-fg-muted">Verifikasi callback</dt>
+              <dd className={cn(r.rejected && "text-danger")}>{CALLBACK_LABEL[r.callbackCheck] ?? r.callbackCheck}</dd>
+              <dt className="text-fg-muted">Request id</dt>
+              <dd className="font-mono">{r.requestId ?? "—"}</dd>
+              {r.paidAt && (
+                <>
+                  <dt className="text-fg-muted">Dibayar</dt>
+                  <dd className="font-mono">{fmt.format(new Date(r.paidAt))}</dd>
+                </>
+              )}
+            </dl>
+            {r.message && <p className={cn("rounded-md border px-3 py-2", r.rejected ? "border-danger/30 bg-danger-soft text-danger" : "border-border bg-surface-muted text-fg-muted")}>{r.message}</p>}
+          </td>
+        </tr>
+      )}
+    </Fragment>
+  );
+}
+
+function OtpLogTable() {
   const [range, setRange] = useState<LogRangeId>("7d");
   const [status, setStatus] = useState<OtpStatus | "all">("all");
-  const [provider, setProvider] = useState<OtpProvider | "all">("all");
+  const [provider, setProvider] = useState("all");
   const [purpose, setPurpose] = useState<OtpPurpose | "all">("all");
   const [query, setQuery] = useState("");
-  const [limit, setLimit] = useState(PAGE);
+  const [page, setPage] = useState(1);
   const [open, setOpen] = useState<string | null>(null);
+  const [stamp, setStamp] = useState(0);
+  const dq = useDebounced(query.trim());
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const fromKey = useMemo(() => rangeFrom(range), [range, stamp]);
 
-  const ranged = useMemo(() => inRange(rows, range, now), [rows, range, now]);
-  const summary = summarizeOtp(ranged);
-  const filtered = ranged.filter(
-    (r) => (status === "all" || r.status === status) && (provider === "all" || r.provider === provider) && (purpose === "all" || r.purpose === purpose) && matchesQuery([r.phone, r.requestId], query),
+  const q = useQuery(
+    (signal) => fetchOtpLogs({ provider: provider === "all" ? undefined : provider, status: status === "all" ? undefined : status, purpose: purpose === "all" ? undefined : purpose, from: fromKey, q: dq || undefined, page, perPage: PER_PAGE }, signal),
+    [provider, status, purpose, fromKey, dq, page, stamp],
   );
-  const shown = filtered.slice(0, limit);
+  const data = q.data;
+  const summary = data?.summary;
+  const byStatus = summary?.byStatus ?? {};
+  const rate = summary ? otpVerifyRate(byStatus) : null;
+  const bad = count(byStatus, "failed") + count(byStatus, "send_failed");
   const anyFilter = status !== "all" || provider !== "all" || purpose !== "all" || query.trim() !== "";
   const reset = () => {
     setStatus("all");
     setProvider("all");
     setPurpose("all");
     setQuery("");
-    setLimit(PAGE);
+    setPage(1);
+  };
+  const first = <T,>(setter: (v: T) => void) => (v: T) => {
+    setter(v);
+    setPage(1);
   };
 
   return (
     <>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Permintaan kode" value={summary.total} />
-        <Stat label="Terverifikasi" value={summary.verified} sub={summary.verifyRate === null ? undefined : `${summary.verifyRate}%`} tone="text-primary" />
-        <Stat label="Salah atau gagal kirim" value={summary.failed + summary.sendFailed} tone={summary.failed + summary.sendFailed ? "text-danger" : undefined} />
-        <Stat label="Dibatasi (rate limit)" value={summary.rateLimited} tone={summary.rateLimited ? "text-accent" : undefined} />
+        <Stat label="Permintaan kode" value={summary ? summary.total : "—"} />
+        <Stat label="Terverifikasi" value={summary ? count(byStatus, "verified") : "—"} sub={rate === null ? undefined : `${rate}%`} tone="text-primary" />
+        <Stat label="Salah atau gagal kirim" value={summary ? bad : "—"} tone={bad ? "text-danger" : undefined} />
+        <Stat label="Dibatasi (rate limit)" value={summary ? count(byStatus, "rate_limited") : "—"} tone={count(byStatus, "rate_limited") ? "text-accent" : undefined} />
       </div>
 
       <section aria-labelledby="otp-log-title" className="rounded-lg border border-border bg-surface">
@@ -318,44 +408,56 @@ function OtpLogTable({ rows, now }: { rows: OtpLog[]; now: Date }) {
             <h2 id="otp-log-title" className="text-sm font-semibold">
               Pengiriman OTP
             </h2>
-            <span className="font-mono text-xs text-fg-muted">{filtered.length}</span>
+            <span className="font-mono text-xs text-fg-muted">{data ? data.totalItems : "…"}</span>
+            <Button size="sm" onClick={() => setStamp((n) => n + 1)} disabled={q.loading} aria-label="Muat ulang log OTP">
+              <RefreshCw className={cn(q.loading && "animate-spin")} aria-hidden="true" />
+            </Button>
             <div className="ml-auto">
-              <RangeChips value={range} onChange={setRange} />
+              <RangeChips value={range} onChange={first(setRange)} />
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Chips
               label="Saring status"
               value={status}
-              onChange={setStatus}
-              options={[{ id: "all", label: "Semua status" }, ...(Object.keys(OTP_STATUS_LABEL) as OtpStatus[]).map((s) => ({ id: s, label: OTP_STATUS_LABEL[s] }))]}
+              onChange={first(setStatus)}
+              options={[
+                { id: "all", label: "Semua status" },
+                ...(Object.keys(OTP_STATUS_LABEL) as OtpStatus[]).map((s) => ({ id: s, label: summary ? `${OTP_STATUS_LABEL[s]} ${count(byStatus, s)}` : OTP_STATUS_LABEL[s] })),
+              ]}
             />
-            <select value={provider} onChange={(e) => setProvider(e.target.value as OtpProvider | "all")} aria-label="Saring provider" className="h-8 rounded-md border border-border bg-surface px-2 text-xs">
+            <select value={provider} onChange={(e) => first(setProvider)(e.target.value)} aria-label="Saring provider" className="h-8 rounded-md border border-border bg-surface px-2 text-xs">
               <option value="all">Semua provider</option>
-              {(Object.keys(PROVIDER_LABEL) as OtpProvider[]).map((p) => (
+              {OTP_PROVIDERS.map((p) => (
                 <option key={p} value={p}>
-                  {PROVIDER_LABEL[p]}
+                  {providerLabel(p)}
                 </option>
               ))}
             </select>
-            <select value={purpose} onChange={(e) => setPurpose(e.target.value as OtpPurpose | "all")} aria-label="Saring keperluan" className="h-8 rounded-md border border-border bg-surface px-2 text-xs">
+            <select value={purpose} onChange={(e) => first(setPurpose)(e.target.value as OtpPurpose | "all")} aria-label="Saring keperluan" className="h-8 rounded-md border border-border bg-surface px-2 text-xs">
               <option value="all">Semua keperluan</option>
-              {(Object.keys(PURPOSE_LABEL) as OtpPurpose[]).map((p) => (
+              {(Object.keys(OTP_PURPOSE_LABEL) as OtpPurpose[]).map((p) => (
                 <option key={p} value={p}>
-                  {PURPOSE_LABEL[p]}
+                  {OTP_PURPOSE_LABEL[p]}
                 </option>
               ))}
             </select>
             <div className="relative w-full sm:ml-auto sm:w-60">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-muted" aria-hidden="true" />
-              <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Cari 4 digit akhir nomor, request…" className="pl-8" aria-label="Cari pengiriman OTP" />
+              <Input value={query} onChange={(e) => first(setQuery)(e.target.value)} placeholder="Cari nomor tersamar atau request…" className="pl-8" aria-label="Cari pengiriman OTP" />
             </div>
           </div>
         </div>
-        {shown.length === 0 ? (
-          <Empty total={ranged.length} anyFilter={anyFilter} onReset={reset} noun="pengiriman OTP" />
-        ) : (
-          <div className="overflow-x-auto">
+        {q.error && <div className="p-3"><LoadError message={q.error.message} onRetry={q.reload} /></div>}
+        {!data && q.loading ? (
+          <p className="flex items-center gap-2 px-4 py-6 text-xs text-fg-muted" role="status">
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            Memuat pengiriman OTP…
+          </p>
+        ) : data && data.items.length === 0 ? (
+          <Empty anyFilter={anyFilter} onReset={reset} noun="pengiriman OTP" />
+        ) : data ? (
+          <div className={cn("overflow-x-auto", q.loading && "opacity-60")}>
             <table className="w-full min-w-[42rem] text-xs">
               <thead>
                 <tr className="border-b border-border text-left text-fg-muted">
@@ -369,57 +471,66 @@ function OtpLogTable({ rows, now }: { rows: OtpLog[]; now: Date }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {shown.map((r) => {
-                  const expanded = open === r.id;
-                  const m = OTP_META[r.status];
-                  const bad = r.status === "failed" || r.status === "send_failed";
-                  return (
-                    <Fragment key={r.id}>
-                      <tr className={cn("align-top", bad && "bg-danger-soft/25")}>
-                        <td className="py-2 pl-4">
-                          <button type="button" onClick={() => setOpen(expanded ? null : r.id)} aria-expanded={expanded} aria-label={`Detail OTP ${r.phone}`} className="rounded p-0.5 text-fg-muted hover:bg-surface-muted hover:text-fg">
-                            {expanded ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
-                          </button>
-                        </td>
-                        <td className="py-2 pr-3 font-mono whitespace-nowrap text-fg-muted">{fmt.format(new Date(r.at))}</td>
-                        <td className="py-2 pr-3 font-mono">{r.phone}</td>
-                        <td className="py-2 pr-3">{PURPOSE_LABEL[r.purpose]}</td>
-                        <td className="py-2 pr-3">{PROVIDER_LABEL[r.provider]}</td>
-                        <td className="py-2 pr-3 text-right font-mono">{r.attempts}</td>
-                        <td className="py-2 pr-4">
-                          <Badge tone={m.tone}>
-                            <m.icon className="size-3" aria-hidden="true" />
-                            {OTP_STATUS_LABEL[r.status]}
-                          </Badge>
-                        </td>
-                      </tr>
-                      {expanded && (
-                        <tr>
-                          <td />
-                          <td colSpan={6} className="space-y-2 pr-4 pb-3">
-                            <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">
-                              <dt className="text-fg-muted">Request id</dt>
-                              <dd className="font-mono">{r.requestId}</dd>
-                            </dl>
-                            <p className={cn("rounded-md border px-3 py-2", bad ? "border-danger/30 bg-danger-soft text-danger" : "border-border bg-surface-muted text-fg-muted")}>{r.message ?? "Kode diverifikasi sebelum kedaluwarsa."}</p>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
+                {data.items.map((r) => (
+                  <OtpRow key={r.id} row={r} expanded={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} />
+                ))}
               </tbody>
             </table>
           </div>
-        )}
-        {filtered.length > shown.length && (
-          <div className="border-t border-border px-4 py-2.5 text-center">
-            <Button size="sm" onClick={() => setLimit((n) => n + PAGE)}>
-              Muat {Math.min(PAGE, filtered.length - shown.length)} lagi
-            </Button>
-          </div>
-        )}
+        ) : null}
+        {data && <Pager page={data.page} totalPages={data.totalPages} totalItems={data.totalItems} perPage={data.perPage} loading={q.loading} onPage={setPage} />}
       </section>
     </>
+  );
+}
+
+function OtpRow({ row: r, expanded, onToggle }: { row: OtpLog; expanded: boolean; onToggle: () => void }) {
+  const m = OTP_META[r.status] ?? OTP_META.sent;
+  const bad = r.status === "failed" || r.status === "send_failed";
+  return (
+    <Fragment>
+      <tr className={cn("align-top", bad && "bg-danger-soft/25")}>
+        <td className="py-2 pl-4">
+          <button type="button" onClick={onToggle} aria-expanded={expanded} aria-label={`Detail OTP ${r.phoneMasked}`} className="rounded p-0.5 text-fg-muted hover:bg-surface-muted hover:text-fg">
+            {expanded ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+          </button>
+        </td>
+        <td className="py-2 pr-3 font-mono whitespace-nowrap text-fg-muted">{fmt.format(new Date(r.createdAt))}</td>
+        <td className="py-2 pr-3 font-mono">{r.phoneMasked}</td>
+        <td className="py-2 pr-3">{OTP_PURPOSE_LABEL[r.purpose] ?? r.purpose}</td>
+        <td className="py-2 pr-3">{providerLabel(r.provider)}</td>
+        <td className="py-2 pr-3 text-right font-mono">{r.attempts}</td>
+        <td className="py-2 pr-4">
+          <Badge tone={m.tone}>
+            <m.icon className="size-3" aria-hidden="true" />
+            {OTP_STATUS_LABEL[r.status] ?? r.status}
+          </Badge>
+        </td>
+      </tr>
+      {expanded && (
+        <tr>
+          <td />
+          <td colSpan={6} className="space-y-2 pr-4 pb-3">
+            <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">
+              <dt className="text-fg-muted">Request id</dt>
+              <dd className="font-mono">{r.requestId ?? "—"}</dd>
+              {r.expiresAt && (
+                <>
+                  <dt className="text-fg-muted">Kedaluwarsa</dt>
+                  <dd className="font-mono">{fmt.format(new Date(r.expiresAt))}</dd>
+                </>
+              )}
+              {r.finishedAt && (
+                <>
+                  <dt className="text-fg-muted">Selesai</dt>
+                  <dd className="font-mono">{fmt.format(new Date(r.finishedAt))}</dd>
+                </>
+              )}
+            </dl>
+            {r.message && <p className={cn("rounded-md border px-3 py-2", bad ? "border-danger/30 bg-danger-soft text-danger" : "border-border bg-surface-muted text-fg-muted")}>{r.message}</p>}
+          </td>
+        </tr>
+      )}
+    </Fragment>
   );
 }

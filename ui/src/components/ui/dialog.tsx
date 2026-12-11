@@ -70,19 +70,28 @@ export function DialogFooter({ children }: { children: ReactNode }) {
 }
 
 /** Blok pratinjau SQL — wajib tampil sebelum perubahan skema dieksekusi. */
-export function SqlPreview({ sql }: { sql: string }) {
+/**
+ * Pratinjau SQL. `env` menentukan lencana & catatan: di dev perubahan juga ditulis sebagai file migrasi,
+ * di production tidak. `loading` menandai pratinjau dari server yang sedang dihitung.
+ */
+export function SqlPreview({ sql, env = "dev", loading, empty }: { sql: string; env?: "dev" | "production"; loading?: boolean; empty?: string }) {
   return (
     <div className="space-y-1.5">
       <div className="flex items-center gap-2">
         <p className="text-[13px] font-medium">Pratinjau SQL</p>
-        <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs font-medium text-accent">mode dev</span>
+        <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs font-medium text-accent">{env === "production" ? "production" : "mode dev"}</span>
+        {loading && <span className="text-xs text-fg-muted">menghitung…</span>}
       </div>
       <pre className="overflow-x-auto rounded-md bg-sidebar px-3 py-2.5 font-mono text-xs leading-relaxed text-sidebar-text">
-        <code>{sql}</code>
+        <code>{sql || empty || "—"}</code>
       </pre>
-      <p className="text-xs text-fg-muted">
-        Disimpan juga sebagai file migrasi di <span className="font-mono">migrations/</span> untuk di-commit.
-      </p>
+      {env === "dev" ? (
+        <p className="text-xs text-fg-muted">
+          Disimpan juga sebagai file migrasi di <span className="font-mono">migrations/</span> untuk di-commit.
+        </p>
+      ) : (
+        <p className="text-xs text-fg-muted">Di production tidak ada file migrasi otomatis; catat perubahan ini sebagai migrasi di repo agar bisa direplikasi.</p>
+      )}
     </div>
   );
 }

@@ -134,6 +134,42 @@ func (s *Server) updateSchemaSettings(w http.ResponseWriter, r *http.Request) {
 	s.getSchemaSettings(w, r)
 }
 
+// GET /api/admin/migrations?scope=project|system|all — riwayat gabungan folder migrasi dan
+// _migrations, satu baris per file terurut nama, dengan status applied|pending|changed|missing.
+// Default hanya file proyek; migrasi tabel sistem (ikut binary) hanya muncul dengan
+// scope=system atau scope=all dan setiap baris diberi scope.
+func (s *Server) listMigrations(w http.ResponseWriter, r *http.Request) {
+	scope := r.URL.Query().Get("scope")
+	switch scope {
+	case "":
+		scope = migrate.ScopeProject
+	case migrate.ScopeProject, migrate.ScopeSystem, "all":
+	default:
+		s.handleError(w, r, &schema.ValidationError{Field: "scope", Message: "scope harus project, system, atau all."})
+		return
+	}
+	migs, err := s.userMigrations()
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	all, err := migrate.History(r.Context(), s.Pool, migs)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	items := make([]migrate.HistoryEntry, 0, len(all))
+	counts := map[string]int{migrate.StatusApplied: 0, migrate.StatusPending: 0, migrate.StatusChanged: 0, migrate.StatusMissing: 0}
+	for _, e := range all {
+		if scope != "all" && e.Scope != scope {
+			continue
+		}
+		items = append(items, e)
+		counts[e.Status]++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "counts": counts, "scope": scope, "dir": s.migrationsDir()})
+}
+
 // GET /api/admin/migrations/preview — dampak migrasi yang belum dijalankan (dry-run, tanpa
 // mengubah apa pun): daftar dampak per file, konflik metadata, dan apakah file akan gagal.
 func (s *Server) previewMigrations(w http.ResponseWriter, r *http.Request) {

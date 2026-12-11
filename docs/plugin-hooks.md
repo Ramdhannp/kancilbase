@@ -189,7 +189,11 @@ func callback(ctx context.Context, r *plugins.Request) (*plugins.Response, error
   anonim 401. `AuthSuperuser`: anonim 401, pengguna biasa 403. Logika sama dengan route JS
   (`requireRouteAuth`).
 - `Request`: `Method`, `Path` (relatif, ter-decode), `Params`, `Query`, `Header`, `Body` (mentah,
-  maks. 1 MiB, lebih → 413 sebelum handler), `Auth`, `Superuser`, `DB` (pool aplikasi).
+  maks. 1 MiB, lebih → 413 sebelum handler), `Auth`, `Superuser`, `DB` (pool aplikasi),
+  `RemoteIP` (alamat peer koneksi, kunci pembatas laju), `Env` (`dev` atau `production`), dan `Records`
+  (`plugins.RecordAccess`: `View` membaca record sebagai pemanggil dengan rule view-nya, `SetFields`
+  mengubah record lewat jalur update sistem sehingga hook dan realtime berjalan). `plugins.Error` punya
+  `RetryAfter` untuk header `Retry-After` pada 429/503.
   `hooks.MetaFrom(ctx)` memberi id request dan pelaku.
 
 ## Respons dan error

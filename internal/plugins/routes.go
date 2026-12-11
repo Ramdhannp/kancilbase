@@ -51,6 +51,13 @@ type Request struct {
 	Superuser bool
 	// DB adalah pool database aplikasi.
 	DB records.DB
+	// RemoteIP alamat IP klien dari clientip.From (X-Forwarded-For hanya dipercaya dari proxy tepercaya,
+	// KANCIL_TRUSTED_PROXIES); kunci pembatas laju.
+	RemoteIP string
+	// Env mode server: "dev" atau "production". Kosong (mis. tes) diperlakukan seperti production.
+	Env string
+	// Records akses ke record aplikasi (rule view pemanggil, update sistem); nil bila tidak tersedia.
+	Records RecordAccess
 }
 
 // Response balasan sebuah endpoint plugin. Status 0 berarti 200 (204 bila tanpa isi). Isi:
@@ -76,6 +83,8 @@ type Error struct {
 	Status  int
 	Message string
 	Data    map[string]any
+	// RetryAfter (detik, > 0) dikirim sebagai header Retry-After; untuk 429/503.
+	RetryAfter int
 	// Expose meneruskan juga status 5xx apa adanya (mis. 503 "belum dikonfigurasi"). Hanya untuk
 	// pesan yang sengaja ditulis aman untuk klien; tanpa ini 5xx selalu menjadi 500 generik.
 	Expose bool

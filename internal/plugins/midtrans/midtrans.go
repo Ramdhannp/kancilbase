@@ -59,17 +59,22 @@ type Options struct {
 	HTTPClient *http.Client
 	// SnapURL mengganti alamat Snap (untuk tes). Kosong = sandbox/production sesuai pengaturan.
 	SnapURL string
-	// Resolve menentukan nominal yang ditagih untuk sebuah pesanan. Tanpa ini nominal dari body
-	// permintaan dipercaya, jadi aplikasi yang tidak memanggil checkout dari kode server sebaiknya
-	// memasang Resolve yang membaca harga dari data pesanan. Error bertipe *plugins.Error diteruskan.
+	// Resolve menentukan nominal yang ditagih untuk sebuah pesanan, menggantikan pengaturan
+	// amount_source (untuk aplikasi yang memasang plugin dari kode sendiri). requested = nominal dari
+	// klien atau 0 bila tidak dikirim. Error bertipe *plugins.Error diteruskan.
 	Resolve func(ctx context.Context, req *plugins.Request, orderID string, requested int64) (int64, error)
-	Logger  *slog.Logger
+	// Limits batas laju callback per IP (nilai nol = bawaan paykit).
+	Limits paykit.Limits
+	Logger *slog.Logger
 }
 
-type plug struct{ o Options }
+type plug struct {
+	o   Options
+	lim *paykit.Limiter
+}
 
 // New membuat plugin Midtrans.
-func New(o Options) plugins.Plugin { return &plug{o: o} }
+func New(o Options) plugins.Plugin { return &plug{o: o, lim: paykit.NewLimiter(o.Limits)} }
 
 func (p *plug) Manifest() plugins.Manifest {
 	return plugins.Manifest{Name: Name, Version: Version, Meta: plugins.Meta{
@@ -82,7 +87,7 @@ func (p *plug) Manifest() plugins.Manifest {
 
 // settingSpecs skema pengaturan: server_key rahasia (hanya env), sisanya boleh dari database.
 func settingSpecs() []plugins.SettingSpec {
-	return []plugins.SettingSpec{
+	return append([]plugins.SettingSpec{
 		{Key: "server_key", Label: "Server key", Type: plugins.TypeString, Required: true, Secret: true,
 			Hint: "Dari dashboard Midtrans. Isi lewat variabel lingkungan, bukan admin UI."},
 		{Key: "client_key", Label: "Client key", Type: plugins.TypeString,
@@ -95,7 +100,7 @@ func settingSpecs() []plugins.SettingSpec {
 			}},
 		{Key: "production", Label: "Mode production", Type: plugins.TypeBool, Default: "false",
 			Hint: "false = sandbox (server key SB-…), true = production."},
-	}
+	}, paykit.SettingSpecs()...)
 }
 
 func (p *plug) Register(r *plugins.Registry) error {
@@ -183,14 +188,9 @@ func (p *plug) checkout(ctx context.Context, req *plugins.Request) (*plugins.Res
 	if err != nil {
 		return nil, err
 	}
-	amount := *in.Amount
-	if p.o.Resolve != nil {
-		if amount, err = p.o.Resolve(ctx, req, in.OrderID, amount); err != nil {
-			return nil, err
-		}
-		if amount <= 0 || amount > maxAmount {
-			return nil, fmt.Errorf("midtrans: Resolve mengembalikan nominal tidak valid: %d", amount)
-		}
+	amount, err := p.amount(ctx, req, in)
+	if err != nil {
+		return nil, err
 	}
 
 	var out map[string]any
@@ -215,6 +215,30 @@ func (p *plug) checkout(ctx context.Context, req *plugins.Request) (*plugins.Res
 		return nil, err
 	}
 	return plugins.JSONResponse(http.StatusCreated, out), nil
+}
+
+// amount nominal yang ditagih: Options.Resolve bila ada, selain itu sesuai pengaturan amount_source
+// (nominal dari klien diabaikan kecuali amount_source=client di mode dev).
+func (p *plug) amount(ctx context.Context, req *plugins.Request, in *paykit.Checkout) (int64, error) {
+	if p.o.Resolve != nil {
+		var requested int64
+		if in.Amount != nil {
+			requested = *in.Amount
+		}
+		amount, err := p.o.Resolve(ctx, req, in.OrderID, requested)
+		if err != nil {
+			return 0, err
+		}
+		if amount <= 0 || amount > maxAmount {
+			return 0, fmt.Errorf("midtrans: Resolve mengembalikan nominal tidak valid: %d", amount)
+		}
+		return amount, nil
+	}
+	o, err := paykit.LoadOrders(ctx, req.DB, Name)
+	if err != nil {
+		return 0, err
+	}
+	return o.Amount(ctx, req, in, maxAmount, p.logger())
 }
 
 func (p *plug) createSnap(ctx context.Context, st settings, id string, in *paykit.Checkout, amount int64) (*snapResponse, error) {
@@ -339,6 +363,9 @@ func mapStatus(n notification) (status, note string, ok bool) {
 }
 
 func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Response, error) {
+	if err := p.lim.Allow(req.RemoteIP); err != nil {
+		return nil, err
+	}
 	var n notification
 	if err := json.Unmarshal(req.Body, &n); err != nil || n.OrderID == "" || n.SignatureKey == "" {
 		return nil, paykit.BadRequest("Notifikasi tidak valid.", "body")
@@ -348,6 +375,7 @@ func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Res
 		return nil, err
 	}
 	if !validSignature(n, st.serverKey) {
+		p.lim.Invalid(req.RemoteIP)
 		p.flagInvalid(ctx, req.DB, n.OrderID)
 		return nil, &plugins.Error{Status: http.StatusUnauthorized, Message: "Tanda tangan tidak valid.", Data: map[string]any{"code": "invalid_signature"}}
 	}
@@ -360,6 +388,10 @@ func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Res
 		return plugins.JSONResponse(http.StatusOK, map[string]any{"ok": true, "ignored": true}), nil
 	}
 	gross, okAmount := grossToRupiah(n.GrossAmount)
+	orders, err := paykit.LoadOrders(ctx, req.DB, Name)
+	if err != nil {
+		return nil, err
+	}
 
 	var result map[string]any
 	err = plugins.Scope(ctx, req.DB, func(db records.DB) error {
@@ -406,7 +438,9 @@ func (p *plug) callback(ctx context.Context, req *plugins.Request) (*plugins.Res
 			return err
 		}
 		result["status"] = newStatus
-		return nil
+		// Status pesanan ikut diperbarui di transaksi yang sama: bila gagal, callback ini batal dan
+		// Midtrans mengirim ulang (transaksi masih pending), jadi pesanan tidak tertinggal.
+		return orders.Sync(ctx, req.Records, p.logger(), locked.OrderID, newStatus)
 	})
 	if err != nil {
 		var pg *pgconn.PgError

@@ -1,4 +1,4 @@
-import type { Collection, CollectionRecord, Field, RecordValue } from "@/data/types";
+import type { CollectionRecord, Field, RecordValue } from "@/data/types";
 
 const LABEL_FIELDS = ["name", "title", "email", "slug", "body"];
 
@@ -15,25 +15,13 @@ export function isEmpty(v: RecordValue | undefined): boolean {
   return v === null || v === undefined || v === "";
 }
 
-/** Record lain yang merujuk record ini lewat relation (foreign key RESTRICT). */
-export function findReferences(collections: Collection[], target: Collection, ids: Set<string>) {
-  const refs: { collection: string; field: string; count: number }[] = [];
-  for (const c of collections) {
-    for (const f of c.fields) {
-      if (f.type !== "relation" || f.relationTo !== target.name) continue;
-      const count = c.records.filter((r) => typeof r[f.name] === "string" && ids.has(r[f.name] as string)).length;
-      if (count > 0) refs.push({ collection: c.name, field: f.name, count });
-    }
-  }
-  return refs;
-}
-
 /** Nilai form (semua string/boolean) → nilai record. */
 export type FormValues = Record<string, string | boolean>;
 
 export function toFormValue(field: Field, value: RecordValue | undefined): string | boolean {
   if (field.type === "bool") return value === true;
   if (isEmpty(value)) return "";
+  if (Array.isArray(value)) return value.join(",");
   if (field.type === "json") return JSON.stringify(value, null, 2);
   if (field.type === "date") return String(value).slice(0, 16); // untuk <input type="datetime-local">
   return String(value);
@@ -46,6 +34,9 @@ export function fromFormValue(field: Field, value: string | boolean): RecordValu
   switch (field.type) {
     case "number":
       return Number(s);
+    case "file":
+      // Banyak berkas (maxFiles > 1): daftar id berurutan.
+      return (field.maxFiles ?? 0) > 1 ? (s.split(",").filter(Boolean) as unknown as RecordValue) : s;
     case "json":
       return JSON.parse(s) as RecordValue;
     case "date":

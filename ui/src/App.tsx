@@ -711,7 +711,7 @@ export default function App() {
                   key={selected.id}
                   collection={selected}
                   collections={collections}
-                  onChange={updateCollection}
+                  onRecordsChanged={() => loadCollections()}
                   onNotice={setNotice}
                 />
               )}

@@ -10,14 +10,16 @@ interface AdminLayoutProps {
   banner?: ReactNode;
   children: ReactNode;
   onLogout: () => void;
+  /** Server menolak dengan 403 not_superuser walau sesi terlihat sah. */
+  forbidden?: boolean;
 }
 
 /**
  * Kerangka area admin: sidebar + konten, hanya untuk superuser. Token yang sah tapi bukan dari
  * _superusers (mis. akun users dari aplikasi di domain yang sama) mendapat halaman 403, bukan isi admin.
  */
-export function AdminLayout({ session, sidebar, banner, children, onLogout }: AdminLayoutProps) {
-  if (!isSuperuser(session)) return <ForbiddenPage session={session} onLogout={onLogout} />;
+export function AdminLayout({ session, sidebar, banner, children, onLogout, forbidden }: AdminLayoutProps) {
+  if (forbidden || !isSuperuser(session)) return <ForbiddenPage session={session} onLogout={onLogout} />;
   return (
     <div className="flex h-full overflow-hidden">
       <a

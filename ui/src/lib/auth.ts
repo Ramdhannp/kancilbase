@@ -1,120 +1,29 @@
-import { mockInstance, type InstanceInfo } from "@/data/instance";
+import { api, ApiError, SUPERUSERS } from "@/lib/http";
+import { clearSession, getSession, readPersisted, setSession, type AuthResponse, type LogoutReason, type StoredSession } from "@/lib/sessionStore";
 
-// Auth admin tiruan. Nanti diganti POST /api/collections/_superusers/auth-with-password,
-// yang memakai mekanisme sesi yang sama dengan users (sesi per collection + record_id).
+// Alur masuk admin: setup pertama, login superuser, OAuth2, sesi sendiri, logout.
+// Semuanya memakai API nyata (lihat internal/api/auth.go, oauth.go, sessions.go).
 
-export interface AdminRecord {
-  id: string;
-  email: string;
-}
-
-export interface AdminSession {
-  /** JWT access token (tiruan). */
-  token: string;
-  /** Refresh token disimpan server di _sessions; di sini hanya penanda. */
-  refreshToken: string;
-  /** Collection auth pemilik token; area admin hanya untuk _superusers. */
-  collection: "_superusers" | "users";
-  record: AdminRecord;
-  issuedAt: string;
-  /** Access token kedaluwarsa (pendek); diperbarui otomatis lewat refresh token. */
-  expiresAt: string;
-  /** Refresh token kedaluwarsa; setelah ini harus login ulang. */
-  refreshExpiresAt?: string;
-  /** Terakhir diperbarui lewat auth-refresh. */
-  refreshedAt?: string;
-}
+/** Sesi admin yang sedang aktif (access token hanya di memori; lihat sessionStore). */
+export type AdminSession = StoredSession;
 
 export interface AuthError {
   /** 0 = request tidak sampai ke server (jaringan). */
-  status: 0 | 400 | 401 | 403 | 429 | 500;
+  status: number;
   message: string;
   /** Penjelasan tambahan di bawah pesan utama. */
   detail?: string;
   /** Untuk 429: detik sampai boleh mencoba lagi (header Retry-After). */
   retryAfter?: number;
   /** Error per field untuk validasi (400). */
-  fields?: Partial<Record<"email" | "password", string>>;
+  fields?: Partial<Record<"email" | "password" | "confirm" | "setupToken", string>>;
+  /** Kode mesin dari server (`data.code`), mis. setup_token_required, setup_done. */
+  code?: string;
+  /** Sisa percobaan login sebelum dibatasi (`data.remainingAttempts`). */
+  remainingAttempts?: number;
 }
 
 export type AuthResult = { ok: true; session: AdminSession } | { ok: false; error: AuthError };
-
-/** Akun collection `users` tiruan (bukan superuser); di server: record `users` dengan password_hash argon2id. */
-export interface MockUser {
-  id: string;
-  name: string;
-  email: string;
-  password: string;
-  createdAt: string;
-}
-
-export const USERS_KEY = "kb_mock_users";
-const SEED_USERS: MockUser[] = [
-  { id: "usr_rani", name: "Rani Putri", email: "rani@contoh.id", password: "passwordRani1", createdAt: "2026-11-02T08:00:00.000Z" },
-  { id: "usr_marco", name: "Marco Santoso", email: "marco@contoh.id", password: "passwordMarco1", createdAt: "2026-11-05T08:00:00.000Z" },
-];
-
-export function readUsers(): MockUser[] {
-  try {
-    const raw = localStorage.getItem(USERS_KEY);
-    return raw ? (JSON.parse(raw) as MockUser[]) : SEED_USERS;
-  } catch {
-    return SEED_USERS;
-  }
-}
-
-export interface MockSuperuser {
-  id: string;
-  email: string;
-  password: string;
-  createdAt?: string;
-}
-
-const DEFAULT_SUPERUSER: MockSuperuser = { id: "su_01", email: "admin@contoh.id", password: "kancil123", createdAt: "2026-01-12T08:30:00.000Z" };
-export const SUPERUSERS_KEY = "kb_mock_superusers";
-
-/** Superuser tiruan (disimpan di localStorage agar instalasi baru bisa disimulasikan); di server password berupa hash argon2id. */
-export function readSuperusers(): MockSuperuser[] {
-  try {
-    const raw = localStorage.getItem(SUPERUSERS_KEY);
-    return raw ? (JSON.parse(raw) as MockSuperuser[]) : [DEFAULT_SUPERUSER];
-  } catch {
-    return [DEFAULT_SUPERUSER];
-  }
-}
-
-export function writeSuperusers(list: MockSuperuser[]) {
-  try {
-    localStorage.setItem(SUPERUSERS_KEY, JSON.stringify(list));
-  } catch {
-    // diabaikan: data tiruan
-  }
-}
-
-/** Email superuser yang terdaftar (untuk alur reset password tiruan). */
-export function superuserEmails(): string[] {
-  return readSuperusers().map((u) => u.email);
-}
-
-/** Ganti password superuser tiruan setelah reset; di server: hash argon2id baru + semua sesi dicabut. */
-export function setSuperuserPassword(email: string, password: string): boolean {
-  const list = readSuperusers();
-  const user = list.find((u) => u.email === email.trim().toLowerCase());
-  if (!user) return false;
-  user.password = password;
-  writeSuperusers(list);
-  return true;
-}
-
-export const DEMO_CREDENTIALS = { email: DEFAULT_SUPERUSER.email, password: DEFAULT_SUPERUSER.password };
-
-/** Rate limit login: per instance (memori), 5 percobaan gagal per 60 detik per IP + email. */
-export const LOGIN_MAX_FAILS = 5;
-export const LOGIN_WINDOW_S = 60;
-
-export const ACCESS_TTL_MS = 15 * 60 * 1000;
-export const SESSION_KEY = "kb_admin_session";
-const failures: number[] = [];
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -126,142 +35,56 @@ export function validateLogin(email: string, password: string): AuthError["field
   return Object.keys(fields).length ? fields : null;
 }
 
-function randomToken(prefix: string) {
-  return `${prefix}.${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+/** ApiError → AuthError yang dipakai form login/setup. */
+export function toAuthError(e: unknown): AuthError {
+  if (!(e instanceof ApiError)) return { status: 0, message: "Tidak bisa menghubungi server. Periksa koneksi lalu coba lagi." };
+  const fe = e.fieldErrors;
+  const fields = Object.keys(fe).length ? (fe as AuthError["fields"]) : undefined;
+  const code = typeof e.data.code === "string" ? e.data.code : undefined;
+  const remaining = typeof e.data.remainingAttempts === "number" ? e.data.remainingAttempts : undefined;
+  if (e.status === 0) return { status: 0, message: e.message };
+  if (e.status >= 500) {
+    return { status: e.status, message: "Server sedang bermasalah.", detail: "Bukan salah email atau passwordmu. Coba lagi sebentar; jika berulang, periksa log server." };
+  }
+  return { status: e.status, message: e.message, fields, code, retryAfter: e.retryAfter, remainingAttempts: remaining };
+}
+
+async function authCall(fn: () => Promise<AuthResponse>): Promise<AuthResult> {
+  try {
+    const res = await fn();
+    if (res.collection !== SUPERUSERS) {
+      return { ok: false, error: { status: 403, message: "Akun ini bukan superuser.", detail: "Area admin hanya untuk superuser." } };
+    }
+    return { ok: true, session: setSession(res) };
+  } catch (e) {
+    return { ok: false, error: toAuthError(e) };
+  }
 }
 
 /**
- * Login superuser. Pesan gagal sengaja sama untuk email tidak terdaftar dan password salah,
- * supaya keberadaan akun tidak bisa ditebak.
+ * Login superuser lewat endpoint nyata. Pesan gagal dari server sengaja sama untuk email tidak
+ * terdaftar dan password salah. 429 membawa `retryAfter` (header Retry-After).
  */
-export async function authWithPassword(email: string, password: string, now = Date.now()): Promise<AuthResult> {
-  await new Promise((r) => setTimeout(r, 500));
-  // Demo galat sisi server: ?server=down (tak terjangkau) atau ?server=error (500).
-  const server = new URLSearchParams(window.location.search).get("server");
-  if (server === "down") throw new Error("network");
-  if (server === "error") {
-    return { ok: false, error: { status: 500, message: "Server sedang bermasalah.", detail: "Bukan salah email atau passwordmu. Coba lagi sebentar; jika berulang, periksa log server." } };
-  }
+export async function authWithPassword(email: string, password: string): Promise<AuthResult> {
   const fields = validateLogin(email, password);
   if (fields) return { ok: false, error: { status: 400, message: "Periksa kembali isian form.", fields } };
-
-  while (failures.length && failures[0] <= now - LOGIN_WINDOW_S * 1000) failures.shift();
-  if (failures.length >= LOGIN_MAX_FAILS) {
-    const retryAfter = Math.ceil((failures[0] + LOGIN_WINDOW_S * 1000 - now) / 1000);
-    return { ok: false, error: { status: 429, message: "Terlalu banyak percobaan masuk.", retryAfter } };
-  }
-
-  const user = readSuperusers().find((u) => u.email === email.trim().toLowerCase());
-  // Password benar tetapi akun `users`, bukan superuser: pesan khusus (tidak dihitung percobaan gagal).
-  // Hanya pemilik password yang melihat pesan ini, jadi keberadaan akun tidak bisa ditebak.
-  if (!user && readUsers().some((u) => u.email === email.trim().toLowerCase() && u.password === password)) {
-    return {
-      ok: false,
-      error: { status: 403, message: "Akun ini bukan superuser.", detail: "Area admin hanya untuk superuser. Akun pengguna dipakai oleh aplikasi yang memakai KancilBase." },
-    };
-  }
-  if (!user || user.password !== password) {
-    failures.push(now);
-    return { ok: false, error: { status: 400, message: "Email atau password salah." } };
-  }
-  failures.length = 0;
-  const session: AdminSession = {
-    token: randomToken("eyJhbGciOiJIUzI1NiJ9"),
-    refreshToken: randomToken("rt"),
-    collection: "_superusers",
-    record: { id: user.id, email: user.email },
-    issuedAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + ACCESS_TTL_MS).toISOString(),
-    refreshExpiresAt: new Date(now + REFRESH_TTL_MS).toISOString(),
-  };
-  return { ok: true, session };
-}
-
-/** Sisa percobaan sebelum dibatasi (untuk peringatan di form). */
-export function remainingAttempts(now = Date.now()): number {
-  const recent = failures.filter((t) => t > now - LOGIN_WINDOW_S * 1000).length;
-  return Math.max(0, LOGIN_MAX_FAILS - recent);
-}
-
-function isValidSession(x: unknown): x is AdminSession {
-  if (!x || typeof x !== "object") return false;
-  const s = x as Partial<AdminSession>;
-  const date = (v: unknown) => typeof v === "string" && !Number.isNaN(new Date(v).getTime());
-  return (
-    typeof s.token === "string" &&
-    s.token.length > 0 &&
-    typeof s.refreshToken === "string" &&
-    (s.collection === "_superusers" || s.collection === "users") &&
-    !!s.record &&
-    typeof s.record.email === "string" &&
-    date(s.issuedAt) &&
-    date(s.expiresAt) &&
-    (s.refreshExpiresAt === undefined || date(s.refreshExpiresAt))
-  );
-}
-
-/** Sesi tersimpan; isi yang rusak atau bentuknya salah dibuang supaya panel tidak pernah dirender dari data tak sah. */
-export function loadSession(): AdminSession | null {
-  try {
-    const raw = localStorage.getItem(SESSION_KEY);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (isValidSession(parsed)) return parsed;
-  } catch {
-    // JSON rusak: dibuang di bawah
-  }
-  saveSession(null);
-  return null;
-}
-
-/**
- * Sesi saat halaman dibuka. Refresh token yang sudah habis tidak perlu menunggu permintaan perpanjangan:
- * panel tidak dirender sama sekali dan login menampilkan alasannya.
- */
-export function restoreSession(now = Date.now()): { session: AdminSession | null; reason?: "expired" } {
-  const s = loadSession();
-  if (!s) return { session: null };
-  const refreshExp = new Date(s.refreshExpiresAt ?? new Date(new Date(s.issuedAt).getTime() + REFRESH_TTL_MS)).getTime();
-  // Tanpa efek samping (React dev memanggil inisialisasi state dua kali); pemanggil membuang sesinya.
-  if (now >= refreshExp) return { session: null, reason: "expired" };
-  return { session: s };
-}
-
-export function saveSession(s: AdminSession | null) {
-  try {
-    if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s));
-    else localStorage.removeItem(SESSION_KEY);
-  } catch {
-    // Penyimpanan diblokir (mode privat): sesi hanya bertahan sampai tab ditutup.
-  }
+  return authCall(() => api.post<AuthResponse>(`/api/collections/${SUPERUSERS}/auth-with-password`, { identity: email.trim(), password }, { auth: false }));
 }
 
 // ---- Setup superuser pertama ----
 
 export const MIN_PASSWORD = 10;
 
-/** GET /api/admin/setup: true bila belum ada superuser sama sekali (halaman setup aktif). */
-export function needsSetup(): boolean {
-  return readSuperusers().length === 0;
-}
-
 export interface SetupStatus {
   needsSetup: boolean;
-  /** Hanya dikirim selama setup belum selesai (halaman setup publik). */
-  instance?: InstanceInfo;
+  /** Server memakai KANCIL_SETUP_TOKEN: form wajib mengirim token setup. */
+  setupTokenRequired: boolean;
 }
 
-/** GET /api/admin/setup (tiruan). */
-export async function fetchSetupStatus(): Promise<SetupStatus> {
-  await new Promise((r) => setTimeout(r, 250));
-  const needs = needsSetup();
-  return needs ? { needsSetup: true, instance: mockInstance() } : { needsSetup: false };
-}
-
-/** Hanya untuk demo: kosongkan superuser tiruan agar halaman setup muncul. */
-export function simulateFreshInstall() {
-  writeSuperusers([]);
-  saveSession(null);
+/** GET /api/admin/setup: true bila belum ada superuser (halaman setup aktif). Terbuka tanpa sesi. */
+export async function fetchSetupStatus(signal?: AbortSignal): Promise<SetupStatus> {
+  const r = await api.get<{ needsSetup: boolean; setupTokenRequired?: boolean }>("/api/admin/setup", { auth: false, signal });
+  return { needsSetup: r.needsSetup, setupTokenRequired: !!r.setupTokenRequired };
 }
 
 export interface PasswordCheck {
@@ -270,7 +93,7 @@ export interface PasswordCheck {
   issues: string[];
 }
 
-/** Penilaian kekuatan sederhana (server tetap memvalidasi panjang minimum). */
+/** Penilaian kekuatan sederhana (server tetap memvalidasi kebijakan lengkap: panjang, email, daftar umum). */
 export function checkPassword(pw: string, email = ""): PasswordCheck {
   const issues: string[] = [];
   if (pw.length < MIN_PASSWORD) issues.push(`Minimal ${MIN_PASSWORD} karakter.`);
@@ -285,97 +108,132 @@ export function checkPassword(pw: string, email = ""): PasswordCheck {
   return { score: score as PasswordCheck["score"], label, issues };
 }
 
-export type SetupResult = { ok: true; session: AdminSession } | { ok: false; error: { status: 400 | 403; message: string; fields?: Partial<Record<"email" | "password" | "confirm", string>> } };
+/** Header token setup (KANCIL_SETUP_TOKEN); nilainya tidak pernah disimpan atau dicetak. */
+export const SETUP_TOKEN_HEADER = "X-Kancil-Setup-Token";
 
 /**
- * POST /api/admin/setup: membuat superuser pertama lalu langsung login.
- * Ditolak 403 bila superuser sudah ada (mis. dibuat lewat CLI di saat yang sama) — halaman setup mati.
+ * POST /api/admin/setup: membuat superuser pertama lalu langsung login. 403 `setup_done` bila
+ * superuser sudah ada; 403 `setup_token_required`/`setup_token_invalid` bila token setup kurang/salah.
  */
-export async function createFirstSuperuser(email: string, password: string, confirm: string, now = Date.now()): Promise<SetupResult> {
-  await new Promise((r) => setTimeout(r, 600));
-  if (!needsSetup()) return { ok: false, error: { status: 403, message: "Setup sudah selesai: superuser pertama sudah ada. Silakan masuk." } };
-  const fields: Partial<Record<"email" | "password" | "confirm", string>> = {};
-  const v = validateLogin(email, password);
-  if (v?.email) fields.email = v.email;
-  const check = checkPassword(password, email);
-  if (check.issues.length) fields.password = check.issues[0];
-  if (!fields.password && password !== confirm) fields.confirm = "Konfirmasi password tidak sama.";
-  if (Object.keys(fields).length) return { ok: false, error: { status: 400, message: "Periksa kembali isian form.", fields } };
-  const user: MockSuperuser = { id: `su_${Math.random().toString(36).slice(2, 8)}`, email: email.trim().toLowerCase(), password, createdAt: new Date(now).toISOString() };
-  writeSuperusers([user]);
-  const session: AdminSession = {
-    token: randomToken("eyJhbGciOiJIUzI1NiJ9"),
-    refreshToken: randomToken("rt"),
-    collection: "_superusers",
-    record: { id: user.id, email: user.email },
-    issuedAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + ACCESS_TTL_MS).toISOString(),
-    refreshExpiresAt: new Date(now + REFRESH_TTL_MS).toISOString(),
-  };
-  return { ok: true, session };
+export async function createFirstSuperuser(email: string, password: string, confirm: string, setupToken = ""): Promise<AuthResult> {
+  const headers: Record<string, string> = {};
+  if (setupToken.trim()) headers[SETUP_TOKEN_HEADER] = setupToken.trim();
+  return authCall(() => api.post<AuthResponse>("/api/admin/setup", { email: email.trim(), password, confirm }, { auth: false, headers }));
 }
 
-// ---- Status sesi & perpanjangan ----
+// ---- OAuth2 ----
 
-export const REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-/** Perpanjang access token sekian ms sebelum kedaluwarsa. */
-export const REFRESH_AHEAD_MS = 60 * 1000;
-const REVOKED_KEY = "kb_mock_revoked";
-
-export type RefreshResult = { ok: true; session: AdminSession } | { ok: false; status: 401; reason: "revoked" | "expired" | "removed" };
-
-/** Hanya demo: tandai sesi dicabut (mis. superuser lain menekan "keluarkan semua sesi"). */
-export function simulateRevoke(on = true) {
-  try {
-    if (on) localStorage.setItem(REVOKED_KEY, "1");
-    else localStorage.removeItem(REVOKED_KEY);
-  } catch {
-    // diabaikan
-  }
+export interface AuthMethods {
+  password: boolean;
+  oauth2: { name: string; label: string; configured: boolean }[];
+  emailEnabled: boolean;
 }
 
-function isRevoked() {
-  try {
-    return localStorage.getItem(REVOKED_KEY) === "1";
-  } catch {
-    return false;
-  }
+/** GET /api/collections/_superusers/auth-methods: provider OAuth2 yang aktif + status email. */
+export function fetchAuthMethods(signal?: AbortSignal): Promise<AuthMethods> {
+  return api.get<AuthMethods>(`/api/collections/${SUPERUSERS}/auth-methods`, { auth: false, signal });
 }
 
-/** POST /api/collections/_superusers/auth-refresh: token baru bila refresh token masih sah di _sessions. */
-export async function refreshSession(s: AdminSession, now = Date.now()): Promise<RefreshResult> {
-  await new Promise((r) => setTimeout(r, 300));
-  if (isRevoked()) {
-    simulateRevoke(false);
-    return { ok: false, status: 401, reason: "revoked" };
-  }
-  // Akun superuser sudah dihapus (mis. dari tab/perangkat lain): refresh token tidak berlaku lagi.
-  if (s.collection === "_superusers" && !superuserEmails().includes(s.record.email)) return { ok: false, status: 401, reason: "removed" };
-  const refreshExp = new Date(s.refreshExpiresAt ?? new Date(new Date(s.issuedAt).getTime() + REFRESH_TTL_MS)).getTime();
-  if (now >= refreshExp) return { ok: false, status: 401, reason: "expired" };
-  return {
-    ok: true,
-    session: { ...s, token: randomToken("eyJhbGciOiJIUzI1NiJ9"), expiresAt: new Date(now + ACCESS_TTL_MS).toISOString(), refreshedAt: new Date(now).toISOString() },
-  };
+/** URL awal alur OAuth2: browser diarahkan ke server, lalu kembali ke /_/?oauth_code=… atau ?error=…. */
+export function oauthStartUrl(provider: string, base = "/_/"): string {
+  return `/api/collections/${SUPERUSERS}/auth-with-oauth2/${encodeURIComponent(provider)}?redirect=${encodeURIComponent(base)}`;
 }
 
-export const SESSION_END_MESSAGE: Record<"revoked" | "expired" | "logout" | "other_tab" | "removed", string> = {
-  revoked: "Sesi kamu dicabut dari perangkat lain. Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
-  expired: "Sesi kamu sudah berakhir (lebih dari 7 hari). Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
-  logout: "Kamu sudah keluar.",
-  removed: "Akun superuser kamu sudah dihapus, jadi sesi ini diakhiri. Masuk dengan akun superuser lain.",
-  other_tab: "Kamu keluar dari tab lain. Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
+export interface OAuthError {
+  code: string;
+  message: string;
+}
+
+const OAUTH_ERRORS: Record<string, string> = {
+  access_denied: "Login dibatalkan di halaman provider.",
+  state_mismatch: "Sesi login kedaluwarsa atau tidak cocok (state). Silakan ulangi dari halaman ini.",
+  not_configured: "Provider ini belum dikonfigurasi. Isi client ID & secret di Settings.",
+  not_linked: "Akun provider ini bukan superuser. Masuk dengan email & password, atau minta superuser lain menambahkan email ini.",
+  email_unverified: "Email akun provider belum diverifikasi di provider. Verifikasi dulu di sana, lalu coba lagi.",
+  signup_closed: "Pendaftaran akun baru ditutup.",
+  provider_error: "Provider tidak bisa memproses login. Coba lagi sebentar; jika berulang, periksa log server.",
 };
 
-/** POST /api/collections/_superusers/auth-logout: hapus refresh token dari _sessions. */
-export async function logout(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 200));
-  saveSession(null);
+/** Pesan untuk error yang datang lewat URL callback (?error=…). */
+export function oauthCallbackError(code: string | null, provider?: string | null): OAuthError | null {
+  if (!code) return null;
+  const msg = OAUTH_ERRORS[code] ?? "Login dengan provider gagal.";
+  return { code, message: provider ? `${msg} (${provider})` : msg };
 }
+
+/** Baca & bersihkan ?oauth_code / ?error dari URL setelah kembali dari provider. */
+export function takeOAuthCallback(loc: Location = window.location, hist: History = window.history): { code?: string; error?: OAuthError } {
+  const q = new URLSearchParams(loc.search);
+  const code = q.get("oauth_code");
+  const err = q.get("error");
+  if (!code && !err) return {};
+  const out = { code: code ?? undefined, error: oauthCallbackError(err, q.get("provider")) ?? undefined };
+  for (const k of ["oauth_code", "error", "provider"]) q.delete(k);
+  const rest = q.toString();
+  hist.replaceState(null, "", `${loc.pathname}${rest ? `?${rest}` : ""}${loc.hash}`);
+  return out;
+}
+
+/** POST …/auth-with-oauth2-code: tukar kode sekali pakai dengan sesi. */
+export function exchangeOAuthCode(code: string): Promise<AuthResult> {
+  return authCall(() => api.post<AuthResponse>(`/api/collections/${SUPERUSERS}/auth-with-oauth2-code`, { code }, { auth: false }));
+}
+
+// ---- Sesi sendiri ----
+
+export interface OwnSession {
+  id: string;
+  userAgent: string;
+  ip: string;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  current: boolean;
+}
+
+export async function listOwnSessions(signal?: AbortSignal): Promise<OwnSession[]> {
+  const r = await api.get<{ items: OwnSession[] }>(`/api/collections/${SUPERUSERS}/sessions`, { signal });
+  return r.items;
+}
+
+/** Cabut satu sesi milik sendiri. */
+export function revokeOwnSession(id: string): Promise<void> {
+  return api.del(`/api/collections/${SUPERUSERS}/sessions/${encodeURIComponent(id)}`);
+}
+
+/** Cabut semua sesi lain ("keluarkan perangkat lain"); mengembalikan jumlah yang dicabut. */
+export async function revokeOtherSessions(): Promise<number> {
+  const r = await api.del<{ revoked: number }>(`/api/collections/${SUPERUSERS}/sessions`);
+  return r.revoked;
+}
+
+/** POST auth-logout: cabut sesi ini di server, lalu bersihkan sesi lokal. Galat jaringan tidak menahan keluar. */
+export async function logout(): Promise<void> {
+  const refreshToken = getSession()?.refreshToken ?? readPersisted()?.refreshToken;
+  try {
+    await api.post(`/api/collections/${SUPERUSERS}/auth-logout`, refreshToken ? { refreshToken } : undefined);
+  } catch {
+    // Server tak terjangkau / token sudah mati: tetap keluar di sisi klien.
+  }
+  clearSession("logout");
+}
+
+// ---- Status sesi ----
+
+/** Perpanjang access token sekian ms sebelum kedaluwarsa. */
+export const REFRESH_AHEAD_MS = 60 * 1000;
+
+export const SESSION_END_MESSAGE: Record<LogoutReason, string> = {
+  revoked: "Sesi kamu dicabut dari perangkat lain. Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
+  expired: "Sesi kamu sudah berakhir. Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
+  logout: "Kamu sudah keluar.",
+  other_tab: "Kamu keluar dari tab lain. Masuk lagi untuk melanjutkan; halaman yang tadi dibuka akan tampil kembali.",
+  forbidden: "Akun ini bukan superuser, jadi tidak bisa membuka admin UI.",
+};
 
 // ---- Cek peran area admin ----
 
 /** Semua route admin UI dan /api/admin/* hanya untuk token dari collection _superusers. */
 export function isSuperuser(s: AdminSession | null): boolean {
-  return s?.collection === "_superusers";
+  return s?.collection === SUPERUSERS;
 }

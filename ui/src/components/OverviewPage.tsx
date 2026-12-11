@@ -22,7 +22,7 @@ import {
 import type { Collection } from "@/data/types";
 import type { Migration } from "@/data/migrations";
 import type { HookExecution, HookFile } from "@/data/hooks";
-import { realtimeConnections, realtimeRuntime } from "@/data/realtime";
+import { realtimeConnections, realtimeRuntime } from "@/data/realtimeOverview";
 import { POSTGRES_SOURCE_LABEL, RUNNER_LABEL } from "@/data/instance";
 import { overviewInstance, recentActivity, requestStats, requestsPerHour, type ActivityItem, type ActivityKind, type Health } from "@/data/overview";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";

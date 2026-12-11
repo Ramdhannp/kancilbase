@@ -6,8 +6,6 @@ import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
 import { FilesPage, filesViewFromHash } from "@/components/FilesPage";
-import { initialStorage } from "@/data/storage";
-import { initialFiles } from "@/data/files";
 import { RulesPage, rulesViewFromHash } from "@/components/RulesPage";
 import { PublicBadge } from "@/components/PublicMarker";
 import { MigrationsPage } from "@/components/MigrationsPage";
@@ -34,7 +32,10 @@ import { migrationWarnings } from "@/lib/migrationWarnings";
 import { AdminAccessPage } from "@/components/AdminAccessPage";
 import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
 import { AdminLayout } from "@/components/AdminLayout";
-import { hookExecutions, hookFiles, hooksRuntime, reloadEvents, type HookExecution, type ReloadEvent } from "@/data/hooks";
+import type { HookFile, HooksRuntime } from "@/data/hooks";
+import { fetchExecutions, fetchHooks, reloadHooks, runCronNow } from "@/lib/hooksApi";
+import { ApiError } from "@/lib/http";
+import { useQuery } from "@/lib/useApi";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
 import { DeleteCollectionDialog } from "@/components/DeleteCollectionDialog";
@@ -115,8 +116,6 @@ function pageFromHash(): Page {
 export default function App() {
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionsState, setCollectionsState] = useState<{ status: "loading" } | { status: "ready" } | { status: "error"; message: string }>({ status: "loading" });
-  const [files, setFiles] = useState(initialFiles);
-  const [storage, setStorage] = useState(initialStorage);
   const [filesView, setFilesView] = useState(() => filesViewFromHash(window.location.hash));
   const [ruleLogs, setRuleLogs] = useState<RuleLogEntry[]>(initialRuleLogs);
   const [selectedId, setSelectedId] = useState("");
@@ -249,12 +248,16 @@ export default function App() {
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
   const [pluginsView, setPluginsView] = useState<PluginsView>(pluginsViewFromHash);
-  const [hookRuns, setHookRuns] = useState<HookExecution[]>(hookExecutions);
-  const [reloadLog, setReloadLog] = useState<ReloadEvent[]>(reloadEvents);
   const [migrationItems, setMigrationItems] = useState<Migration[]>(() => (new URLSearchParams(window.location.search).get("migrations") === "empty" ? [] : initialMigrations));
   // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
   const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>([]);
   const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(loadSchemaSettings);
+  // JS Hooks: file & registrasi, riwayat muat ulang, dan log eksekusi dari server.
+  const hooksQ = useQuery((signal) => fetchHooks(signal), [sessionId], { enabled: !!sessionId });
+  const execQ = useQuery((signal) => fetchExecutions({}, signal), [sessionId], { enabled: !!sessionId });
+  const hookFiles: HookFile[] = hooksQ.data?.files ?? [];
+  const hookRuns = execQ.data ?? [];
+  const hooksRuntime: HooksRuntime = { env: schemaSettings.env, hotReload: hooksQ.data?.runtime.hotReload ?? false, timeoutMs: hooksQ.data?.runtime.timeoutMs ?? 5000, esbuild: hooksQ.data?.runtime.esbuild ?? "" };
   const canEditSchema = schemaEditable(schemaSettings);
 
   useEffect(() => {
@@ -461,37 +464,35 @@ export default function App() {
           files={hookFiles}
           collections={collections}
           executions={hookRuns}
-          runtime={{ ...hooksRuntime, env: schemaSettings.env, hotReload: schemaSettings.env === "dev" }}
-          reloadEvents={reloadLog}
-          onReload={() => {
-            const failed = hookFiles.filter((f) => f.status === "error").map((f) => f.path);
-            const ev: ReloadEvent = {
-              id: `rl_manual_${Date.now()}`,
-              at: new Date().toISOString(),
-              trigger: "manual",
-              changed: [],
-              status: failed.length ? "partial" : "ok",
-              durationMs: 42,
-              loaded: hookFiles.length - failed.length,
-              failed,
-            };
-            setReloadLog((l) => [ev, ...l]);
-            setNotice(failed.length ? `File di kb_hooks/ dimuat ulang; ${failed.length} file masih gagal.` : "File di kb_hooks/ dimuat ulang.");
+          runtime={hooksRuntime}
+          reloadEvents={hooksQ.data?.reloads ?? []}
+          conflicts={hooksQ.data?.conflicts ?? []}
+          enabled={hooksQ.data?.enabled ?? true}
+          dir={hooksQ.data?.dir}
+          loading={hooksQ.loading && !hooksQ.data}
+          error={hooksQ.error}
+          onRetry={hooksQ.reload}
+          onRefreshLogs={execQ.reload}
+          onReload={async () => {
+            try {
+              const st = await reloadHooks();
+              hooksQ.setData(st);
+              execQ.reload();
+              const failed = st.files.filter((f) => f.status === "error").length;
+              setNotice(failed ? `File di kb_hooks/ dimuat ulang; ${failed} file masih gagal.` : "File di kb_hooks/ dimuat ulang.");
+            } catch (e) {
+              setNotice(`Muat ulang gagal: ${e instanceof ApiError ? e.message : "server tidak menjawab."}`);
+            }
           }}
-          onRunJob={(job) => {
-            // Tiruan: nanti POST /api/admin/hooks/cron/{name}/run.
-            const run: HookExecution = {
-              id: `ex_manual_${Date.now()}`,
-              at: new Date().toISOString(),
-              file: job.file,
-              target: `cron ${job.name}`,
-              kind: "cron",
-              status: "ok",
-              durationMs: 12,
-              message: "Dijalankan manual dari admin UI.",
-            };
-            setHookRuns((rs) => [run, ...rs]);
-            setNotice(`Job ${job.name} dijalankan.`);
+          onRunJob={async (job) => {
+            try {
+              const res = await runCronNow(job.name);
+              setNotice(res.status === "ok" ? `Job ${job.name} dijalankan (${res.durationMs} ms).` : `Job ${job.name} selesai dengan status ${res.status}${res.error ? `: ${res.error}` : ""}.`);
+            } catch (e) {
+              setNotice(`Job ${job.name} tidak dijalankan: ${e instanceof ApiError ? e.message : "server tidak menjawab."}`);
+            }
+            execQ.reload();
+            hooksQ.reload();
           }}
           onOpenMenu={() => setMenuOpen(true)}
         />
@@ -518,7 +519,7 @@ export default function App() {
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "files" ? (
-        <FilesPage view={filesView} storage={storage} onStorageChange={setStorage} files={files} onFilesChange={setFiles} uploader={session?.record.email ?? "admin"} onOpenMenu={() => setMenuOpen(true)} />
+        <FilesPage view={filesView} collections={collections} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "rules" ? (
         <RulesPage
           collections={collections}
@@ -677,7 +678,7 @@ export default function App() {
                   key={selected.id}
                   collection={selected}
                   collections={collections}
-                  onChange={updateCollection}
+                  onRecordsChanged={() => loadCollections()}
                   onNotice={setNotice}
                 />
               )}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus, Trash2 } from "lucide-react";
-import { initialCollections, initialRuleLogs } from "@/data/mock";
+import { initialRuleLogs } from "@/data/mock";
 import { migrations as initialMigrations, type Migration } from "@/data/migrations";
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
@@ -31,7 +31,7 @@ import { isPublicHash, peekReturnTo, rememberReturnTo, returnLabel, takeReturnTo
 import { logout, REFRESH_AHEAD_MS, SESSION_END_MESSAGE, toAuthError, type AdminSession, type OAuthError } from "@/lib/auth";
 import { resetBoot, startBoot, type BootState } from "@/lib/boot";
 import { BootScreen } from "@/components/BootScreen";
-import { api, onNotSuperuser, refreshAccessToken, restoreSession } from "@/lib/http";
+import { onNotSuperuser, refreshAccessToken, restoreSession } from "@/lib/http";
 import { clearSession, getSession, onLogout, readPersisted, REFRESH_KEY, subscribeSession, watchOtherTabs } from "@/lib/sessionStore";
 import { MigrationBanner } from "@/components/MigrationBanner";
 import { migrationWarnings } from "@/lib/migrationWarnings";
@@ -49,9 +49,10 @@ import { RulesEditor } from "@/components/RulesEditor";
 import { ApiPreview } from "@/components/ApiPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { defaultFields, LOCKED_RULES } from "@/lib/collection";
 import { lockStatus, publicAccess } from "@/lib/lock";
 import { loadSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
+import { fetchSchemaSettings, listCollections, withMigration } from "@/lib/schemaApi";
+import { schemaErrorMessage } from "@/lib/schemaApi";
 import { cn } from "@/lib/utils";
 
 type Tab = "records" | "fields" | "rules" | "api";
@@ -64,8 +65,6 @@ const tabs: { id: Tab; label: string }[] = [
 ];
 
 const typeLabel = { base: "base", auth: "auth", view: "view" } as const;
-
-let nextId = 1;
 
 type MigrationsView = "files" | "settings" | "snapshot" | "audit";
 
@@ -118,14 +117,13 @@ function pageFromHash(): Page {
 }
 
 export default function App() {
-  const [collections, setCollections] = useState<Collection[]>(initialCollections);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [collectionsState, setCollectionsState] = useState<{ status: "loading" } | { status: "ready" } | { status: "error"; message: string }>({ status: "loading" });
   const [files, setFiles] = useState(initialFiles);
   const [storage, setStorage] = useState(initialStorage);
   const [filesView, setFilesView] = useState(() => filesViewFromHash(window.location.hash));
   const [ruleLogs, setRuleLogs] = useState<RuleLogEntry[]>(initialRuleLogs);
-  const [selectedId, setSelectedId] = useState(
-    () => initialCollections.find((c) => c.name === collectionLinkFromHash().name)?.id ?? initialCollections[1].id,
-  );
+  const [selectedId, setSelectedId] = useState("");
   const [tab, setTab] = useState<Tab>(() => collectionLinkFromHash().tab ?? "records");
   const [menuOpen, setMenuOpen] = useState(false);
   const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
@@ -230,14 +228,21 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [accessExpiresAt]);
 
-  // Mode lingkungan (dev/production) dari server.
   const sessionId = session?.record.id;
+  // Mode lingkungan (dev/production) dan kunci skema dari server.
   useEffect(() => {
     if (!sessionId) return;
     const ctrl = new AbortController();
-    api
-      .get<{ env: string }>("/api/admin/settings/schema", { signal: ctrl.signal })
-      .then((r) => setSchemaSettings((cur) => ({ ...cur, env: r.env === "production" ? "production" : "dev" })))
+    fetchSchemaSettings(ctrl.signal)
+      .then((r) =>
+        setSchemaSettings((cur) => ({
+          ...cur,
+          env: r.env,
+          allowSchemaChangesInProduction: r.allowSchemaChangesInProduction,
+          writeMigrationFiles: r.writeMigrationFiles,
+          migrationsDir: r.migrationsDir,
+        })),
+      )
       .catch(() => {});
     return () => ctrl.abort();
   }, [sessionId]);
@@ -253,7 +258,7 @@ export default function App() {
   const [reloadLog, setReloadLog] = useState<ReloadEvent[]>(reloadEvents);
   const [migrationItems, setMigrationItems] = useState<Migration[]>(() => (new URLSearchParams(window.location.search).get("migrations") === "empty" ? [] : initialMigrations));
   // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
-  const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>(initialCollections);
+  const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>([]);
   const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(loadSchemaSettings);
   const canEditSchema = schemaEditable(schemaSettings);
 
@@ -294,9 +299,41 @@ export default function App() {
     setNotice(`Rule ${entry.op} ${target.name} dipulihkan.`);
   }
 
-  const selected = collections.find((c) => c.id === selectedId) ?? collections[0];
-  const lock = lockStatus(selected.rules);
-  const publicWrite = publicAccess(selected).write;
+  const selected = collections.find((c) => c.id === selectedId) ?? collections.find((c) => !c.isSystem) ?? collections[0];
+
+  /** Muat daftar collection dari server. `prefer` (id) dipilih setelahnya bila masih ada. */
+  async function loadCollections(prefer?: string, signal?: AbortSignal) {
+    try {
+      const list = await listCollections(signal);
+      if (signal?.aborted) return;
+      setCollections(list);
+      setCollectionsState({ status: "ready" });
+      setSnapshotBaseline((cur) => (cur.length ? cur : list));
+      setSelectedId((cur) => {
+        const linked = list.find((c) => c.name === collectionLinkFromHash().name)?.id;
+        const want = prefer ?? (list.some((c) => c.id === cur) ? cur : linked);
+        return want && list.some((c) => c.id === want) ? want : (list.find((c) => !c.isSystem) ?? list[0])?.id ?? "";
+      });
+    } catch (e) {
+      if (signal?.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+      setCollectionsState((cur) => (cur.status === "ready" ? cur : { status: "error", message: schemaErrorMessage(e) }));
+    }
+  }
+  const loadRef = useRef(loadCollections);
+  loadRef.current = loadCollections;
+
+  // Collection (skema, rule, jumlah record) dari server setelah masuk; dimuat ulang saat sesi berganti.
+  useEffect(() => {
+    if (!sessionId) {
+      setCollections([]);
+      setCollectionsState({ status: "loading" });
+      return;
+    }
+    const ctrl = new AbortController();
+    setCollectionsState({ status: "loading" });
+    loadRef.current(undefined, ctrl.signal);
+    return () => ctrl.abort();
+  }, [sessionId]);
 
   // Notifikasi singkat setelah simpan.
   useEffect(() => {
@@ -309,56 +346,36 @@ export default function App() {
     setCollections((cs) => cs.map((c) => (c.id === updated.id ? updated : c)));
   }
 
-  function handleFormSubmit(result: CollectionFormResult) {
-    if (result.kind === "create") {
-      const created: Collection = {
-        id: `col_new_${nextId++}`,
-        name: result.name,
-        type: result.type,
-        isSystem: false,
-        fields: defaultFields(result.type),
-        rules: { ...LOCKED_RULES },
-        records: [],
-      };
-      setCollections((cs) => [...cs, created]);
-      setSelectedId(created.id);
+  async function handleFormDone(r: CollectionFormResult) {
+    const created = r.result.collection;
+    await loadCollections(r.kind === "create" ? created?.id : undefined);
+    if (r.kind === "create") {
       setTab("fields");
       // Dibuat dari Beranda pun langsung dibuka di halaman Collections.
       if (!window.location.hash.startsWith("#/collections")) window.location.hash = "#/collections";
-      setNotice(`Collection ${created.name} dibuat.`);
+      setNotice(withMigration(`Collection ${r.name} dibuat.`, r.result));
     } else {
-      const old = collections.find((c) => c.id === result.id);
-      if (!old) return;
-      setCollections((cs) =>
-        cs.map((c) => ({
-          ...c,
-          name: c.id === result.id ? result.name : c.name,
-          // Relation ke collection yang di-rename ikut menunjuk nama baru.
-          fields: c.fields.map((f) => (f.relationTo === old.name ? { ...f, relationTo: result.name } : f)),
-        })),
-      );
-      setNotice(`Collection ${old.name} diganti menjadi ${result.name}.`);
+      setNotice(withMigration(`Collection diganti menjadi ${r.name}.`, r.result));
     }
     setFormMode(null);
   }
 
-  function handleDelete(target: Collection) {
-    const rest = collections.filter((c) => c.id !== target.id);
-    setCollections(rest);
+  async function handleDeleted(target: Collection, res: { migration?: string; sql: string[]; dryRun: boolean; destructive: boolean }) {
     if (selectedId === target.id) {
-      setSelectedId((rest.find((c) => !c.isSystem) ?? rest[0]).id);
+      setSelectedId("");
       setTab("records");
     }
+    await loadCollections();
     setDeleting(null);
-    setNotice(`Collection ${target.name} dihapus.`);
+    setNotice(withMigration(`Collection ${target.name} dihapus.`, res));
   }
 
   if (authRoute) {
-    const env = schemaSettings.env;
-    if (authRoute.view === "register") return <RegisterPage env={env} />;
-    if (authRoute.view === "forgot") return <ForgotPasswordPage env={env} initialEmail={authRoute.email} />;
-    if (authRoute.view === "reset") return <ResetPasswordPage env={env} token={authRoute.token} />;
-    return <VerifyEmailPage env={env} token={authRoute.token} initialEmail={authRoute.email} />;
+    const { collection } = authRoute;
+    if (authRoute.view === "register") return <RegisterPage collection={collection} />;
+    if (authRoute.view === "forgot") return <ForgotPasswordPage collection={collection} initialEmail={authRoute.email} />;
+    if (authRoute.view === "reset") return <ResetPasswordPage collection={collection} token={authRoute.token} />;
+    return <VerifyEmailPage collection={collection} token={authRoute.token} initialEmail={authRoute.email} />;
   }
 
   if (boot.status === "loading") return <BootScreen />;
@@ -391,6 +408,22 @@ export default function App() {
   }
 
   const signOut = () => logout();
+
+  if (!forbidden && (collectionsState.status !== "ready" || !selected)) {
+    return collectionsState.status === "error" ? (
+      <BootScreen
+        error={{ status: 500, message: "Collection tidak bisa dimuat", detail: collectionsState.message }}
+        onRetry={() => {
+          setCollectionsState({ status: "loading" });
+          loadCollections();
+        }}
+      />
+    ) : (
+      <BootScreen label="Memuat collection…" />
+    );
+  }
+  const lock = lockStatus(selected?.rules ?? { list: null, view: null, create: null, update: null, delete: null });
+  const publicWrite = selected ? publicAccess(selected).write : [];
 
   return (
     <AdminLayout
@@ -566,7 +599,7 @@ export default function App() {
               >
                 {collections.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({c.records.length})
+                    {c.name} ({c.recordCount ?? c.records.length})
                   </option>
                 ))}
               </select>
@@ -604,7 +637,7 @@ export default function App() {
             <PublicBadge collection={selected} onClick={() => setTab("rules")} />
                 <span className="text-xs text-fg-muted">
                   <span className="font-mono">{selected.fields.length}</span> field ·{" "}
-                  <span className="font-mono">{selected.records.length}</span> record
+                  <span className="font-mono">{selected.recordCount ?? selected.records.length}</span> record
                 </span>
                 <Button
                   className="ml-auto"
@@ -683,7 +716,7 @@ export default function App() {
                 />
               )}
               {tab === "fields" && (
-                <FieldsView collection={selected} collections={collections} onChange={updateCollection} onNotice={setNotice} schemaLocked={!canEditSchema} />
+                <FieldsView collection={selected} collections={collections} env={schemaSettings.env} onSchemaChanged={() => loadCollections()} onNotice={setNotice} schemaLocked={!canEditSchema} />
               )}
               {tab === "rules" && (
             <RulesEditor
@@ -702,8 +735,8 @@ export default function App() {
         </>
       )}
 
-      <DeleteCollectionDialog collection={deleting} collections={collections} env={schemaSettings.env} onClose={() => setDeleting(null)} onConfirm={handleDelete} />
-      <CollectionFormDialog mode={formMode} collections={collections} onClose={() => setFormMode(null)} onSubmit={handleFormSubmit} />
+      <DeleteCollectionDialog collection={deleting} collections={collections} env={schemaSettings.env} onClose={() => setDeleting(null)} onDone={handleDeleted} />
+      <CollectionFormDialog mode={formMode} collections={collections} env={schemaSettings.env} onClose={() => setFormMode(null)} onDone={handleFormDone} />
 
       <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-50">
         {notice && (

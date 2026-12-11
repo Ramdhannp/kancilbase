@@ -3,7 +3,6 @@ import { Eye, EyeOff, KeyRound, Loader2, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AuthShell, Notice } from "@/components/AuthShell";
-import { DevMailbox } from "@/components/DevMailbox";
 import { confirmPasswordReset, goToLogin, inspectToken, type TokenState } from "@/lib/accountAuth";
 import { checkPassword } from "@/lib/auth";
 import { PasswordMeter } from "@/components/PasswordMeter";
@@ -16,7 +15,7 @@ const DEAD_LINK: Record<"expired" | "used" | "invalid", { title: string; body: s
 };
 
 /** Buat password baru dari tautan di email. Token diperiksa dulu supaya tautan rusak langsung ketahuan. */
-export function ResetPasswordPage({ env, token }: { env: "dev" | "production"; token: string }) {
+export function ResetPasswordPage({ collection, token }: { collection: string; token: string }) {
   const [state, setState] = useState<TokenState | "checking">("checking");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -30,11 +29,14 @@ export function ResetPasswordPage({ env, token }: { env: "dev" | "production"; t
   useEffect(() => {
     let alive = true;
     setState("checking");
-    inspectToken("password_reset", token).then((s) => alive && setState(s));
+    inspectToken(collection, "password_reset", token).then(
+      (s) => alive && setState(s),
+      () => alive && setState({ state: "invalid" }),
+    );
     return () => {
       alive = false;
     };
-  }, [token]);
+  }, [collection, token]);
 
   useEffect(() => {
     if (state !== "checking" && state.state === "valid") passwordRef.current?.focus();
@@ -50,7 +52,7 @@ export function ResetPasswordPage({ env, token }: { env: "dev" | "production"; t
     setBusy(true);
     setFields({});
     setFormError(null);
-    const res = await confirmPasswordReset(token, password, confirm);
+    const res = await confirmPasswordReset(collection, token, password, confirm);
     setBusy(false);
     if (res.ok) {
       setDone(res.email);
@@ -93,7 +95,7 @@ export function ResetPasswordPage({ env, token }: { env: "dev" | "production"; t
         <Notice tone="danger" title={dead.title}>
           <p>{dead.body}</p>
         </Notice>
-        <Button variant="primary" size="md" className="w-full" onClick={() => (window.location.hash = "#/auth/forgot")}>
+        <Button variant="primary" size="md" className="w-full" onClick={() => (window.location.hash = `#/auth/forgot?collection=${encodeURIComponent(collection)}`)}>
           Minta tautan baru
         </Button>
       </div>
@@ -163,7 +165,7 @@ export function ResetPasswordPage({ env, token }: { env: "dev" | "production"; t
   }
 
   return (
-    <AuthShell env={env} title="Buat password baru" subtitle={<KeyRound className="mx-auto size-4" aria-hidden="true" />} footer={env === "dev" ? <DevMailbox /> : undefined}>
+    <AuthShell title="Buat password baru" subtitle={<KeyRound className="mx-auto size-4" aria-hidden="true" />}>
       <div className="rounded-lg border border-border bg-surface p-5 shadow-sm">{body}</div>
     </AuthShell>
   );

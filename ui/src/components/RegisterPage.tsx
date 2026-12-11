@@ -1,26 +1,21 @@
-import { useRef, useState, useSyncExternalStore, type FocusEvent, type FormEvent, type ReactElement } from "react";
+import { useRef, useState, type FocusEvent, type FormEvent, type ReactElement } from "react";
 import { Eye, EyeOff, Loader2, Lock, MailCheck, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AuthShell, Notice } from "@/components/AuthShell";
-import { DevMailbox } from "@/components/DevMailbox";
 import { PasswordMeter } from "@/components/PasswordMeter";
-import { goToLogin, MAILBOX_EVENT, NAME_MAX, signUp, signupOpen, validateSignup, type SignupField, type SignupFields, type SignupResult } from "@/lib/accountAuth";
+import { fetchAccountMethods, goToLogin, NAME_MAX, signUp, validateSignup, type SignupField, type SignupFields, type SignupResult } from "@/lib/accountAuth";
+import { useQuery } from "@/lib/useApi";
 import { checkPassword } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
 const ORDER: SignupField[] = ["name", "email", "password", "confirm"];
 
-function subscribe(cb: () => void) {
-  window.addEventListener(MAILBOX_EVENT, cb);
-  return () => window.removeEventListener(MAILBOX_EVENT, cb);
-}
-
 type Done = Extract<SignupResult, { ok: true }>;
 
 /** Formulir daftar akun `users`: validasi saat blur dan saat kirim, galat dari server per field, status pendaftaran ditutup. */
-export function RegisterPage({ env }: { env: "dev" | "production" }) {
-  const open = useSyncExternalStore(subscribe, signupOpen);
+export function RegisterPage({ collection }: { collection: string }) {
+  const methods = useQuery((signal) => fetchAccountMethods(collection, signal), [collection]);
   const [v, setV] = useState({ name: "", email: "", password: "", confirm: "" });
   const [touched, setTouched] = useState<Partial<Record<SignupField, boolean>>>({});
   const [server, setServer] = useState<SignupFields>({});
@@ -61,12 +56,7 @@ export function RegisterPage({ env }: { env: "dev" | "production" }) {
       return;
     }
     setBusy(true);
-    let res: SignupResult;
-    try {
-      res = await signUp(v);
-    } catch {
-      res = { ok: false, error: { status: 400, message: "Tidak bisa menghubungi server. Periksa koneksi lalu coba lagi." } };
-    }
+    const res: SignupResult = await signUp(collection, v, methods.data?.emailEnabled ?? false);
     setBusy(false);
     if (res.ok) {
       setDone(res);
@@ -121,7 +111,6 @@ export function RegisterPage({ env }: { env: "dev" | "production" }) {
           Masuk
         </a>
       </p>
-      {env === "dev" && <DevMailbox />}
     </>
   );
 
@@ -152,13 +141,20 @@ export function RegisterPage({ env }: { env: "dev" | "production" }) {
         </Button>
       </div>
     );
-  } else if (closed || !open) {
+  } else if (methods.loading && !methods.data) {
+    body = (
+      <p className="flex items-center justify-center gap-2 py-6 text-[13px] text-fg-muted" role="status">
+        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+        Memeriksa pendaftaran…
+      </p>
+    );
+  } else if (closed || methods.data?.signupOpen === false) {
     body = (
       <div className="space-y-3">
         <Notice tone="info" title="Pendaftaran ditutup">
           <p className="flex items-start gap-1.5">
             <Lock className="mt-px size-3.5 shrink-0" aria-hidden="true" />
-            Rule create collection <span className="font-mono">users</span> tidak publik, jadi akun baru hanya dibuat oleh admin.
+            Rule create collection <span className="font-mono">{collection}</span> tidak publik, jadi akun baru hanya dibuat oleh admin.
           </p>
         </Notice>
         <Button variant="outline" size="md" className="w-full" onClick={goToLogin}>
@@ -204,7 +200,7 @@ export function RegisterPage({ env }: { env: "dev" | "production" }) {
   }
 
   return (
-    <AuthShell env={env} title="Buat akun" subtitle="Daftar untuk memakai aplikasi ini." footer={footer}>
+    <AuthShell title="Buat akun" subtitle="Daftar untuk memakai aplikasi ini." footer={footer}>
       <div className="rounded-lg border border-border bg-surface p-5 shadow-sm">{body}</div>
     </AuthShell>
   );

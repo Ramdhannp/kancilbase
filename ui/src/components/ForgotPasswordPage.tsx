@@ -3,15 +3,16 @@ import { ArrowLeft, Loader2, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AuthShell, Notice } from "@/components/AuthShell";
-import { DevMailbox } from "@/components/DevMailbox";
-import { goToLogin, requestPasswordReset, smtpConfigured, TOKEN_TTL_MS, type MailError } from "@/lib/accountAuth";
+import { fetchAccountMethods, goToLogin, requestPasswordReset, TOKEN_TTL_MS, type MailError } from "@/lib/accountAuth";
+import { useQuery } from "@/lib/useApi";
 import { superuserCommand } from "@/data/instance";
 import { cn } from "@/lib/utils";
 
 const RESEND_AFTER_S = 60;
 
 /** Minta tautan reset password. Respons sama untuk email yang terdaftar maupun tidak. */
-export function ForgotPasswordPage({ env, initialEmail = "" }: { env: "dev" | "production"; initialEmail?: string }) {
+export function ForgotPasswordPage({ collection, initialEmail = "" }: { collection: string; initialEmail?: string }) {
+  const methods = useQuery((signal) => fetchAccountMethods(collection, signal), [collection]);
   const [email, setEmail] = useState(initialEmail);
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
@@ -39,12 +40,7 @@ export function ForgotPasswordPage({ env, initialEmail = "" }: { env: "dev" | "p
     if (busy || left > 0) return;
     setBusy(true);
     setError(null);
-    let res: Awaited<ReturnType<typeof requestPasswordReset>>;
-    try {
-      res = await requestPasswordReset(email);
-    } catch {
-      res = { ok: false, error: { status: 503, message: "Tidak bisa menghubungi server. Periksa koneksi lalu coba lagi." } };
-    }
+    const res = await requestPasswordReset(collection, email);
     setBusy(false);
     const now = Date.now();
     if (res.ok) {
@@ -61,13 +57,12 @@ export function ForgotPasswordPage({ env, initialEmail = "" }: { env: "dev" | "p
     if (res.error.field === "email") emailRef.current?.focus();
   }
 
-  const smtpOff = !smtpConfigured() || error?.code === "smtp_not_configured";
+  const smtpOff = methods.data?.emailEnabled === false || error?.code === "smtp_not_configured";
   const fieldError = error?.field === "email" ? error.message : null;
   const minutes = TOKEN_TTL_MS.password_reset / 60000;
 
   return (
     <AuthShell
-      env={env}
       title="Lupa password"
       subtitle="Kami kirim tautan untuk membuat password baru."
       footer={
@@ -76,7 +71,6 @@ export function ForgotPasswordPage({ env, initialEmail = "" }: { env: "dev" | "p
             <ArrowLeft className="size-3" aria-hidden="true" />
             Kembali ke halaman masuk
           </a>
-          {env === "dev" && <DevMailbox />}
         </>
       }
     >
@@ -131,7 +125,7 @@ export function ForgotPasswordPage({ env, initialEmail = "" }: { env: "dev" | "p
                 aria-invalid={!!fieldError}
                 aria-describedby={fieldError ? "forgot-email-err" : "forgot-email-help"}
                 className={cn("h-9", fieldError && "border-danger")}
-                placeholder="admin@contoh.id"
+                placeholder={collection === "_superusers" ? "admin@contoh.id" : "rani@contoh.id"}
               />
               {fieldError ? (
                 <p id="forgot-email-err" className="text-xs text-danger">

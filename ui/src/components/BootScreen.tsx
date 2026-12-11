@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import type { AuthError } from "@/lib/auth";
 
 /** Layar saat UI baru dibuka: memuat status sesi/setup, atau galat dengan tombol coba lagi. */
-export function BootScreen({ error, onRetry }: { error?: AuthError; onRetry?: () => void }) {
+export function BootScreen({ error, onRetry, label = "Memuat KancilBase…" }: { error?: AuthError; onRetry?: () => void; label?: string }) {
   return (
     <main className="grid min-h-full place-items-center bg-bg px-4 py-10">
       <div className="w-full max-w-sm space-y-4 text-center">
@@ -23,7 +23,7 @@ export function BootScreen({ error, onRetry }: { error?: AuthError; onRetry?: ()
         ) : (
           <p role="status" className="flex items-center justify-center gap-2 text-[13px] text-fg-muted">
             <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            Memuat KancilBase…
+            {label}
           </p>
         )}
       </div>

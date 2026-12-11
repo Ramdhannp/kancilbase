@@ -190,3 +190,15 @@ describe("token & refresh berotasi", () => {
     expect(localStorage.getItem(REFRESH_KEY)).toBeNull();
   });
 });
+
+describe("403 not_superuser", () => {
+  it("memancarkan event untuk halaman 403", async () => {
+    const { onNotSuperuser } = await import("@/lib/http");
+    setSession(auth("a", "r"));
+    const seen = vi.fn();
+    onNotSuperuser(seen);
+    fetchMock.mockResolvedValueOnce(json(403, { code: 403, message: "Area admin hanya untuk superuser.", data: { code: "not_superuser" } }));
+    await rejection(request("GET", "/api/admin/overview"));
+    expect(seen).toHaveBeenCalledTimes(1);
+  });
+});

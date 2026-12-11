@@ -1,6 +1,7 @@
 // Kelola akses admin (tiruan): daftar superuser di `_superusers` dan sesi aktifnya (`_sessions`).
 // Nanti: GET/POST/DELETE /api/collections/_superusers/records dan DELETE /api/admin/sessions/:id.
-import { checkPassword, readSuperusers, superuserEmails, validateLogin, writeSuperusers, type AdminSession } from "@/lib/auth";
+import { checkPassword, validateLogin, type AdminSession } from "@/lib/auth";
+import { readSuperusers, superuserEmails, writeSuperusers } from "@/lib/mockAuth";
 
 export const ADMINS_EVENT = "kb-admins-change";
 const SESSIONS_KEY = "kb_mock_admin_sessions";
@@ -65,7 +66,7 @@ export function ensureCurrentSession(session: AdminSession) {
   const current = map[session.record.email] ?? [];
   const mine = current.filter((s) => s.device !== "Browser ini" || s.id === session.refreshToken);
   const missing = !mine.some((s) => s.id === session.refreshToken);
-  if (missing) mine.unshift({ id: session.refreshToken, device: "Browser ini", ip: "127.0.0.1", createdAt: session.issuedAt, lastActiveAt: new Date().toISOString() });
+  if (missing) mine.unshift({ id: session.refreshToken, device: "Browser ini", ip: "127.0.0.1", createdAt: new Date(session.receivedAt).toISOString(), lastActiveAt: new Date().toISOString() });
   if (!missing && mine.length === current.length) return; // tidak ada perubahan: jangan menulis ulang
   map[session.record.email] = mine;
   writeSessions(map);

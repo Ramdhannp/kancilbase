@@ -4,7 +4,7 @@ import { CopyButton } from "@/components/CopyButton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { downloadMigration, exportMigration, type MetaChange, type MetaState } from "@/lib/migrationsApi";
-import { schemaErrorMessage } from "@/lib/schemaApi";
+import { ApiError } from "@/lib/http";
 import { useQuery } from "@/lib/useApi";
 import type { SchemaSettings } from "@/lib/schemaMode";
 
@@ -127,7 +127,7 @@ export function SnapshotPanel({ settings, onSaved }: SnapshotPanelProps) {
       onSaved(r.file);
       snap.reload();
     } catch (e) {
-      setError(schemaErrorMessage(e));
+      setError((e instanceof ApiError ? e.message : "Terjadi kesalahan tak terduga."));
     } finally {
       setBusy(null);
     }
@@ -142,7 +142,7 @@ export function SnapshotPanel({ settings, onSaved }: SnapshotPanelProps) {
       onSaved(r.migration ?? r.file ?? "");
       snap.reload();
     } catch (e) {
-      setError(schemaErrorMessage(e));
+      setError((e instanceof ApiError ? e.message : "Terjadi kesalahan tak terduga."));
     } finally {
       setBusy(null);
     }

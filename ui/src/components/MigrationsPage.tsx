@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AlertTriangle, ArrowDownUp, CheckCircle2, CircleDashed, Eye, FileQuestion, FileStack, Loader2, Menu, RefreshCw, Search, ServerCrash, ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { MigrationPreview } from "@/components/MigrationPreview";

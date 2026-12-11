@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus, Trash2 } from "lucide-react";
 import { initialCollections, initialRuleLogs } from "@/data/mock";
-import { migrations as initialMigrations, type Migration } from "@/data/migrations";
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
@@ -31,10 +30,12 @@ import { isPublicHash, peekReturnTo, rememberReturnTo, returnLabel, takeReturnTo
 import { logout, REFRESH_AHEAD_MS, SESSION_END_MESSAGE, toAuthError, type AdminSession, type OAuthError } from "@/lib/auth";
 import { resetBoot, startBoot, type BootState } from "@/lib/boot";
 import { BootScreen } from "@/components/BootScreen";
-import { api, onNotSuperuser, refreshAccessToken, restoreSession } from "@/lib/http";
+import { onNotSuperuser, refreshAccessToken, restoreSession } from "@/lib/http";
 import { clearSession, getSession, onLogout, readPersisted, REFRESH_KEY, subscribeSession, watchOtherTabs } from "@/lib/sessionStore";
 import { MigrationBanner } from "@/components/MigrationBanner";
-import { migrationWarnings } from "@/lib/migrationWarnings";
+import { warningsFromReport } from "@/lib/migrationWarnings";
+import { fetchMigrations, fetchStartupReport } from "@/lib/migrationsApi";
+import { useQuery } from "@/lib/useApi";
 import { AdminAccessPage } from "@/components/AdminAccessPage";
 import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
 import { AdminLayout } from "@/components/AdminLayout";
@@ -51,7 +52,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { defaultFields, LOCKED_RULES } from "@/lib/collection";
 import { lockStatus, publicAccess } from "@/lib/lock";
-import { loadSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
+import { defaultSchemaSettings, fetchSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
 import { cn } from "@/lib/utils";
 
 type Tab = "records" | "fields" | "rules" | "api";
@@ -235,10 +236,10 @@ export default function App() {
   useEffect(() => {
     if (!sessionId) return;
     const ctrl = new AbortController();
-    api
-      .get<{ env: string }>("/api/admin/settings/schema", { signal: ctrl.signal })
-      .then((r) => setSchemaSettings((cur) => ({ ...cur, env: r.env === "production" ? "production" : "dev" })))
-      .catch(() => {});
+    fetchSchemaSettings(ctrl.signal).then(
+      (r) => setSchemaSettings(r),
+      () => {},
+    );
     return () => ctrl.abort();
   }, [sessionId]);
   const [page, setPage] = useState<Page>(pageFromHash);
@@ -251,10 +252,11 @@ export default function App() {
   const [plugins, setPlugins] = useState<Plugin[]>(() => (new URLSearchParams(window.location.search).get("plugins") === "empty" ? [] : initialPlugins));
   const [hookRuns, setHookRuns] = useState<HookExecution[]>(hookExecutions);
   const [reloadLog, setReloadLog] = useState<ReloadEvent[]>(reloadEvents);
-  const [migrationItems, setMigrationItems] = useState<Migration[]>(() => (new URLSearchParams(window.location.search).get("migrations") === "empty" ? [] : initialMigrations));
-  // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
-  const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>(initialCollections);
-  const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(loadSchemaSettings);
+  const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(defaultSchemaSettings);
+  // Daftar migrasi (riwayat + pratinjau dampak) dan laporan startup (banner) dari server.
+  const migrationsQ = useQuery((signal) => fetchMigrations(signal), [sessionId], { enabled: !!sessionId });
+  const startupQ = useQuery((signal) => fetchStartupReport(false, signal), [sessionId, migrationsQ.data], { enabled: !!sessionId });
+  const migrationItems = migrationsQ.data?.items ?? [];
   const canEditSchema = schemaEditable(schemaSettings);
 
   useEffect(() => {
@@ -397,7 +399,7 @@ export default function App() {
       session={session}
       forbidden={forbidden}
       onLogout={signOut}
-      banner={page === "migrations" || page === "overview" ? null : <MigrationBanner warnings={migrationWarnings({ migrations: migrationItems, baseline: snapshotBaseline, collections, settings: schemaSettings })} />}
+      banner={page === "migrations" || page === "overview" ? null : <MigrationBanner warnings={warningsFromReport(startupQ.data, schemaSettings.migrationsDir)} />}
       sidebar={
       <AppSidebar
         page={page}
@@ -500,16 +502,14 @@ export default function App() {
         />
       ) : page === "migrations" ? (
         <MigrationsPage
-          actor={session.record.email}
+          migrations={{ data: migrationsQ.data, loading: migrationsQ.loading, error: migrationsQ.error }}
+          onReload={migrationsQ.reload}
           ruleLogs={ruleLogs}
           collections={collections}
           settings={schemaSettings}
           onSettingsChange={setSchemaSettings}
+          onSchemaChanged={() => startupQ.reload()}
           view={migrationsView}
-          items={migrationItems}
-          onItemsChange={setMigrationItems}
-          baseline={snapshotBaseline}
-          onBaselineChange={setSnapshotBaseline}
           onOpenMenu={() => setMenuOpen(true)}
         />
       ) : page === "admins" ? (

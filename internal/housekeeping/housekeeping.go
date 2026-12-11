@@ -75,6 +75,8 @@ type Housekeeper struct {
 	// waktu job (bawaan 1 menit) ditambah tenggang (0 = hooks.DefaultStaleAfter, 5 menit).
 	CronStaleAfter time.Duration
 	Logger         *slog.Logger
+	// Stats (opsional) menampung hasil tiap putaran untuk metrik (/api/metrics); nil = tidak dicatat.
+	Stats *Stats
 }
 
 // Report ringkasan satu putaran.
@@ -194,6 +196,13 @@ func (h *Housekeeper) Run(ctx context.Context) {
 // Sweep menjalankan satu putaran. Langkah yang gagal tidak menghentikan langkah lain; semua error
 // dikembalikan digabung bersama laporan.
 func (h *Housekeeper) Sweep(ctx context.Context) (Report, error) {
+	start := time.Now()
+	rep, err := h.sweep(ctx)
+	h.Stats.record(rep, time.Since(start), err)
+	return rep, err
+}
+
+func (h *Housekeeper) sweep(ctx context.Context) (Report, error) {
 	rep := Report{Counts: map[string]int{}}
 	// Kunci advisory sesi dipegang koneksi tersendiri (bukan dari pool) supaya pool kecil tidak
 	// kehabisan koneksi selama putaran. Menutup koneksi ini melepas kunci, juga bila proses mati.

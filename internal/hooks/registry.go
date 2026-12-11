@@ -178,7 +178,7 @@ func (r *Registry) CronJobs() []Registration {
 }
 
 // ReservedPrefixes path bawaan yang tidak boleh ditimpa endpoint kustom.
-var ReservedPrefixes = []string{"/api/collections", "/api/admin", "/api/realtime", "/api/files", "/api/health", "/api/plugins", "/_/"}
+var ReservedPrefixes = []string{"/api/collections", "/api/admin", "/api/realtime", "/api/files", "/api/health", "/api/metrics", "/api/plugins", "/_/"}
 
 func isReserved(path string) bool {
 	p := normalizePath(path)

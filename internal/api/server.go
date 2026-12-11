@@ -23,6 +23,7 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
+	"github.com/Ramdhannp/kancilbase/internal/housekeeping"
 	"github.com/Ramdhannp/kancilbase/internal/mailer"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/plugins"
@@ -73,6 +74,9 @@ type Server struct {
 	// RequestLog mencatat request penting (tulis ke collections/berkas/admin, login, OAuth, 5xx) ke _logs lewat
 	// antrean asinkron (nil = tidak mencatat). Jalankan RequestLog.Run di goroutine.
 	RequestLog *RequestLogger
+	// Housekeeping (opsional) menampung hasil putaran housekeeping untuk /api/metrics; berbagi
+	// penunjuk yang sama dengan housekeeping.Housekeeper.Stats (nil = metrik bernilai 0).
+	Housekeeping *housekeeping.Stats
 	// Hooks memegang registry JS hooks dari folder kb_hooks/ (nil = hooks tidak aktif).
 	Hooks *hooks.Store
 	// Plugins memegang endpoint milik plugin di /api/plugins/<plugin>/… (nil = tidak ada plugin).
@@ -118,6 +122,13 @@ type Server struct {
 	// X-Kancil-Setup-Token (atau field setupToken di body). Kosong = setup terbuka selama belum
 	// ada superuser. Tidak pernah dikirim ke klien; GET /api/admin/setup hanya melaporkan apakah wajib.
 	SetupToken string
+	// MetricsToken mengaktifkan GET /api/metrics (format Prometheus) dan melindunginya dengan
+	// "Authorization: Bearer <token>". Kosong = metrik mati dan endpoint tidak ada (404).
+	MetricsToken   string
+	metricsOnce    sync.Once
+	mtr            *serverMetrics
+	metricsLimOnce sync.Once
+	metricsLim     *auth.LoginLimiter
 	// HTTPClient untuk memanggil provider OAuth2 (nil = klien bawaan, timeout 10 detik).
 	HTTPClient *http.Client
 }
@@ -178,6 +189,10 @@ func (s *Server) anonymous(r *http.Request) bool {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/health/ready", s.ready)
+	if s.metricsOn() {
+		mux.HandleFunc("GET "+MetricsPath, s.metricsHandler)
+	}
 	mux.HandleFunc("GET /api/realtime", s.realtimeStream)
 
 	admin := http.NewServeMux()
@@ -270,7 +285,13 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc(plugins.PathPrefix, s.pluginRoutes)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { s.customRoutes(w, r, mux) })
-	return withSecurityHeaders(withRequestID(s.CORS.Middleware(s.TrustedProxies.Middleware(s.withRecover(withIdentityCache(s.requestLog(mux)))))))
+	chain := func(inner http.Handler) http.Handler {
+		return withSecurityHeaders(withRequestID(s.CORS.Middleware(s.TrustedProxies.Middleware(s.withRecover(withIdentityCache(s.requestLog(inner)))))))
+	}
+	if m := s.appMetrics(); m != nil {
+		return s.withMetrics(m, chain(recordRoute(mux)))
+	}
+	return chain(mux)
 }
 
 type requestIDKey struct{}
@@ -343,6 +364,10 @@ func (s *Server) logger() *slog.Logger {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("ready") != "" && r.URL.Query().Get("ready") != "0" {
+		s.ready(w, r)
+		return
+	}
 	if err := s.Pool.Ping(r.Context()); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "Database tidak bisa dihubungi.", nil)
 		return

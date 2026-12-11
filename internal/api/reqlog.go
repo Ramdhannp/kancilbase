@@ -63,6 +63,9 @@ type RequestLogger struct {
 	once    sync.Once
 	ch      chan reqEntry
 	dropped atomic.Int64
+	// droppedTotal jumlah entri yang dibuang sejak proses mulai; berbeda dengan dropped, tidak pernah
+	// direset (sumber metrik counter).
+	droppedTotal atomic.Int64
 }
 
 func (l *RequestLogger) init() {
@@ -89,11 +92,19 @@ func (l *RequestLogger) enqueue(e reqEntry) {
 	case l.ch <- e:
 	default:
 		l.dropped.Add(1)
+		l.droppedTotal.Add(1)
 	}
 }
 
 // Dropped jumlah entri yang dibuang sejak laporan terakhir (tidak mereset).
 func (l *RequestLogger) Dropped() int64 { return l.dropped.Load() }
+
+// DroppedTotal jumlah entri yang dibuang sejak proses mulai (monoton; tidak direset oleh laporan berkala).
+func (l *RequestLogger) DroppedTotal() int64 { return l.droppedTotal.Load() }
+
+// QueueLen jumlah entri yang menunggu ditulis; QueueCap kapasitas antrean.
+func (l *RequestLogger) QueueLen() int { l.init(); return len(l.ch) }
+func (l *RequestLogger) QueueCap() int { l.init(); return cap(l.ch) }
 
 // reportDropped menulis hitungan entri yang dibuang ke log slog lalu meresetnya.
 func (l *RequestLogger) reportDropped() {

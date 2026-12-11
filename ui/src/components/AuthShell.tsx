@@ -4,13 +4,12 @@ import { cn } from "@/lib/utils";
 interface AuthShellProps {
   title: string;
   subtitle?: ReactNode;
-  env: "dev" | "production";
   children: ReactNode;
   footer?: ReactNode;
 }
 
-/** Kerangka halaman akun publik (lupa/reset password, verifikasi email): logo, judul, kartu, penanda env. */
-export function AuthShell({ title, subtitle, env, children, footer }: AuthShellProps) {
+/** Kerangka halaman akun publik (lupa/reset password, verifikasi email): logo, judul, kartu. */
+export function AuthShell({ title, subtitle, children, footer }: AuthShellProps) {
   return (
     <main className="grid min-h-full place-items-center bg-bg px-4 py-10">
       <div className="w-full max-w-sm space-y-5">
@@ -22,7 +21,6 @@ export function AuthShell({ title, subtitle, env, children, footer }: AuthShellP
         {children}
         <div className="space-y-2 text-center text-xs text-fg-muted">
           {footer}
-          <p className={cn("font-mono text-[10px]", env === "production" ? "text-danger" : "text-accent")}>{env === "production" ? "PRODUCTION" : "DEV"}</p>
         </div>
       </div>
     </main>

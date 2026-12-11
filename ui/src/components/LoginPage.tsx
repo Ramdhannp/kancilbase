@@ -5,6 +5,8 @@ import { Input } from "@/components/ui/input";
 import { authWithPassword, DEMO_CREDENTIALS, LOGIN_MAX_FAILS, remainingAttempts, type AdminSession, type AuthError } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { OAuthButtons } from "@/components/OAuthButtons";
+import { fetchAccountMethods } from "@/lib/accountAuth";
+import { useQuery } from "@/lib/useApi";
 import { callbackErrorMessage, type OAuthError } from "@/lib/oauth";
 
 interface LoginPageProps {
@@ -29,6 +31,8 @@ export function LoginPage({ env, onLogin, reason, returnTo, onSimulateFresh }: L
   const [capsLock, setCapsLock] = useState(false);
   const [lockedUntil, setLockedUntil] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  // Tautan daftar hanya muncul bila rule create collection `users` mengizinkan pendaftaran publik.
+  const methods = useQuery((signal) => fetchAccountMethods("users", signal), []);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
 
@@ -215,17 +219,19 @@ export function LoginPage({ env, onLogin, reason, returnTo, onSimulateFresh }: L
 
         <div className="space-y-2 text-center text-xs text-fg-muted">
           <p>
-            <a href="#/auth/forgot" className="font-medium text-primary underline underline-offset-2">
+            <a href="#/auth/forgot?collection=_superusers" className="font-medium text-primary underline underline-offset-2">
               Lupa password?
             </a>{" "}
             Atau buat ulang lewat CLI di server: <code className="rounded-sm bg-surface-muted px-1 py-0.5 font-mono text-fg">kancil superuser create</code>
           </p>
-          <p>
-            Pengguna aplikasi?{" "}
-            <a href="#/auth/register" className="font-medium text-primary underline underline-offset-2">
-              Daftar akun
-            </a>
-          </p>
+          {methods.data?.signupOpen && (
+            <p>
+              Pengguna aplikasi?{" "}
+              <a href="#/auth/register" className="font-medium text-primary underline underline-offset-2">
+                Daftar akun
+              </a>
+            </p>
+          )}
           {env === "dev" && (
             <p className="rounded-md border border-dashed border-border px-3 py-2">
               Data tiruan: <span className="font-mono text-fg">{DEMO_CREDENTIALS.email}</span> / <span className="font-mono text-fg">{DEMO_CREDENTIALS.password}</span>

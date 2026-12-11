@@ -322,11 +322,11 @@ export default function App() {
   }
 
   if (authRoute) {
-    const env = schemaSettings.env;
-    if (authRoute.view === "register") return <RegisterPage env={env} />;
-    if (authRoute.view === "forgot") return <ForgotPasswordPage env={env} initialEmail={authRoute.email} />;
-    if (authRoute.view === "reset") return <ResetPasswordPage env={env} token={authRoute.token} />;
-    return <VerifyEmailPage env={env} token={authRoute.token} initialEmail={authRoute.email} />;
+    const { collection } = authRoute;
+    if (authRoute.view === "register") return <RegisterPage collection={collection} />;
+    if (authRoute.view === "forgot") return <ForgotPasswordPage collection={collection} initialEmail={authRoute.email} />;
+    if (authRoute.view === "reset") return <ResetPasswordPage collection={collection} token={authRoute.token} />;
+    return <VerifyEmailPage collection={collection} token={authRoute.token} initialEmail={authRoute.email} />;
   }
 
   // Semua halaman admin butuh sesi superuser; hash tujuan dipertahankan sampai login berhasil.

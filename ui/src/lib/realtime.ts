@@ -1,5 +1,19 @@
 // Logika klien Realtime: batas topik, feed tanpa duplikat, dan status koneksi SSE admin UI.
-import type { RealtimeAction, RealtimeEvent } from "@/data/realtime";
+export type RealtimeAction = "create" | "update" | "delete";
+
+export interface RealtimeEvent {
+  /** Id baris _realtime_outbox (id event SSE). */
+  outboxId: number;
+  at: string;
+  collection: string;
+  recordId: string;
+  action: RealtimeAction;
+  /** Snapshot dari outbox (field hidden sudah disaring server); untuk delete: isi terakhir sebelum dihapus. */
+  data: Record<string, unknown>;
+  /** Diterima setelah koneksi pulih: dikirim ulang lewat Last-Event-ID, atau diambil lewat polling. */
+  via?: "replay" | "polling";
+}
+
 
 /** Collection dari topik "posts" atau "posts/<id>". */
 export function topicCollection(topic: string): string {
@@ -157,7 +171,6 @@ export function recordPreview(data: Record<string, unknown>, max = 3): string {
 
 // ---- Penyaringan tampilan sesuai akses ----
 
-/** Konteks auth koneksi → subscriber untuk evaluasi rule (record auth tiruan cukup berisi id). */
 // ---- Status koneksi SSE admin UI (putus & sambung ulang) ----
 
 export type SseStatus = "idle" | "connecting" | "connected" | "reconnecting" | "polling";

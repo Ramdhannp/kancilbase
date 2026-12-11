@@ -35,13 +35,13 @@ terbanyak dipakai membaca dan mengetik.
    `users = @public`), dan list publik tidak butuh token.
 4. **"Admin UI terbuka sendiri"** tidak sesuai (browser tidak dibuka otomatis). Diganti menjadi
    "Buka admin UI" dengan alamat yang dicetak saat start.
+5. **Admin UI memakai data tiruan.** Sebelumnya halaman dibangun di atas `ui/src/data/*` dan
+   `ui/src/lib/*` tiruan, jadi instalasi baru menampilkan login tiruan dan perubahan dari UI tidak
+   sampai ke database. Plan 3 Fase C menyambungkan semua halaman ke `/api/admin/*`,
+   `/api/collections/*`, `/api/files`, dan `/api/realtime`, menghapus modul tiruan, menambah
+   pemeriksaan bundle (`npm run check:nomock`), dan tes e2e Playwright terhadap binary nyata
+   (`ui/e2e/`, job `e2e` di workflow UI). Langkah 4–6 panduan kini bisa dilakukan dari UI.
 
 ## Temuan terbuka
 
-- **Admin UI masih memakai data tiruan.** Halaman (login, setup, collections, rules, migrasi,
-  hooks) dibangun frontend-first di atas `ui/src/lib/*` dan `ui/src/data/*` yang belum
-  memanggil API server. Akibatnya instalasi baru menampilkan halaman login tiruan, bukan halaman
-  setup, dan perubahan dari UI tidak sampai ke database. Langkah 4–6 panduan saat ini hanya
-  bisa dilakukan lewat API/CLI. Perlu task lanjutan: sambungkan lapisan data UI ke endpoint
-  `/api/admin/*` dan `/api/collections/*`.
 - `docker compose up` perlu diuji di mesin dengan Docker (build image tiga tahap + compose).

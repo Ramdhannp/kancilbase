@@ -97,7 +97,7 @@ function FieldForm({ mode, collection, collections, env, onCancel, onDone }: Fie
   const ids = { name: useId(), nameErr: useId(), rel: useId(), opts: useId(), size: useId(), mime: useId(), maxFiles: useId(), confirm: useId() };
 
   const trimmed = name.trim();
-  const recordCount = collection.recordCount ?? collection.records.length;
+  const recordCount = collection.recordCount ?? 0;
   const relationTargets = collections.filter((c) => !c.isSystem);
   const canChangeType = isEdit && fieldTypes.some((t) => t.type !== before.type && canConvert(before.type, t.type));
 

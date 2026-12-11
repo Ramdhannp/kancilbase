@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, ArrowRight, Globe, History, Lock, LogIn, Menu, Search, ShieldCheck, type LucideIcon } from "lucide-react";
 import type { Collection, RuleLogEntry, RuleOperation } from "@/data/types";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { ruleAccess, type Access } from "@/lib/api";
 import { lockStatus, publicAccess } from "@/lib/lock";
@@ -84,9 +83,6 @@ export function RulesPage({ collections, logs, view, historyCollection, onRestor
         </button>
         <ShieldCheck className="size-5 text-fg-muted" aria-hidden="true" />
         <h1 className="text-xl font-semibold">Aturan Akses</h1>
-        <Badge tone="accent" className="ml-1">
-          data tiruan
-        </Badge>
       </header>
       <nav aria-label="Bagian Aturan Akses" className="flex gap-1 border-b border-border bg-surface px-4">
         {(

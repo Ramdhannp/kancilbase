@@ -44,7 +44,6 @@ export interface Collection {
   fields: Field[];
   rules: Rules;
   isSystem: boolean;
-  records: CollectionRecord[];
   /** Jumlah record menurut server (`recordCount`); `records` baru dimuat halaman Records. */
   recordCount?: number;
 }

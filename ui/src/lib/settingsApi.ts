@@ -69,25 +69,3 @@ export interface LogSettings {
 export const fetchLogSettings = (signal?: AbortSignal) => api.get<LogSettings>("/api/admin/settings/logs", { signal });
 
 export const saveLogSettings = (retentionDays: number) => api.patch<LogSettings>("/api/admin/settings/logs", { retentionDays });
-
-export interface SchemaSettingsView {
-  env: string;
-  allowSchemaChanges: boolean;
-  allowSchemaChangesInProduction: boolean;
-  writeMigrationFiles: boolean;
-  migrationsDir: string;
-}
-
-export const fetchSchemaView = (signal?: AbortSignal) => api.get<SchemaSettingsView>("/api/admin/settings/schema", { signal });
-
-export interface StorageView {
-  driver: string;
-  maxSizeMB: number;
-  postgresMaxSizeMB: number;
-  s3: { endpoint: string; region: string; bucket: string; prefix: string; pathStyle: boolean; credentialsConfigured: boolean };
-  available: string[];
-  effectiveMB: number;
-  warnings: { code: string; message: string }[];
-}
-
-export const fetchStorageView = (signal?: AbortSignal) => api.get<StorageView>("/api/admin/settings/storage", { signal });

@@ -291,7 +291,7 @@ export default function App() {
     if (!target) return;
     try {
       const res = await saveRules(target.id, { [entry.op]: entry.before }, "Memulihkan rule dari riwayat perubahan");
-      setCollections((cs) => cs.map((c) => (c.id === target.id ? { ...res.collection, records: c.records, recordCount: c.recordCount } : c)));
+      setCollections((cs) => cs.map((c) => (c.id === target.id ? { ...res.collection, recordCount: c.recordCount } : c)));
       setNotice(`Rule ${entry.op} ${target.name} dipulihkan.`);
       reloadRuleLogs();
     } catch (e) {
@@ -526,7 +526,15 @@ export default function App() {
       ) : page === "admins" ? (
         <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => clearSession("revoked")} />
       ) : page === "settings" ? (
-        <SettingsPage tab={settingsTab} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
+        <SettingsPage
+          tab={settingsTab}
+          schemaSettings={schemaSettings}
+          onSchemaSettingsChange={setSchemaSettings}
+          onSchemaChanged={() => {
+            loadCollections();
+            startupQ.reload();
+          }}
+          onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "logs" ? (
         <LogsPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "users" ? (
@@ -583,7 +591,7 @@ export default function App() {
               >
                 {collections.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({c.recordCount ?? c.records.length})
+                    {c.name} ({c.recordCount ?? 0})
                   </option>
                 ))}
               </select>
@@ -621,7 +629,7 @@ export default function App() {
             <PublicBadge collection={selected} onClick={() => setTab("rules")} />
                 <span className="text-xs text-fg-muted">
                   <span className="font-mono">{selected.fields.length}</span> field ·{" "}
-                  <span className="font-mono">{selected.recordCount ?? selected.records.length}</span> record
+                  <span className="font-mono">{selected.recordCount ?? 0}</span> record
                 </span>
                 <Button
                   className="ml-auto"
@@ -710,7 +718,7 @@ export default function App() {
                 logs={ruleLogs.filter((l) => l.collectionId === selected.id)}
                 env={schemaSettings.env}
                 onSaved={(c) => {
-                  setCollections((cs) => cs.map((x) => (x.id === c.id ? { ...c, records: x.records, recordCount: x.recordCount } : x)));
+                  setCollections((cs) => cs.map((x) => (x.id === c.id ? { ...c, recordCount: x.recordCount } : x)));
                   reloadRuleLogs();
                 }}
                 onNotice={setNotice}

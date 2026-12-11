@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Copy, History, RotateCcw, Shuffle, Trash2, X } from "lucide-react";
+import { Copy, History, Trash2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { recordPreview, type FeedLogEntry, type FeedOutcome, type FeedState } from "@/lib/realtime";
@@ -27,13 +27,11 @@ function fmtTime(iso: string) {
 interface LiveFeedProps {
   connectedId: string | null;
   feed: FeedState;
-  onReplay: () => void;
-  onLate: () => void;
   onReset: () => void;
   onDismiss: (key?: string) => void;
 }
 
-export function LiveFeed({ connectedId, feed, onReplay, onLate, onReset, onDismiss }: LiveFeedProps) {
+export function LiveFeed({ connectedId, feed, onReset, onDismiss }: LiveFeedProps) {
   const freshKey = feed.log.find((l) => l.outcome === "applied")?.key;
   const [showDeleted, setShowDeleted] = useState(true);
   const live = feed.items.filter((i) => !i.deleted);
@@ -49,10 +47,10 @@ export function LiveFeed({ connectedId, feed, onReplay, onLate, onReset, onDismi
         <span className="text-xs text-fg-muted">
           {connectedId ? (
             <>
-              Data seperti yang dilihat aplikasi di koneksi <span className="font-mono">{connectedId}</span>
+              Data seperti yang dilihat klien di koneksi <span className="font-mono">{connectedId}</span>
             </>
           ) : (
-            "Hubungkan koneksi uji di panel langganan untuk melihat feed."
+            "Hubungkan langganan di panel di atas untuk melihat feed."
           )}
         </span>
         <span className="ml-auto font-mono text-xs text-fg-muted" title="Dikirim sebagai header Last-Event-ID saat EventSource menyambung ulang">
@@ -71,14 +69,6 @@ export function LiveFeed({ connectedId, feed, onReplay, onLate, onReset, onDismi
           {feed.counts.stale} usang dilewati
         </Badge>
         <div className="ml-auto flex flex-wrap gap-1.5">
-          <Button size="sm" onClick={onReplay} disabled={!connectedId || feed.received.length === 0} title="Server mengirim ulang event setelah Last-Event-ID yang belum di-ack; sebagian sudah diterima">
-            <RotateCcw aria-hidden="true" />
-            Simulasi reconnect
-          </Button>
-          <Button size="sm" onClick={onLate} disabled={!connectedId || feed.items.length === 0} title="Event lama dari instance lain tiba setelah event yang lebih baru">
-            <Shuffle aria-hidden="true" />
-            Event terlambat
-          </Button>
           <Button size="sm" variant="ghost" onClick={onReset} disabled={feed.log.length === 0}>
             <Trash2 aria-hidden="true" />
             Kosongkan
@@ -107,7 +97,7 @@ export function LiveFeed({ connectedId, feed, onReplay, onLate, onReset, onDismi
           </div>
           {items.length === 0 ? (
             <p className="px-3 py-8 text-center text-xs text-fg-muted">
-              {connectedId ? "Menunggu event… Record muncul di sini saat dibuat atau diubah; record yang dihapus tetap tampil dengan data terakhirnya." : "Belum tersambung."}
+              {connectedId !== null ? "Menunggu event… Record muncul di sini saat dibuat atau diubah; record yang dihapus tetap tampil dengan data terakhirnya." : "Belum tersambung."}
             </p>
           ) : (
             <ul className="max-h-80 overflow-auto">

@@ -239,6 +239,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("DELETE /api/admin/superusers/{id}", s.deleteSuperuser)
 	admin.HandleFunc("GET /api/admin/sessions", s.adminListSessions)
 	admin.HandleFunc("DELETE /api/admin/sessions/{id}", s.adminRevokeSession)
+	admin.HandleFunc("GET /api/admin/files", s.adminListFiles)
 	admin.HandleFunc("GET /api/admin/overview", s.overview)
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
 	admin.HandleFunc("GET /api/admin/plugins", s.listPlugins)

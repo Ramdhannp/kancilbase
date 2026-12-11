@@ -16,6 +16,13 @@ func TestRealtimeDeleteMatchesLastRESTRecord(t *testing.T) {
 	e.setRule("posts", "view", "@public")
 	startRealtime(e)
 
+	// Broker menyalurkan outbox secara asinkron (LISTEN/NOTIFY). Langganan ke record baru bisa kalah
+	// balapan dengan penyaluran event create-nya sendiri, sehingga event pertama yang diterima adalah
+	// create. Pagar: satu langganan koleksi yang sudah aktif sebelum record dibuat; begitu ia menerima
+	// create, broker pasti sudah selesai memilih penerima event itu dan langganan record di bawah
+	// tidak akan ikut menerimanya.
+	barrier := e.sse("posts", nil)
+
 	code, created := e.do("POST", "/api/collections/posts/records", map[string]any{
 		"title": "Lengkap", "status": "published", "views": 12.5, "featured": true,
 		"meta": map[string]any{"tags": []any{"a", "b"}, "n": 1}, "published_at": "2026-03-04T05:06:07.123456Z",
@@ -26,6 +33,9 @@ func TestRealtimeDeleteMatchesLastRESTRecord(t *testing.T) {
 	}
 	id := created["id"].(string)
 	path := "/api/collections/posts/records/" + id
+	if ev := barrier.next(); ev.Data["action"] != "create" || ev.Data["record"].(map[string]any)["id"] != id {
+		t.Fatalf("event create untuk pagar: %+v", ev)
+	}
 	c := e.sse("posts/"+id, nil)
 
 	if code, b := e.do("PATCH", path, map[string]any{"views": 13, "secret": "baru"}); code != 200 {

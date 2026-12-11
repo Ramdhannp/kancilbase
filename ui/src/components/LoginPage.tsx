@@ -5,6 +5,8 @@ import { Input } from "@/components/ui/input";
 import { authWithPassword, type AdminSession, type AuthError, type OAuthError } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { OAuthButtons } from "@/components/OAuthButtons";
+import { fetchAccountMethods } from "@/lib/accountAuth";
+import { useQuery } from "@/lib/useApi";
 
 interface LoginPageProps {
   onLogin: (session: AdminSession) => void;
@@ -26,6 +28,8 @@ export function LoginPage({ onLogin, reason, returnTo, oauthError: initialOauthE
   const [capsLock, setCapsLock] = useState(false);
   const [lockedUntil, setLockedUntil] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  // Tautan daftar hanya muncul bila rule create collection `users` mengizinkan pendaftaran publik.
+  const methods = useQuery((signal) => fetchAccountMethods("users", signal), []);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
 
@@ -205,17 +209,19 @@ export function LoginPage({ onLogin, reason, returnTo, oauthError: initialOauthE
 
         <div className="space-y-2 text-center text-xs text-fg-muted">
           <p>
-            <a href="#/auth/forgot" className="font-medium text-primary underline underline-offset-2">
+            <a href="#/auth/forgot?collection=_superusers" className="font-medium text-primary underline underline-offset-2">
               Lupa password?
             </a>{" "}
             Atau buat ulang lewat CLI di server: <code className="rounded-sm bg-surface-muted px-1 py-0.5 font-mono text-fg">kancil superuser create</code>
           </p>
-          <p>
-            Pengguna aplikasi?{" "}
-            <a href="#/auth/register" className="font-medium text-primary underline underline-offset-2">
-              Daftar akun
-            </a>
-          </p>
+          {methods.data?.signupOpen && (
+            <p>
+              Pengguna aplikasi?{" "}
+              <a href="#/auth/register" className="font-medium text-primary underline underline-offset-2">
+                Daftar akun
+              </a>
+            </p>
+          )}
         </div>
       </div>
     </main>

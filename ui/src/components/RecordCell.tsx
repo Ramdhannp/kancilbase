@@ -1,3 +1,4 @@
+import { Paperclip } from "lucide-react";
 import type { Field, RecordValue } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
 
@@ -44,6 +45,15 @@ export function RecordCell({ field, value }: { field: Field; value: RecordValue 
           {shortId(String(value))}
         </span>
       );
+    case "file": {
+      const ids = Array.isArray(value) ? (value as unknown as string[]) : [String(value)];
+      return (
+        <span className="inline-flex items-center gap-1 font-mono text-xs text-fg-muted" title={ids.join(", ")}>
+          <Paperclip className="size-3" aria-hidden="true" />
+          {ids.length > 1 ? `${ids.length} berkas` : shortId(ids[0])}
+        </span>
+      );
+    }
     case "select":
       return <Badge tone={selectTone[String(value)] ?? "info"}>{String(value)}</Badge>;
     case "json":

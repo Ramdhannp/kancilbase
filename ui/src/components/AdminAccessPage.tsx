@@ -1,12 +1,15 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { AlertTriangle, ChevronDown, Loader2, LogOut, Menu, Monitor, Plus, ShieldAlert, Smartphone, Trash2, UserCog } from "lucide-react";
+import { useId, useRef, useState, type FormEvent } from "react";
+import { AlertTriangle, ChevronDown, KeyRound, Loader2, LogOut, Menu, Monitor, Plus, RefreshCw, ShieldAlert, Smartphone, Trash2, UserCog } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { PasswordMeter } from "@/components/PasswordMeter";
-import { addAdmin, ADMINS_EVENT, ensureCurrentSession, listAdmins, listSessions, relativeTime, removeAdmin, revokeSessions, type AdminAccount, type AdminFields } from "@/lib/adminAccess";
+import { addAdmin, describeDevice, listAdmins, listSessions, relativeTime, removeAdmin, revokeSessions, updateMe, type AdminAccount, type AdminFields } from "@/lib/adminAccess";
 import { checkPassword, type AdminSession } from "@/lib/auth";
+import { isApiError } from "@/lib/http";
+import { getSession, setSession } from "@/lib/sessionStore";
+import { useQuery } from "@/lib/useApi";
 
 interface AdminAccessPageProps {
   session: AdminSession;
@@ -20,28 +23,15 @@ interface AdminAccessPageProps {
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" });
 
 export function AdminAccessPage({ session, env, onOpenMenu, onNotice, onSelfRemoved }: AdminAccessPageProps) {
-  const [version, setVersion] = useState(0);
+  const adminsQ = useQuery((signal) => listAdmins(signal), []);
   const [openId, setOpenId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<AdminAccount | null>(null);
+  const [editingMe, setEditingMe] = useState(false);
 
-  // Sesi browser ini sudah tercatat sebelum render pertama (tanpa kedipan jumlah sesi).
-  useState(() => ensureCurrentSession(session));
-  useEffect(() => ensureCurrentSession(session), [session]);
-  // Daftar dibaca ulang saat berubah di tab lain atau dari dialog.
-  useEffect(() => {
-    const bump = () => setVersion((v) => v + 1);
-    window.addEventListener(ADMINS_EVENT, bump);
-    window.addEventListener("storage", bump);
-    return () => {
-      window.removeEventListener(ADMINS_EVENT, bump);
-      window.removeEventListener("storage", bump);
-    };
-  }, []);
-
-  void version;
-  const admins = listAdmins();
+  const admins = adminsQ.data ?? [];
   const onlyOne = admins.length <= 1;
+  const me = admins.find((a) => a.current);
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -69,27 +59,48 @@ export function AdminAccessPage({ session, env, onOpenMenu, onNotice, onSelfRemo
             </span>
           </p>
 
-          <section aria-labelledby="admins-title" className="rounded-lg border border-border bg-surface">
-            <h2 id="admins-title" className="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-semibold">
-              <UserCog className="size-4 text-primary" aria-hidden="true" />
-              Superuser <span className="font-mono text-xs font-normal text-fg-muted">{admins.length}</span>
-            </h2>
-            <ul className="divide-y divide-border">
-              {admins.map((a) => (
-                <AdminRow
-                  key={a.id}
-                  account={a}
-                  self={a.email === session.record.email}
-                  open={openId === a.id}
-                  onToggle={() => setOpenId(openId === a.id ? null : a.id)}
-                  session={session}
-                  onRemove={() => setRemoving(a)}
-                  onNotice={onNotice}
-                  onChanged={() => setVersion((v) => v + 1)}
-                />
-              ))}
-            </ul>
+          <section aria-labelledby="me-title" className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface px-4 py-3">
+            <div className="min-w-0 flex-1 basis-56">
+              <h2 id="me-title" className="text-sm font-semibold">
+                Akun saya
+              </h2>
+              <p className="break-all text-xs text-fg-muted">{session.record.email}</p>
+            </div>
+            <Button onClick={() => setEditingMe(true)}>
+              <KeyRound aria-hidden="true" />
+              Ubah email atau password
+            </Button>
           </section>
+
+          {adminsQ.error && !adminsQ.data ? (
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger" role="alert">
+              <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="flex-1">Daftar superuser tidak bisa dimuat: {adminsQ.error.message}</span>
+              <Button size="sm" onClick={adminsQ.reload}>
+                <RefreshCw aria-hidden="true" />
+                Coba lagi
+              </Button>
+            </div>
+          ) : (
+            <section aria-labelledby="admins-title" className="rounded-lg border border-border bg-surface">
+              <h2 id="admins-title" className="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-semibold">
+                <UserCog className="size-4 text-primary" aria-hidden="true" />
+                Superuser <span className="font-mono text-xs font-normal text-fg-muted">{adminsQ.data ? admins.length : "…"}</span>
+              </h2>
+              {!adminsQ.data ? (
+                <p className="flex items-center gap-2 px-4 py-4 text-xs text-fg-muted" role="status">
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  Memuat superuser…
+                </p>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {admins.map((a) => (
+                    <AdminRow key={a.id} account={a} open={openId === a.id} onToggle={() => setOpenId(openId === a.id ? null : a.id)} onRemove={() => setRemoving(a)} onNotice={onNotice} />
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
           {env === "production" && <p className="text-xs text-fg-muted">Setiap perubahan di sini tercatat di log audit server.</p>}
         </div>
       </div>
@@ -99,53 +110,60 @@ export function AdminAccessPage({ session, env, onOpenMenu, onNotice, onSelfRemo
         onClose={() => setAdding(false)}
         onAdded={(email) => {
           setAdding(false);
-          setVersion((v) => v + 1);
+          adminsQ.reload();
           onNotice(`${email} sekarang superuser.`);
         }}
       />
       <RemoveAdminDialog
         account={removing}
-        self={removing?.email === session.record.email}
+        self={!!removing?.current}
         onlyOne={onlyOne}
         onClose={() => setRemoving(null)}
         onRemoved={(email, self) => {
           setRemoving(null);
-          setVersion((v) => v + 1);
           if (self) onSelfRemoved();
-          else onNotice(`${email} dihapus dari superuser.`);
+          else {
+            adminsQ.reload();
+            onNotice(`${email} dihapus dari superuser.`);
+          }
+        }}
+      />
+      <AccountDialog
+        open={editingMe}
+        currentEmail={me?.email ?? session.record.email}
+        onClose={() => setEditingMe(false)}
+        onDone={(msg) => {
+          setEditingMe(false);
+          adminsQ.reload();
+          onNotice(msg);
         }}
       />
     </main>
   );
 }
 
-function AdminRow({
-  account,
-  self,
-  open,
-  onToggle,
-  session,
-  onRemove,
-  onNotice,
-  onChanged,
-}: {
-  account: AdminAccount;
-  self: boolean;
-  open: boolean;
-  onToggle: () => void;
-  session: AdminSession;
-  onRemove: () => void;
-  onNotice: (m: string) => void;
-  onChanged: () => void;
-}) {
+function AdminRow({ account, open, onToggle, onRemove, onNotice }: { account: AdminAccount; open: boolean; onToggle: () => void; onRemove: () => void; onNotice: (m: string) => void }) {
   const panelId = useId();
-  const sessions = listSessions(account.email);
-  const others = sessions.filter((s) => s.id !== session.refreshToken).length;
+  const self = account.current;
+  const sessionsQ = useQuery((signal) => listSessions(account.id, signal), [account.id], { enabled: open });
+  const sessions = sessionsQ.data ?? [];
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const revocable = sessions.filter((s) => !s.current);
 
-  function revoke(id?: string) {
-    const n = revokeSessions(account.email, id ? { id } : self ? { keepId: session.refreshToken } : {});
-    onChanged();
-    onNotice(n === 1 ? "1 sesi dikeluarkan." : `${n} sesi dikeluarkan.`);
+  async function revoke(ids: string[]) {
+    if (busy || ids.length === 0) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      const n = await revokeSessions(ids);
+      onNotice(n === 1 ? "1 sesi dikeluarkan." : `${n} sesi dikeluarkan.`);
+    } catch (e) {
+      setFailure(e instanceof Error ? e.message : "Sesi tidak bisa dikeluarkan.");
+    } finally {
+      setBusy(false);
+      sessionsQ.reload();
+    }
   }
 
   return (
@@ -161,7 +179,7 @@ function AdminRow({
           </p>
         </div>
         <Button variant="ghost" onClick={onToggle} aria-expanded={open} aria-controls={panelId}>
-          {sessions.length} sesi aktif
+          {open && sessionsQ.data ? `${sessions.length} sesi aktif` : "Sesi aktif"}
           <ChevronDown className={open ? "rotate-180 transition-transform" : "transition-transform"} aria-hidden="true" />
         </Button>
         <Button size="icon" variant="ghost" onClick={onRemove} aria-label={`Hapus superuser ${account.email}`} title="Hapus superuser" className="hover:text-danger">
@@ -170,27 +188,39 @@ function AdminRow({
       </div>
       {open && (
         <div id={panelId} className="space-y-2 border-t border-border bg-surface-muted/50 px-4 py-3">
-          {sessions.length === 0 ? (
+          {sessionsQ.error && !sessionsQ.data ? (
+            <p className="flex flex-wrap items-center gap-2 text-xs text-danger" role="alert">
+              Sesi tidak bisa dimuat: {sessionsQ.error.message}
+              <Button size="sm" onClick={sessionsQ.reload}>
+                Coba lagi
+              </Button>
+            </p>
+          ) : !sessionsQ.data ? (
+            <p className="flex items-center gap-2 text-xs text-fg-muted" role="status">
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              Memuat sesi…
+            </p>
+          ) : sessions.length === 0 ? (
             <p className="text-xs text-fg-muted">Tidak ada sesi aktif.</p>
           ) : (
             <ul className="space-y-1.5">
               {sessions.map((s) => {
-                const current = self && s.id === session.refreshToken;
-                const Icon = /iphone|android/i.test(s.device) ? Smartphone : Monitor;
+                const device = describeDevice(s.userAgent);
+                const Icon = /iOS|Android/.test(device) ? Smartphone : Monitor;
                 return (
                   <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border bg-surface px-3 py-2">
                     <Icon className="size-4 shrink-0 text-fg-muted" aria-hidden="true" />
                     <div className="min-w-0 flex-1 basis-40">
                       <p className="flex flex-wrap items-center gap-2 text-[13px] font-medium">
-                        {s.device}
-                        {current && <Badge tone="info">Perangkat ini</Badge>}
+                        {device}
+                        {s.current && <Badge tone="info">Perangkat ini</Badge>}
                       </p>
                       <p className="text-xs text-fg-muted">
-                        <span className="font-mono">{s.ip}</span> · aktif {relativeTime(s.lastActiveAt)} · masuk {relativeTime(s.createdAt)}
+                        <span className="font-mono">{s.ip || "—"}</span> · aktif {relativeTime(s.lastActiveAt)} · masuk {relativeTime(s.createdAt)}
                       </p>
                     </div>
-                    {!current && (
-                      <Button size="sm" onClick={() => revoke(s.id)} aria-label={`Keluarkan sesi ${s.device} milik ${account.email}`}>
+                    {!s.current && (
+                      <Button size="sm" onClick={() => void revoke([s.id])} disabled={busy} aria-label={`Keluarkan sesi ${device} milik ${account.email}`}>
                         <LogOut aria-hidden="true" />
                         Keluarkan
                       </Button>
@@ -200,12 +230,17 @@ function AdminRow({
               })}
             </ul>
           )}
-          {(self ? others > 0 : sessions.length > 0) && (
-            <Button size="sm" variant="outline" onClick={() => revoke()}>
+          {failure && (
+            <p className="text-xs text-danger" role="alert">
+              {failure}
+            </p>
+          )}
+          {revocable.length > 1 || (revocable.length === 1 && !self) ? (
+            <Button size="sm" variant="outline" onClick={() => void revoke(revocable.map((s) => s.id))} disabled={busy}>
               <LogOut aria-hidden="true" />
               {self ? "Keluarkan semua sesi lain" : "Keluarkan semua sesi"}
             </Button>
-          )}
+          ) : null}
         </div>
       )}
     </li>
@@ -337,10 +372,16 @@ function RemoveAdminForm({ account, self, onlyOne, onCancel, onRemoved }: { acco
     e.preventDefault();
     if (!canDelete) return;
     setBusy(true);
-    const res = await removeAdmin(account.id);
-    setBusy(false);
-    if (res.ok) onRemoved(res.email, self);
-    else setError(res.error.message);
+    setError("");
+    try {
+      const res = await removeAdmin(account.id);
+      if (res.ok) onRemoved(account.email, self);
+      else setError(res.error.message);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Superuser tidak bisa dihapus.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -377,6 +418,124 @@ function RemoveAdminForm({ account, self, onlyOne, onCancel, onRemoved }: { acco
         <Button type="submit" variant="danger" disabled={!canDelete}>
           {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
           {busy ? "Menghapus…" : "Hapus superuser"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+function AccountDialog({ open, currentEmail, onClose, onDone }: { open: boolean; currentEmail: string; onClose: () => void; onDone: (message: string) => void }) {
+  return (
+    <Dialog open={open} onClose={onClose} labelledBy="account-title" className="max-w-md">
+      {open && <AccountForm currentEmail={currentEmail} onCancel={onClose} onDone={onDone} />}
+    </Dialog>
+  );
+}
+
+type MeFields = Partial<Record<"currentPassword" | "email" | "newPassword" | "newPasswordConfirm", string>>;
+
+function AccountForm({ currentEmail, onCancel, onDone }: { currentEmail: string; onCancel: () => void; onDone: (message: string) => void }) {
+  const id = useId();
+  const [current, setCurrent] = useState("");
+  const [email, setEmail] = useState(currentEmail);
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [fields, setFields] = useState<MeFields>({});
+  const [formError, setFormError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const check = checkPassword(password, email);
+  const emailChanged = email.trim().toLowerCase() !== currentEmail;
+  const dirty = emailChanged || password !== "";
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !dirty) return;
+    const local: MeFields = {};
+    if (!current) local.currentPassword = "Password saat ini wajib diisi.";
+    if (password && check.issues.length) local.newPassword = check.issues[0];
+    if (password && password !== confirm) local.newPasswordConfirm = "Konfirmasi password tidak sama.";
+    if (Object.keys(local).length) {
+      setFields(local);
+      return;
+    }
+    setBusy(true);
+    setFields({});
+    setFormError("");
+    try {
+      const res = await updateMe({ currentPassword: current, ...(emailChanged ? { email } : {}), ...(password ? { newPassword: password, newPasswordConfirm: confirm } : {}) });
+      // Email baru ikut ke sesi tersimpan supaya menu akun langsung menampilkannya.
+      const cur = getSession();
+      if (res.changed.includes("email") && cur) setSession({ ...cur, record: { ...cur.record, email: res.record.email } }, cur.receivedAt);
+      onDone(
+        res.changed.length === 0
+          ? "Tidak ada yang berubah."
+          : `${res.changed.includes("email") && res.changed.includes("password") ? "Email dan password" : res.changed.includes("email") ? "Email" : "Password"} diperbarui${res.sessionsRevoked > 0 ? `; ${res.sessionsRevoked} sesi lain dikeluarkan` : ""}.`,
+      );
+    } catch (err) {
+      setBusy(false);
+      if (isApiError(err)) {
+        const fe = err.fieldErrors as MeFields;
+        if (Object.keys(fe).length) setFields(fe);
+        else setFormError(err.message);
+      } else setFormError("Tidak bisa menghubungi server. Periksa koneksi lalu coba lagi.");
+    }
+  }
+
+  const err = (f: keyof MeFields) =>
+    fields[f] ? (
+      <p id={`${id}-${f}-err`} role="alert" className="text-xs text-danger">
+        {fields[f]}
+      </p>
+    ) : null;
+
+  return (
+    <form onSubmit={submit} noValidate>
+      <DialogHeader id="account-title" title="Ubah akun saya" description="Password saat ini wajib untuk setiap perubahan. Ganti password mengeluarkan sesi di perangkat lain." onClose={onCancel} />
+      <DialogBody>
+        {formError && (
+          <div role="alert" className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
+            <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+            <p>{formError}</p>
+          </div>
+        )}
+        <div className="space-y-1.5">
+          <label htmlFor={`${id}-email`} className="text-[13px] font-medium">
+            Email
+          </label>
+          <Input id={`${id}-email`} type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} aria-invalid={!!fields.email} className="h-9" />
+          {err("email")}
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor={`${id}-new`} className="text-[13px] font-medium">
+            Password baru <span className="text-xs font-normal text-fg-muted">(kosongkan bila tidak diganti)</span>
+          </label>
+          <Input id={`${id}-new`} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} aria-invalid={!!fields.newPassword} aria-describedby={`${id}-pw-help`} className="h-9" />
+          {password ? <PasswordMeter id={`${id}-pw-help`} password={password} check={check} error={fields.newPassword} /> : err("newPassword")}
+        </div>
+        {password && (
+          <div className="space-y-1.5">
+            <label htmlFor={`${id}-confirm`} className="text-[13px] font-medium">
+              Ulangi password baru
+            </label>
+            <Input id={`${id}-confirm`} type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} aria-invalid={!!fields.newPasswordConfirm} className="h-9" />
+            {err("newPasswordConfirm")}
+          </div>
+        )}
+        <div className="space-y-1.5">
+          <label htmlFor={`${id}-current`} className="text-[13px] font-medium">
+            Password saat ini
+          </label>
+          <Input id={`${id}-current`} type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} aria-invalid={!!fields.currentPassword} className="h-9" />
+          {err("currentPassword")}
+        </div>
+      </DialogBody>
+      <DialogFooter>
+        <Button onClick={onCancel} disabled={busy}>
+          Batal
+        </Button>
+        <Button type="submit" variant="primary" disabled={busy || !dirty}>
+          {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
+          {busy ? "Menyimpan…" : "Simpan"}
         </Button>
       </DialogFooter>
     </form>

@@ -1,10 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from "react";
 import { AlertCircle, CheckCircle2, Globe, KeyRound, Loader2, RotateCcw, UploadCloud, X } from "lucide-react";
-import { uploadTargets, type StoredFile, type UploadTarget } from "@/data/files";
+import type { UploadTarget } from "@/data/files";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { formatSize } from "@/lib/files";
+import { uploadErrorMessage, uploadFile } from "@/lib/filesApi";
 import { validateSelection } from "@/lib/upload";
 import { cn } from "@/lib/utils";
 
@@ -22,44 +23,39 @@ interface Item {
 interface UploadDialogProps {
   open: boolean;
   onClose: () => void;
-  /** Berkas pending milik pengguna ini; dihitung ke kuota. */
-  pendingCount: number;
-  /** Kuota berkas belum dipasang per pengguna (pengaturan penyimpanan). */
-  pendingQuota: number;
-  uploader: string;
-  onUploaded: (files: StoredFile[]) => void;
+  /** Field bertipe file yang bisa dituju (dari skema collection). */
+  targets: UploadTarget[];
+  /** Dipanggil saat dialog ditutup dengan jumlah berkas yang berhasil diunggah. */
+  onUploaded: (count: number) => void;
 }
 
 const targetKey = (t: UploadTarget) => `${t.collection}.${t.field}`;
 const uid = () => Math.random().toString(36).slice(2, 10);
 
-/** Simulasi unggahan: nama berkas yang memuat "gagal" putus sekali (untuk mencoba tombol ulangi). */
-const FAIL_ONCE = /gagal/i;
-
-export function UploadDialog({ open, onClose, pendingCount, pendingQuota, uploader, onUploaded }: UploadDialogProps) {
+export function UploadDialog({ open, onClose, targets, onUploaded }: UploadDialogProps) {
   const titleId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
-  const [targetId, setTargetId] = useState(targetKey(uploadTargets[0]));
+  const [targetId, setTargetId] = useState(targets[0] ? targetKey(targets[0]) : "");
   const [items, setItems] = useState<Item[]>([]);
   const [phase, setPhase] = useState<Phase>("idle");
   const [dragging, setDragging] = useState(false);
-  const failedOnce = useRef(new Set<string>());
-  const timer = useRef<number | undefined>(undefined);
+  const abort = useRef<AbortController | null>(null);
 
-  const target = uploadTargets.find((t) => targetKey(t) === targetId) ?? uploadTargets[0];
-  const checks = useMemo(() => validateSelection(items.map((i) => ({ name: i.file.name, size: i.file.size, type: i.file.type })), target, pendingCount, pendingQuota), [items, target, pendingCount, pendingQuota]);
-  const valid = items.filter((_, i) => !checks[i].problem);
-  const invalidCount = items.length - valid.length;
+  const target = targets.find((t) => targetKey(t) === targetId) ?? targets[0];
+  const checks = useMemo(() => (target ? validateSelection(items.map((i) => ({ name: i.file.name, size: i.file.size, type: i.file.type })), target) : []), [items, target]);
+  const valid = items.filter((_, i) => !checks[i]?.problem && items[i].state !== "done");
+  const invalidCount = items.filter((_, i) => checks[i]?.problem).length;
 
   useEffect(() => {
     if (!open) {
-      window.clearInterval(timer.current);
+      abort.current?.abort();
       setItems([]);
       setPhase("idle");
-      failedOnce.current.clear();
-    }
-  }, [open]);
-  useEffect(() => () => window.clearInterval(timer.current), []);
+    } else if (!targets.some((t) => targetKey(t) === targetId) && targets[0]) setTargetId(targetKey(targets[0]));
+  }, [open, targets, targetId]);
+  useEffect(() => () => abort.current?.abort(), []);
+
+  if (!target) return null;
 
   function add(list: FileList | File[]) {
     const incoming = [...list].map((file) => ({ key: uid(), file, progress: 0, state: "queued" as const }));
@@ -73,54 +69,40 @@ export function UploadDialog({ open, onClose, pendingCount, pendingQuota, upload
     if (phase !== "uploading") add(e.dataTransfer.files);
   };
 
-  function start(only?: string[]) {
+  const patchItem = (key: string, patch: Partial<Item>) => setItems((cur) => cur.map((i) => (i.key === key ? { ...i, ...patch } : i)));
+
+  /** Unggah berurutan (satu per satu) supaya batas laju dan kuota server dihormati. */
+  async function start(only?: string[]) {
     const keys = new Set(only ?? valid.map((i) => i.key));
+    const queue = items.filter((i) => keys.has(i.key));
+    const ctrl = new AbortController();
+    abort.current = ctrl;
     setPhase("uploading");
-    setItems((cur) => cur.map((i) => (keys.has(i.key) ? { ...i, state: "uploading", progress: 0, error: undefined } : i)));
-    window.clearInterval(timer.current);
-    timer.current = window.setInterval(() => {
-      setItems((cur) => {
-        const next = cur.map((i) => {
-          if (i.state !== "uploading") return i;
-          const progress = Math.min(100, i.progress + 100 * Math.max(0.08, 250_000 / Math.max(i.file.size, 1)) * 0.5);
-          if (FAIL_ONCE.test(i.file.name) && !failedOnce.current.has(i.key) && progress >= 50) {
-            failedOnce.current.add(i.key);
-            return { ...i, state: "failed" as const, progress, error: "Koneksi terputus saat mengunggah." };
-          }
-          return progress >= 100 ? { ...i, state: "done" as const, progress: 100 } : { ...i, progress };
-        });
-        if (!next.some((i) => i.state === "uploading")) {
-          window.clearInterval(timer.current);
-          setPhase(next.some((i) => i.state === "failed") ? "failed" : "done");
-        }
-        return next;
-      });
-    }, 120);
+    setItems((cur) => cur.map((i) => (keys.has(i.key) ? { ...i, state: "queued", progress: 0, error: undefined } : i)));
+    let anyFailed = false;
+    for (const it of queue) {
+      if (ctrl.signal.aborted) return;
+      patchItem(it.key, { state: "uploading", progress: 0 });
+      try {
+        await uploadFile(target.collection, target.field, it.file, (pct) => patchItem(it.key, { progress: pct }), ctrl.signal);
+        patchItem(it.key, { state: "done", progress: 100 });
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        anyFailed = true;
+        patchItem(it.key, { state: "failed", error: uploadErrorMessage(e) });
+      }
+    }
+    setPhase(anyFailed ? "failed" : "done");
   }
 
   function cancel() {
-    window.clearInterval(timer.current);
+    abort.current?.abort();
     setItems((cur) => cur.map((i) => (i.state === "uploading" ? { ...i, state: "queued", progress: 0 } : i)));
     setPhase("idle");
   }
 
   function finish() {
-    const done = items.filter((i) => i.state === "done");
-    onUploaded(
-      done.map((i) => ({
-        id: `f_${uid()}`,
-        name: i.file.name,
-        mime: i.file.type || "application/octet-stream",
-        size: i.file.size,
-        driver: "local",
-        status: "pending",
-        collection: target.collection,
-        field: target.field,
-        public: target.public,
-        uploadedBy: uploader,
-        uploadedAt: new Date().toISOString(),
-      })),
-    );
+    onUploaded(items.filter((i) => i.state === "done").length);
     onClose();
   }
 
@@ -129,8 +111,8 @@ export function UploadDialog({ open, onClose, pendingCount, pendingQuota, upload
   const failed = items.filter((i) => i.state === "failed");
 
   return (
-    <Dialog open={open} onClose={busy ? () => cancel() : onClose} onCancel={(e) => busy && e.preventDefault()} labelledBy={titleId}>
-      <DialogHeader id={titleId} title="Unggah berkas" description="Berkas berstatus “belum dipasang” sampai record yang memuatnya disimpan." onClose={onClose} />
+    <Dialog open={open} onClose={busy ? () => cancel() : finish} onCancel={(e) => busy && e.preventDefault()} labelledBy={titleId}>
+      <DialogHeader id={titleId} title="Unggah berkas" description="Berkas berstatus “belum dipasang” sampai record yang memuatnya disimpan." onClose={busy ? cancel : finish} />
       <div className="max-h-[70dvh] space-y-4 overflow-auto px-5 py-4">
         <div>
           <label htmlFor="upload-target" className="mb-1 block text-xs font-medium text-fg-muted">
@@ -147,7 +129,7 @@ export function UploadDialog({ open, onClose, pendingCount, pendingQuota, upload
             }}
             className="h-9 w-full rounded-md border border-border bg-surface px-2 font-mono text-[13px] disabled:opacity-50"
           >
-            {uploadTargets.map((t) => (
+            {targets.map((t) => (
               <option key={targetKey(t)} value={targetKey(t)}>
                 {targetKey(t)}
               </option>
@@ -260,7 +242,7 @@ export function UploadDialog({ open, onClose, pendingCount, pendingQuota, upload
           </>
         ) : (
           <>
-            <Button variant="ghost" onClick={onClose}>
+            <Button variant="ghost" onClick={finish}>
               Tutup
             </Button>
             <Button variant="primary" disabled={valid.length === 0} onClick={() => start()}>

@@ -37,11 +37,46 @@ type fake struct {
 	last   map[string]any
 	auth   string
 	seq    atomic.Int32
+	// Konfirmasi GET /{id}: gets = jumlah panggilan; invs = invoice yang dibuat lewat POST;
+	// mirror = status callback terakhir yang dikirim tes (provider yang "setuju"); remote (bila
+	// diisi) memaksa status/kode balasan GET.
+	gets       atomic.Int32
+	invs       map[string]fakeInvoice
+	mirror     string
+	remote     string
+	remoteCode int
+}
+
+type fakeInvoice struct {
+	externalID string
+	amount     any
 }
 
 func newFake(t *testing.T) *fake {
 	f := &fake{status: 200}
+	f.invs = map[string]fakeInvoice{}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			f.gets.Add(1)
+			f.mu.Lock()
+			id := strings.TrimPrefix(r.URL.Path, "/")
+			inv, ok := f.invs[id]
+			status, code := f.remote, f.remoteCode
+			if status == "" {
+				status = f.mirror
+			}
+			f.mu.Unlock()
+			if code != 0 {
+				w.WriteHeader(code)
+				return
+			}
+			if !ok {
+				w.WriteHeader(404)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"id":%q,"external_id":%q,"status":%q,"amount":%v}`, id, inv.externalID, status, inv.amount)
+			return
+		}
 		f.calls.Add(1)
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -51,8 +86,12 @@ func newFake(t *testing.T) *fake {
 		st, body := f.status, f.body
 		f.mu.Unlock()
 		if body == "" {
+			n := f.seq.Add(1)
 			body = fmt.Sprintf(`{"id":"inv-%d","external_id":%q,"status":"PENDING","invoice_url":"https://checkout-staging.xendit.co/web/inv-%d","expiry_date":"2026-12-09T10:00:00.000Z"}`,
-				f.seq.Add(1), f.last["external_id"], f.seq.Load())
+				n, f.last["external_id"], n)
+			f.mu.Lock()
+			f.invs[fmt.Sprintf("inv-%d", n)] = fakeInvoice{externalID: fmt.Sprint(f.last["external_id"]), amount: f.last["amount"]}
+			f.mu.Unlock()
 		}
 		w.WriteHeader(st)
 		_, _ = w.Write([]byte(body))
@@ -62,10 +101,13 @@ func newFake(t *testing.T) *fake {
 }
 
 type env struct {
-	t    *testing.T
-	pool *pgxpool.Pool
-	reg  *plugins.Registry
-	fake *fake
+	t       *testing.T
+	pool    *pgxpool.Pool
+	reg     *plugins.Registry
+	fake    *fake
+	ip      string
+	prod    bool
+	records plugins.RecordAccess
 }
 
 func newEnv(t *testing.T, opts xendit.Options) *env {
@@ -85,6 +127,7 @@ func newEnv(t *testing.T, opts xendit.Options) *env {
 	reg.SetEnabled("xendit", true)
 	t.Setenv(plugins.EnvName("xendit", "secret_key"), secretKey)
 	t.Setenv(plugins.EnvName("xendit", "callback_token"), cbToken)
+	t.Setenv(plugins.EnvName("xendit", "amount_source"), "client") // tes memakai nominal klien (mode dev)
 	return &env{t: t, pool: pool, reg: reg, fake: f}
 }
 
@@ -97,6 +140,15 @@ func (e *env) call(path string, body any, header http.Header) (int, map[string]a
 	default:
 		raw, _ = json.Marshal(b)
 	}
+	if path == "callback" {
+		var peek struct {
+			Status string `json:"status"`
+		}
+		_ = json.Unmarshal(raw, &peek)
+		e.fake.mu.Lock()
+		e.fake.mirror = peek.Status
+		e.fake.mu.Unlock()
+	}
 	rt, params, found, allowed, _ := e.reg.Match("POST", "xendit", path)
 	if !found || !allowed {
 		e.t.Fatalf("route %s tidak ada", path)
@@ -104,7 +156,7 @@ func (e *env) call(path string, body any, header http.Header) (int, map[string]a
 	if header == nil {
 		header = http.Header{}
 	}
-	resp, err := e.reg.Serve(context.Background(), "xendit", rt, &plugins.Request{Method: "POST", Path: path, Params: params, Body: raw, Header: header, DB: e.pool})
+	resp, err := e.reg.Serve(context.Background(), "xendit", rt, &plugins.Request{Method: "POST", Path: path, Params: params, Body: raw, Header: header, DB: e.pool, Env: e.envName(), RemoteIP: e.ip, Records: e.records})
 	if err != nil {
 		var pe *plugins.Error
 		if errors.As(err, &pe) {
@@ -617,4 +669,12 @@ func TestMethodFallbackAndManifest(t *testing.T) {
 		routes[1].Path != "/api/plugins/xendit/invoice" || routes[1].Auth != plugins.AuthUser {
 		t.Fatalf("%+v %+v", m, routes)
 	}
+}
+
+// envName mode server yang dilaporkan ke plugin: dev, kecuali tes mengatur prod.
+func (e *env) envName() string {
+	if e.prod {
+		return "production"
+	}
+	return "dev"
 }

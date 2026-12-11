@@ -64,6 +64,9 @@ type Checkout struct {
 }
 
 // ParseCheckout membaca dan memvalidasi body checkout; maxAmount batas nominal penyedia (rupiah).
+// amount opsional di sini: dipakai hanya bila amount_source=client (Orders.Amount yang mewajibkannya);
+// pada amount_source=collection nilainya diabaikan karena nominal berasal dari server. Bila ada, tetap
+// harus bilangan bulat rupiah yang masuk akal.
 func ParseCheckout(body []byte, maxAmount int64) (*Checkout, error) {
 	var c Checkout
 	if err := DecodeStrict(body, &c); err != nil {
@@ -72,8 +75,8 @@ func ParseCheckout(body []byte, maxAmount int64) (*Checkout, error) {
 	if c.OrderID == "" || utf8.RuneCountInString(c.OrderID) > MaxOrderID || HasControl(c.OrderID) || strings.TrimSpace(c.OrderID) != c.OrderID {
 		return nil, BadRequest("order_id wajib diisi (maksimal 100 karakter, tanpa karakter kontrol).", "order_id")
 	}
-	if c.Amount == nil || *c.Amount <= 0 || *c.Amount > maxAmount {
-		return nil, BadRequest("amount wajib berupa bilangan bulat rupiah lebih dari 0 dan tidak melebihi batas penyedia.", "amount")
+	if c.Amount != nil && (*c.Amount <= 0 || *c.Amount > maxAmount) {
+		return nil, BadRequest("amount harus bilangan bulat rupiah lebih dari 0 dan tidak melebihi batas penyedia.", "amount")
 	}
 	if cu := c.Customer; cu != nil {
 		if utf8.RuneCountInString(cu.Name) > 100 || HasControl(cu.Name) {
@@ -113,20 +116,21 @@ func InsertTransaction(ctx context.Context, db records.DB, plugin, orderID strin
 type Locked struct {
 	Status      string
 	Amount      int64
+	OrderID     string
 	ProviderRef *string
 }
 
 // LockTransaction membaca dan mengunci (FOR UPDATE) baris milik plugin; notifikasi untuk satu
 // transaksi jadi berurutan. found=false bila id tidak ada atau milik plugin lain.
 func LockTransaction(ctx context.Context, db records.DB, plugin, id string) (l Locked, found bool, err error) {
-	rows, err := db.Query(ctx, `SELECT status, amount, provider_ref FROM _payment_transactions
+	rows, err := db.Query(ctx, `SELECT status, amount, order_id, provider_ref FROM _payment_transactions
 		WHERE id = $1::uuid AND plugin = $2 FOR UPDATE`, id, plugin)
 	if err != nil {
 		return l, false, err
 	}
 	defer rows.Close()
 	if rows.Next() {
-		if err := rows.Scan(&l.Status, &l.Amount, &l.ProviderRef); err != nil {
+		if err := rows.Scan(&l.Status, &l.Amount, &l.OrderID, &l.ProviderRef); err != nil {
 			return l, false, err
 		}
 		found = true

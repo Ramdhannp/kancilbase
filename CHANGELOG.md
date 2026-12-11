@@ -50,6 +50,7 @@ backend, admin UI tersambung ke API, benchmark, JS SDK, situs dokumentasi, dan p
 - Format respons error diseragamkan untuk 404/405, 413, body ganda, dan panic; respons membuang rahasia internal dan menambahkan header keamanan.
 
 - **Breaking:** rahasia plugin (Midtrans `server_key`, Xendit `secret_key` dan `callback_token`, OTP WhatsApp `api_key`) hanya dibaca dari variabel lingkungan `KANCIL_PLUGIN_<PLUGIN>_<KEY>`. Nilai rahasia lama yang tersimpan di `_plugins.config` dihapus otomatis saat server start (dengan peringatan log tanpa nilai); isi variabel lingkungannya sebelum upgrade agar plugin tetap aktif. Setelan non-rahasia diubah lewat `PATCH /api/admin/plugins/{name}/config` (P3-B14).
+- **Breaking:** checkout plugin pembayaran (Midtrans dan Xendit) tanpa setelan `amount_source` kini ditolak **503** `payment_not_configured`. Setel `amount_source=collection` (nominal dibaca server dari record pesanan lewat `order_collection` dan `order_amount_field`; untuk production) atau `amount_source=client` (hanya di `KANCIL_ENV=dev`). Callback juga dibatasi laju per IP klien dan Xendit memverifikasi ulang status invoice ke penyedia (P3-B13).
 
 ### Keamanan
 - Rahasia internal disaring dari respons dan log; batas laju login per IP.

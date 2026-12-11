@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
@@ -62,6 +63,7 @@ func (s *Server) pluginRoutes(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.Plugins.Serve(ctx, name, route, &plugins.Request{
 		Method: r.Method, Path: relPath, Params: params, Query: r.URL.Query(), Header: r.Header, Body: body,
 		Auth: s.authRecord(r), Superuser: s.superuser(r), DB: s.Pool,
+		RemoteIP: clientIP(r), Env: s.pluginEnv(), Records: pluginRecords{s: s, r: r},
 	})
 	if err != nil {
 		var pe *plugins.Error
@@ -69,6 +71,9 @@ func (s *Server) pluginRoutes(w http.ResponseWriter, r *http.Request) {
 			var data map[string]any
 			if pe.Data != nil {
 				data, _ = scrubSecrets(pe.Data).(map[string]any)
+			}
+			if pe.RetryAfter > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(pe.RetryAfter))
 			}
 			writeError(w, pe.Status, pe.Message, data)
 			return
@@ -117,4 +122,16 @@ func writePluginResponse(w http.ResponseWriter, resp *plugins.Response) {
 	default:
 		w.WriteHeader(status)
 	}
+}
+
+// pluginEnv mode lingkungan server yang diteruskan ke plugin. Tidak diketahui = "" (plugin
+// memperlakukannya seperti production), bukan "dev", supaya jalur khusus dev tidak terbuka tanpa sengaja.
+func (s *Server) pluginEnv() string {
+	if s.Config != nil && s.Config.Env != "" {
+		return s.Config.Env
+	}
+	if s.Collections != nil {
+		return s.Collections.Mode()
+	}
+	return ""
 }

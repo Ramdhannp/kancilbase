@@ -362,10 +362,6 @@ export default function App() {
     return () => clearTimeout(t);
   }, [notice]);
 
-  function updateCollection(updated: Collection) {
-    setCollections((cs) => cs.map((c) => (c.id === updated.id ? updated : c)));
-  }
-
   async function handleFormDone(r: CollectionFormResult) {
     const created = r.result.collection;
     await loadCollections(r.kind === "create" ? created?.id : undefined);

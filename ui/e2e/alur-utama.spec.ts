@@ -126,6 +126,17 @@ test("realtime menerima event dari klien lain", async ({ page, request }) => {
   await expect(page.getByText(/create artikel|Dari klien lain/).first()).toBeVisible({ timeout: 15_000 });
 });
 
+test("Settings: tab Storage dan Mode skema memakai pengaturan server", async ({ page }) => {
+  await login(page);
+  await page.goto("/_/#/settings/storage");
+  await page.reload();
+  await expect(page.getByText("Driver untuk unggahan baru")).toBeVisible();
+  await page.goto("/_/#/settings/schema");
+  await expect(page.getByText(/Mode skema|Perubahan skema/).first()).toBeVisible();
+  await page.goto("/_/#/settings/logs");
+  await expect(page.getByText("Retensi log")).toBeVisible();
+});
+
 test("logout mengeluarkan sesi", async ({ page }) => {
   await login(page);
   await page.locator("button[aria-haspopup=dialog]").click();

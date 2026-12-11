@@ -1,11 +1,11 @@
-import { ArrowRight, HardDrive, Lock, Menu, Network } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { Menu, Network } from "lucide-react";
 import { EmailSettingsForm } from "@/components/settings/EmailSettingsForm";
 import { LogSettingsForm } from "@/components/settings/LogSettingsForm";
 import { OAuthSettingsForm } from "@/components/settings/OAuthSettingsForm";
-import { LoadFailed, LoadingBlock, Panel } from "@/components/settings/shared";
-import { fetchSchemaView, fetchStorageView } from "@/lib/settingsApi";
-import { useQuery } from "@/lib/useApi";
+import { Panel } from "@/components/settings/shared";
+import { SchemaModeSettings } from "@/components/SchemaModeSettings";
+import { StorageSettings } from "@/components/StorageSettings";
+import type { SchemaSettings } from "@/lib/schemaMode";
 import { cn } from "@/lib/utils";
 
 export type SettingsTab = "app" | "email" | "oauth2" | "storage" | "schema" | "logs" | "network";
@@ -28,11 +28,16 @@ export function settingsTabFromHash(hash: string): SettingsTab {
 
 interface Props {
   tab: SettingsTab;
+  /** Pengaturan mode skema yang dipakai seluruh aplikasi (dimuat `App`). */
+  schemaSettings: SchemaSettings;
+  onSchemaSettingsChange: (s: SchemaSettings) => void;
+  /** Setelah kunci skema berubah di server: muat ulang collection dan laporan startup. */
+  onSchemaChanged: () => void;
   onNotice: (message: string) => void;
   onOpenMenu: () => void;
 }
 
-export function SettingsPage({ tab, onNotice, onOpenMenu }: Props) {
+export function SettingsPage({ tab, schemaSettings, onSchemaSettingsChange, onSchemaChanged, onNotice, onOpenMenu }: Props) {
   return (
     <main className="flex min-w-0 flex-1 flex-col">
       <header className="flex flex-wrap items-center gap-2 border-b border-border bg-surface px-4 py-3">
@@ -61,94 +66,13 @@ export function SettingsPage({ tab, onNotice, onOpenMenu }: Props) {
           {tab === "app" && <EmailSettingsForm section="app" onNotice={onNotice} />}
           {tab === "email" && <EmailSettingsForm section="email" onNotice={onNotice} />}
           {tab === "oauth2" && <OAuthSettingsForm onNotice={onNotice} />}
-          {tab === "storage" && <StorageSummary />}
-          {tab === "schema" && <SchemaSummary />}
+          {tab === "storage" && <StorageSettings onSaved={() => {}} onNotice={onNotice} />}
+          {tab === "schema" && <SchemaModeSettings settings={schemaSettings} onChange={onSchemaSettingsChange} onSaved={onSchemaChanged} />}
           {tab === "logs" && <LogSettingsForm onNotice={onNotice} />}
           {tab === "network" && <NetworkInfo />}
         </div>
       </div>
     </main>
-  );
-}
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex justify-between gap-3">
-      <dt className="text-fg-muted">{label}</dt>
-      <dd className="text-right">{children}</dd>
-    </div>
-  );
-}
-
-function Go({ href, children }: { href: string; children: React.ReactNode }) {
-  return (
-    <a href={href} className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
-      {children}
-      <ArrowRight className="size-3" aria-hidden="true" />
-    </a>
-  );
-}
-
-function StorageSummary() {
-  const q = useQuery((signal) => fetchStorageView(signal), []);
-  const s = q.data;
-  return (
-    <Panel id="set-storage" title="Storage berkas" description="Driver dan batas ukuran diatur di halaman Berkas & Media.">
-      {!s ? (
-        q.error ? <LoadFailed what="Pengaturan storage" error={q.error} onRetry={q.reload} /> : <LoadingBlock label="Memuat pengaturan storage…" />
-      ) : (
-        <>
-          <dl className="space-y-2 text-[13px]">
-            <Row label="Driver unggahan baru">
-              <Badge tone="primary">{s.driver}</Badge>
-            </Row>
-            <Row label="Driver tersedia">{s.available.join(", ") || "—"}</Row>
-            <Row label="Batas ukuran efektif">{s.effectiveMB} MB</Row>
-            <Row label="Kredensial S3">{s.s3.credentialsConfigured ? "terbaca dari environment" : "belum diatur"}</Row>
-          </dl>
-          {s.warnings.length > 0 && (
-            <ul className="space-y-1 text-xs text-accent">
-              {s.warnings.map((w, i) => (
-                <li key={`${w.code}-${i}`}>{w.message}</li>
-              ))}
-            </ul>
-          )}
-        </>
-      )}
-      <Go href="#/files/penyimpanan">
-        <HardDrive className="size-3" aria-hidden="true" />
-        Buka pengaturan penyimpanan
-      </Go>
-    </Panel>
-  );
-}
-
-function SchemaSummary() {
-  const q = useQuery((signal) => fetchSchemaView(signal), []);
-  const s = q.data;
-  return (
-    <Panel id="set-schema" title="Mode skema" description="Mode lingkungan dan kunci perubahan skema. Membuka kunci di production dilakukan dari halaman Migrasi (dengan alasan dan konfirmasi).">
-      {!s ? (
-        q.error ? <LoadFailed what="Pengaturan skema" error={q.error} onRetry={q.reload} /> : <LoadingBlock label="Memuat pengaturan skema…" />
-      ) : (
-        <dl className="space-y-2 text-[13px]">
-          <Row label="Mode">
-            <Badge tone={s.env === "production" ? "accent" : "info"}>{s.env}</Badge>
-          </Row>
-          <Row label="Perubahan skema dari admin UI">
-            <span className="inline-flex items-center gap-1.5">
-              <Lock className="size-3.5" aria-hidden="true" />
-              {s.allowSchemaChanges ? "diizinkan" : "dikunci"}
-            </span>
-          </Row>
-          <Row label="Menulis file migrasi">{s.writeMigrationFiles ? "ya" : "tidak"}</Row>
-          <Row label="Folder migrasi">
-            <span className="font-mono text-xs">{s.migrationsDir}</span>
-          </Row>
-        </dl>
-      )}
-      <Go href="#/migrations/settings">Buka pengaturan mode di Migrasi</Go>
-    </Panel>
   );
 }
 

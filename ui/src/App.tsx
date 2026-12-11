@@ -526,7 +526,15 @@ export default function App() {
       ) : page === "admins" ? (
         <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => clearSession("revoked")} />
       ) : page === "settings" ? (
-        <SettingsPage tab={settingsTab} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
+        <SettingsPage
+          tab={settingsTab}
+          schemaSettings={schemaSettings}
+          onSchemaSettingsChange={setSchemaSettings}
+          onSchemaChanged={() => {
+            loadCollections();
+            startupQ.reload();
+          }}
+          onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "logs" ? (
         <LogsPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "users" ? (

@@ -48,21 +48,6 @@ export async function listCollections(signal?: AbortSignal): Promise<Collection[
   return r.items.map(toCollection);
 }
 
-/** Pengaturan kunci skema (GET /api/admin/settings/schema). */
-export interface SchemaSettingsInfo {
-  env: "dev" | "production";
-  /** Perubahan skema dari UI diizinkan saat ini (dev, atau production yang sudah dibuka). */
-  allowSchemaChanges: boolean;
-  allowSchemaChangesInProduction: boolean;
-  writeMigrationFiles: boolean;
-  migrationsDir: string;
-}
-
-export async function fetchSchemaSettings(signal?: AbortSignal): Promise<SchemaSettingsInfo> {
-  const r = await api.get<SchemaSettingsInfo & { env: string }>("/api/admin/settings/schema", { signal });
-  return { ...r, env: r.env === "production" ? "production" : "dev" };
-}
-
 type Opts = { dryRun?: boolean; confirm?: string; signal?: AbortSignal };
 
 const q = (o: Opts) => ({ dryRun: o.dryRun ? "true" : undefined, confirm: o.confirm });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AlertTriangle, ArrowDownUp, CheckCircle2, CircleDashed, Eye, FileQuestion, FileStack, Loader2, Menu, RefreshCw, Search, ServerCrash, ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { MigrationPreview } from "@/components/MigrationPreview";
@@ -9,9 +9,10 @@ import { AuditLogPanel } from "@/components/AuditLogPanel";
 import { buildAuditLog } from "@/lib/auditLog";
 import type { SchemaSettings } from "@/lib/schemaMode";
 import { checksumInfo, type ChecksumVerdict } from "@/lib/migrationChecksum";
-import { fetchMigrationsStatus, migrationsLoaded, type MigrationsLoad } from "@/lib/migrationsApi";
+import { runMigrations, type MigrationList } from "@/lib/migrationsApi";
+import { ApiError } from "@/lib/http";
 import { Button } from "@/components/ui/button";
-import { MIGRATIONS_DIR, type Migration, type MigrationStatus } from "@/data/migrations";
+import type { Migration, MigrationStatus } from "@/data/migrations";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -51,44 +52,49 @@ function SummaryCard({ label, value, tone, onClick, active }: { label: string; v
 }
 
 interface MigrationsPageProps {
-  /** Email superuser yang sedang masuk (jejak audit pengaturan). */
-  actor: string;
+  /** Daftar migrasi dari server (riwayat + pratinjau dampak); dimuat di App supaya banner/Beranda ikut segar. */
+  migrations: { data: MigrationList | undefined; loading: boolean; error: ApiError | null };
+  onReload: () => void;
   collections: Collection[];
   settings: SchemaSettings;
   onSettingsChange: (s: SchemaSettings) => void;
+  /** Skema/izin berubah: segarkan collection dan banner. */
+  onSchemaChanged: () => void;
   view: "files" | "settings" | "snapshot" | "audit";
   ruleLogs: RuleLogEntry[];
-  items: Migration[];
-  onItemsChange: (items: Migration[]) => void;
-  baseline: Collection[];
-  onBaselineChange: (c: Collection[]) => void;
   onOpenMenu: () => void;
 }
 
-export function MigrationsPage({ actor, collections, settings, onSettingsChange, view, ruleLogs, items, onItemsChange, baseline, onBaselineChange, onOpenMenu }: MigrationsPageProps) {
+export function MigrationsPage({ migrations, onReload, collections, settings, onSettingsChange, onSchemaChanged, view, ruleLogs, onOpenMenu }: MigrationsPageProps) {
   const env = settings.env;
+  const items = migrations.data?.items ?? [];
+  const MIGRATIONS_DIR = migrations.data?.dir ?? settings.migrationsDir;
   const [preview, setPreview] = useState<Migration[] | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  // Muat daftar: kerangka saat pertama dibuka, galat dengan tombol coba lagi.
-  const [load, setLoad] = useState<"loading" | MigrationsLoad>(() => (migrationsLoaded() ? { ok: true } : "loading"));
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (migrationsLoaded() && attempt === 0) return;
-    let alive = true;
-    setLoad("loading");
-    fetchMigrationsStatus()
-      .catch((): MigrationsLoad => ({ ok: false, message: "Server tidak terjangkau.", detail: "Daftar migrasi tidak bisa dimuat. Periksa koneksimu, lalu coba lagi." }))
-      .then((r) => alive && setLoad(r));
-    return () => {
-      alive = false;
-    };
-  }, [attempt]);
+  const [running, setRunning] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
+  const load: "loading" | { ok: true } | { ok: false; message: string; detail: string } = migrations.error
+    ? { ok: false, message: migrations.error.status === 0 ? "Server tidak terjangkau." : "Server gagal membaca daftar migrasi.", detail: migrations.error.message }
+    : migrations.data
+      ? { ok: true }
+      : "loading";
 
-  function run(files: string[], opts: { force: boolean }) {
-    const at = new Date().toISOString();
-    onItemsChange(items.map((m) => (files.includes(m.file) ? { ...m, status: "applied", appliedAt: at, appliedChecksum: m.checksum, appliedVia: "ui", durationMs: 40 + (m.sql.length % 90) } : m)));
-    setPreview(null);
-    setDone(`${files.length} migrasi dijalankan${opts.force ? " (--force)" : ""}.`);
+  /** Jalankan file yang dipilih: file destruktif dikonfirmasi lewat `confirm`, konflik metadata lewat `force`. */
+  async function run(files: string[], opts: { force: boolean }) {
+    setRunning(true);
+    setRunError(null);
+    try {
+      const destructive = items.filter((m) => files.includes(m.file) && m.destructive).map((m) => m.file);
+      const res = await runMigrations(destructive, opts.force);
+      setPreview(null);
+      setDone(res.ran.length > 0 ? `${res.ran.length} migrasi dijalankan${opts.force ? " (--force)" : ""}.` : "Tidak ada migrasi yang perlu dijalankan.");
+      onReload();
+      onSchemaChanged();
+    } catch (e) {
+      setRunError(e instanceof ApiError ? e.message : "Migrasi gagal dijalankan.");
+    } finally {
+      setRunning(false);
+    }
   }
   const [filter, setFilter] = useState<MigrationStatus | "all">("all");
   const [query, setQuery] = useState("");
@@ -146,17 +152,10 @@ export function MigrationsPage({ actor, collections, settings, onSettingsChange,
       {view === "snapshot" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
           <SnapshotPanel
-            baseline={baseline}
-            collections={collections}
             settings={settings}
-            onSave={(file, sql, touched) => {
-              const at = new Date().toISOString();
-              const checksum = Array.from({ length: 64 }, (_, i) => ((file.charCodeAt(i % file.length) + i * 7) % 16).toString(16)).join("");
-              onItemsChange([
-                ...items,
-                { file, status: "applied", checksum, appliedChecksum: checksum, appliedAt: at, appliedVia: "ui", durationMs: 12, summary: "Snapshot metadata", collections: touched, destructive: false, sql },
-              ]);
-              onBaselineChange(collections);
+            onSaved={() => {
+              onReload();
+              onSchemaChanged();
             }}
           />
         </div>
@@ -166,7 +165,7 @@ export function MigrationsPage({ actor, collections, settings, onSettingsChange,
         </div>
       ) : view === "settings" ? (
         <div className="min-h-0 flex-1 overflow-auto p-4">
-          <SchemaModeSettings settings={settings} onChange={onSettingsChange} actor={actor} />
+          <SchemaModeSettings settings={settings} onChange={onSettingsChange} onSaved={onSchemaChanged} />
         </div>
       ) : load === "loading" ? (
         <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4" role="status" aria-label="Memuat daftar migrasi" aria-busy="true">
@@ -194,7 +193,7 @@ export function MigrationsPage({ actor, collections, settings, onSettingsChange,
             <ServerCrash className="mx-auto size-6 text-danger" aria-hidden="true" />
             <p className="text-sm font-semibold text-danger">{load.message}</p>
             <p className="text-xs text-danger">{load.detail}</p>
-            <Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>
+            <Button variant="outline" onClick={onReload}>
               <RefreshCw aria-hidden="true" />
               Coba lagi
             </Button>
@@ -397,7 +396,7 @@ export function MigrationsPage({ actor, collections, settings, onSettingsChange,
         </section>
       </div>
       )}
-      <MigrationPreview migrations={preview} collections={collections} onClose={() => setPreview(null)} onRun={run} />
+      <MigrationPreview migrations={preview} onClose={() => { setPreview(null); setRunError(null); }} onRun={run} runError={runError} running={running} />
     </main>
   );
 }

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Lock, LockOpen, Menu, Pencil, Plus, Trash2 } from "lucide-react";
-import { migrations as initialMigrations, type Migration } from "@/data/migrations";
 import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
@@ -28,14 +27,15 @@ import { BootScreen } from "@/components/BootScreen";
 import { onNotSuperuser, refreshAccessToken, restoreSession } from "@/lib/http";
 import { clearSession, getSession, onLogout, readPersisted, REFRESH_KEY, subscribeSession, watchOtherTabs } from "@/lib/sessionStore";
 import { MigrationBanner } from "@/components/MigrationBanner";
-import { migrationWarnings } from "@/lib/migrationWarnings";
+import { warningsFromReport } from "@/lib/migrationWarnings";
+import { fetchMigrations, fetchStartupReport } from "@/lib/migrationsApi";
+import { useQuery } from "@/lib/useApi";
 import { AdminAccessPage } from "@/components/AdminAccessPage";
 import { SessionMenu, type RefreshState } from "@/components/SessionMenu";
 import { AdminLayout } from "@/components/AdminLayout";
 import type { HookFile, HooksRuntime } from "@/data/hooks";
 import { fetchExecutions, fetchHooks, reloadHooks, runCronNow } from "@/lib/hooksApi";
 import { ApiError } from "@/lib/http";
-import { useQuery } from "@/lib/useApi";
 import { CollectionList } from "@/components/CollectionList";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
 import { DeleteCollectionDialog } from "@/components/DeleteCollectionDialog";
@@ -47,8 +47,8 @@ import { ApiPreview } from "@/components/ApiPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { lockStatus, publicAccess } from "@/lib/lock";
-import { loadSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
-import { fetchSchemaSettings, listCollections, withMigration } from "@/lib/schemaApi";
+import { defaultSchemaSettings, fetchSchemaSettings, schemaEditable, SCHEMA_LOCKED_REASON, type SchemaSettings } from "@/lib/schemaMode";
+import { listCollections, withMigration } from "@/lib/schemaApi";
 import { fetchRuleHistory, saveRules } from "@/lib/rulesApi";
 import { schemaErrorMessage } from "@/lib/schemaApi";
 import { cn } from "@/lib/utils";
@@ -230,17 +230,10 @@ export default function App() {
   useEffect(() => {
     if (!sessionId) return;
     const ctrl = new AbortController();
-    fetchSchemaSettings(ctrl.signal)
-      .then((r) =>
-        setSchemaSettings((cur) => ({
-          ...cur,
-          env: r.env,
-          allowSchemaChangesInProduction: r.allowSchemaChangesInProduction,
-          writeMigrationFiles: r.writeMigrationFiles,
-          migrationsDir: r.migrationsDir,
-        })),
-      )
-      .catch(() => {});
+    fetchSchemaSettings(ctrl.signal).then(
+      (r) => setSchemaSettings(r),
+      () => {},
+    );
     return () => ctrl.abort();
   }, [sessionId]);
   const [page, setPage] = useState<Page>(pageFromHash);
@@ -250,10 +243,10 @@ export default function App() {
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
   const [pluginsView, setPluginsView] = useState<PluginsView>(pluginsViewFromHash);
-  const [migrationItems, setMigrationItems] = useState<Migration[]>(() => (new URLSearchParams(window.location.search).get("migrations") === "empty" ? [] : initialMigrations));
-  // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
-  const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>([]);
-  const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(loadSchemaSettings);
+  const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(defaultSchemaSettings);
+  // Daftar migrasi (riwayat + pratinjau dampak) dan laporan startup (banner) dari server.
+  const migrationsQ = useQuery((signal) => fetchMigrations(signal), [sessionId], { enabled: !!sessionId });
+  const startupQ = useQuery((signal) => fetchStartupReport(false, signal), [sessionId, migrationsQ.data], { enabled: !!sessionId });
   // JS Hooks: file & registrasi, riwayat muat ulang, dan log eksekusi dari server.
   const hooksQ = useQuery((signal) => fetchHooks(signal), [sessionId], { enabled: !!sessionId });
   const execQ = useQuery((signal) => fetchExecutions({}, signal), [sessionId], { enabled: !!sessionId });
@@ -325,7 +318,6 @@ export default function App() {
       if (signal?.aborted) return;
       setCollections(list);
       setCollectionsState({ status: "ready" });
-      setSnapshotBaseline((cur) => (cur.length ? cur : list));
       setSelectedId((cur) => {
         const linked = list.find((c) => c.name === collectionLinkFromHash().name)?.id;
         const want = prefer ?? (list.some((c) => c.id === cur) ? cur : linked);
@@ -443,7 +435,7 @@ export default function App() {
       session={session}
       forbidden={forbidden}
       onLogout={signOut}
-      banner={page === "migrations" || page === "overview" ? null : <MigrationBanner warnings={migrationWarnings({ migrations: migrationItems, baseline: snapshotBaseline, collections, settings: schemaSettings })} />}
+      banner={page === "migrations" || page === "overview" ? null : <MigrationBanner warnings={warningsFromReport(startupQ.data, schemaSettings.migrationsDir)} />}
       sidebar={
       <AppSidebar
         page={page}
@@ -512,16 +504,17 @@ export default function App() {
         <PluginsPage view={pluginsView} hookFiles={hookFiles} hookRuns={hookRuns} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "migrations" ? (
         <MigrationsPage
-          actor={session.record.email}
+          migrations={{ data: migrationsQ.data, loading: migrationsQ.loading, error: migrationsQ.error }}
+          onReload={migrationsQ.reload}
           ruleLogs={ruleLogs}
           collections={collections}
           settings={schemaSettings}
           onSettingsChange={setSchemaSettings}
+          onSchemaChanged={() => {
+            loadCollections();
+            startupQ.reload();
+          }}
           view={migrationsView}
-          items={migrationItems}
-          onItemsChange={setMigrationItems}
-          baseline={snapshotBaseline}
-          onBaselineChange={setSnapshotBaseline}
           onOpenMenu={() => setMenuOpen(true)}
         />
       ) : page === "admins" ? (

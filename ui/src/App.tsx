@@ -6,8 +6,6 @@ import type { Collection, RuleLogEntry } from "@/data/types";
 import { AppSidebar, type Page } from "@/components/AppSidebar";
 import { ApiExplorer } from "@/components/ApiExplorer";
 import { FilesPage, filesViewFromHash } from "@/components/FilesPage";
-import { initialStorage } from "@/data/storage";
-import { initialFiles } from "@/data/files";
 import { RulesPage, rulesViewFromHash } from "@/components/RulesPage";
 import { PublicBadge } from "@/components/PublicMarker";
 import { MigrationsPage } from "@/components/MigrationsPage";
@@ -119,8 +117,6 @@ function pageFromHash(): Page {
 export default function App() {
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionsState, setCollectionsState] = useState<{ status: "loading" } | { status: "ready" } | { status: "error"; message: string }>({ status: "loading" });
-  const [files, setFiles] = useState(initialFiles);
-  const [storage, setStorage] = useState(initialStorage);
   const [filesView, setFilesView] = useState(() => filesViewFromHash(window.location.hash));
   const [ruleLogs, setRuleLogs] = useState<RuleLogEntry[]>(initialRuleLogs);
   const [selectedId, setSelectedId] = useState("");
@@ -552,7 +548,7 @@ export default function App() {
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "files" ? (
-        <FilesPage view={filesView} storage={storage} onStorageChange={setStorage} files={files} onFilesChange={setFiles} uploader={session?.record.email ?? "admin"} onOpenMenu={() => setMenuOpen(true)} />
+        <FilesPage view={filesView} collections={collections} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "rules" ? (
         <RulesPage
           collections={collections}

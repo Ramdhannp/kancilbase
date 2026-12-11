@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
-import { AlertTriangle, EyeOff, KeyRound, Paperclip, Trash2, X } from "lucide-react";
+import { AlertTriangle, EyeOff, KeyRound, Loader2, Paperclip, Trash2, X } from "lucide-react";
 import type { Collection, CollectionRecord, Field } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,6 +7,8 @@ import { Dialog } from "@/components/ui/dialog";
 import { FieldTypeIcon } from "@/components/FieldTypeIcon";
 import { RecordCell } from "@/components/RecordCell";
 import { fromFormValue, recordLabel, toFormValue, validateValue, type FormValues } from "@/lib/records";
+import { ApiError } from "@/lib/http";
+import { fileUrl, uploadFile } from "@/lib/recordsApi";
 import { RelationPicker } from "@/components/RelationPicker";
 import { cn } from "@/lib/utils";
 
@@ -15,9 +17,8 @@ export type RecordFormMode = { kind: "create" } | { kind: "edit"; record: Collec
 interface RecordFormSheetProps {
   mode: RecordFormMode | null;
   collection: Collection;
-  collections: Collection[];
   onClose: () => void;
-  onSubmit: (values: Record<string, CollectionRecord[string]>, before: CollectionRecord | null) => void;
+  onSubmit: (values: Record<string, unknown>, before: CollectionRecord | null) => Promise<void>;
   onDelete: (record: CollectionRecord) => void;
 }
 
@@ -55,9 +56,15 @@ export function RecordFormSheet(props: RecordFormSheetProps) {
           {...props}
           mode={mode}
           onClose={requestClose}
-          onSubmit={(values, before) => {
+          onSubmit={async (values, before) => {
+            // Form ditutup induk begitu berhasil; tanda "belum disimpan" dilepas dulu agar tidak muncul konfirmasi buang.
             dirtyRef.current = false;
-            props.onSubmit(values, before);
+            try {
+              await props.onSubmit(values, before);
+            } catch (e) {
+              dirtyRef.current = true;
+              throw e;
+            }
           }}
           onDirtyChange={(d) => {
             dirtyRef.current = d;
@@ -88,7 +95,6 @@ const inputClass = "h-9 w-full rounded-md border border-border bg-surface px-3 t
 function RecordForm({
   mode,
   collection,
-  collections,
   onClose,
   onSubmit,
   onDelete,
@@ -110,6 +116,13 @@ function RecordForm({
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
+  // Galat dari server (per field + pesan umum), dibersihkan saat isian diubah.
+  const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState<string | null>(null);
+  // Nama berkas yang baru diunggah di form ini (id → nama), untuk label.
+  const [fileNames, setFileNames] = useState<Record<string, string>>({});
   const [initialValues] = useState(values);
   const formRef = useRef<HTMLFormElement>(null);
   const [submitCount, setSubmitCount] = useState(0);
@@ -126,29 +139,25 @@ function RecordForm({
   }, [submitCount]);
 
   // ---- Validasi ----
-  const errors: Record<string, string> = { ...fileErrors };
+  const errors: Record<string, string> = { ...fileErrors, ...serverErrors };
   for (const f of editable) {
     const err = validateValue(f, values[f.name]);
     if (err) errors[f.name] = err;
   }
-  if (isAuth) {
-    const email = String(values.email ?? "").trim().toLowerCase();
-    if (email && collection.records.some((r) => r.id !== before?.id && String(r.email).toLowerCase() === email)) {
-      errors.email = "Email sudah dipakai.";
-    }
-    if (!before || password) {
-      if (password.length < 8) errors.password = before ? "Minimal 8 karakter." : "Password wajib, minimal 8 karakter.";
-      else if (password !== passwordConfirm) errors.passwordConfirm = "Konfirmasi password tidak sama.";
-    }
+  if (isAuth && (!before || password)) {
+    if (password.length < 8) errors.password = before ? "Minimal 8 karakter." : "Password wajib, minimal 8 karakter.";
+    else if (password !== passwordConfirm) errors.passwordConfirm = "Konfirmasi password tidak sama.";
   }
   const hasErrors = Object.keys(errors).length > 0;
   const err = (name: string) => (submitted ? errors[name] : undefined);
 
   function set(name: string, value: string | boolean) {
     setValues((v) => ({ ...v, [name]: value }));
+    if (serverErrors[name]) setServerErrors(({ [name]: _gone, ...rest }) => rest);
   }
 
-  function handleFile(field: Field, e: ChangeEvent<HTMLInputElement>) {
+  /** Unggah berkas ke server (POST /api/files); id-nya menjadi nilai field (daftar id untuk maxFiles > 1). */
+  async function handleFile(field: Field, e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
@@ -157,22 +166,52 @@ function RecordForm({
     else if (field.mimeTypes?.length && !field.mimeTypes.some((m) => (m.endsWith("/*") ? file.type.startsWith(m.slice(0, -1)) : m === file.type))) {
       problem = `Tipe ${file.type || "tidak dikenal"} tidak diizinkan.`;
     }
+    if (!problem) {
+      setUploading(field.name);
+      try {
+        const up = await uploadFile(collection.name, field.name, file);
+        setFileNames((n) => ({ ...n, [up.id]: up.name }));
+        const multi = (field.maxFiles ?? 0) > 1;
+        const current = String(values[field.name] ?? "");
+        set(field.name, multi && current ? `${current},${up.id}` : up.id);
+      } catch (err) {
+        problem = err instanceof ApiError ? err.message : "Unggah gagal.";
+      } finally {
+        setUploading(null);
+      }
+    }
     setFileErrors(({ [field.name]: _old, ...rest }) => (problem ? { ...rest, [field.name]: problem } : rest));
-    if (!problem) set(field.name, file.name);
   }
 
-  function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setSubmitted(true);
     if (hasErrors) {
       setSubmitCount((n) => n + 1);
       return;
     }
-    const out: Record<string, CollectionRecord[string]> = {};
+    if (busy) return;
+    const out: Record<string, unknown> = {};
     for (const f of editable) out[f.name] = fromFormValue(f, values[f.name]);
     // Field write-only hanya dikirim bila diisi; nilainya tidak pernah ditampilkan lagi.
     for (const f of writeOnly) if (values[f.name]) out[f.name] = fromFormValue(f, values[f.name]);
-    onSubmit(out, before);
+    if (isAuth && password) {
+      out.password = password;
+      out.passwordConfirm = passwordConfirm;
+    }
+    setBusy(true);
+    setFormError(null);
+    try {
+      await onSubmit(out, before);
+    } catch (err) {
+      setBusy(false);
+      if (err instanceof ApiError) {
+        const fe = { ...err.fieldErrors };
+        setServerErrors(fe);
+        setFormError(Object.keys(fe).length ? null : err.message);
+      } else setFormError("Terjadi kesalahan tak terduga.");
+      setSubmitCount((n) => n + 1);
+    }
   }
 
   return (
@@ -193,6 +232,12 @@ function RecordForm({
       </header>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        {formError && (
+          <p role="alert" className="flex gap-2 rounded-md bg-danger-soft px-3 py-2 text-xs text-danger">
+            <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+            {formError}
+          </p>
+        )}
         {/* Field sistem: hanya baca */}
         {before && (
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-md bg-surface-muted px-3 py-2.5 text-xs">
@@ -218,7 +263,9 @@ function RecordForm({
             field={f}
             value={values[f.name]}
             error={err(f.name)}
-            collections={collections}
+            collectionId={collection.id}
+            uploading={uploading === f.name}
+            fileNames={fileNames}
             onChange={(v) => set(f.name, v)}
             onFile={(e) => handleFile(f, e)}
           />
@@ -272,8 +319,8 @@ function RecordForm({
         )}
         <div className="ml-auto flex gap-2">
           <Button onClick={onClose}>Batal</Button>
-          <Button type="submit" variant="primary" disabled={submitted && hasErrors}>
-            {before ? "Simpan" : "Buat record"}
+          <Button type="submit" variant="primary" disabled={busy || !!uploading || (submitted && hasErrors)}>
+            {busy ? "Menyimpan…" : before ? "Simpan" : "Buat record"}
           </Button>
         </div>
       </footer>
@@ -310,12 +357,14 @@ interface FieldInputProps {
   field: Field;
   value: string | boolean;
   error?: string;
-  collections: Collection[];
+  collectionId: string;
+  uploading?: boolean;
+  fileNames: Record<string, string>;
   onChange: (v: string | boolean) => void;
   onFile: (e: ChangeEvent<HTMLInputElement>) => void;
 }
 
-function FieldInput({ field, value, error, collections, onChange, onFile }: FieldInputProps) {
+function FieldInput({ field, value, error, collectionId, uploading, fileNames, onChange, onFile }: FieldInputProps) {
   const id = useId();
   const hintId = `${id}-hint`;
   const common = { id, "aria-invalid": !!error || undefined, "aria-describedby": hintId };
@@ -358,7 +407,7 @@ function FieldInput({ field, value, error, collections, onChange, onFile }: Fiel
     case "relation": {
       control = (
         <RelationPicker
-          collections={collections}
+          collectionId={collectionId}
           field={field}
           value={String(value ?? "")}
           onChange={onChange}
@@ -383,26 +432,38 @@ function FieldInput({ field, value, error, collections, onChange, onFile }: Fiel
         />
       );
       break;
-    case "file":
+    case "file": {
+      const multi = (field.maxFiles ?? 0) > 1;
+      const ids = String(value ?? "").split(",").filter(Boolean);
+      const full = ids.length >= (multi ? (field.maxFiles ?? 1) : 1);
       control = (
-        <div className="flex items-center gap-2">
-          <span className={cn("flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border bg-surface-muted px-3 text-[13px]", errClass)}>
-            <Paperclip className="size-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-            <span className={cn("truncate", !value && "text-fg-muted")}>{value ? String(value) : "Belum ada file"}</span>
-          </span>
-          <label className="inline-flex h-9 cursor-pointer items-center rounded-md border border-border bg-surface px-3 text-[13px] font-medium hover:bg-surface-muted has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary">
-            Pilih…
-            <input {...common} type="file" accept={field.mimeTypes?.join(",")} onChange={onFile} className="sr-only" />
-          </label>
-          {value && (
-            <Button size="icon" variant="ghost" onClick={() => onChange("")} aria-label={`Hapus file ${field.name}`}>
-              <X aria-hidden="true" />
-            </Button>
+        <div className="space-y-2">
+          {ids.length === 0 && (
+            <span className={cn("flex h-9 min-w-0 items-center gap-1.5 rounded-md border border-border bg-surface-muted px-3 text-[13px] text-fg-muted", errClass)}>
+              <Paperclip className="size-3.5 shrink-0" aria-hidden="true" />
+              Belum ada file
+            </span>
+          )}
+          {ids.map((fid) => (
+            <div key={fid} className="flex items-center gap-2">
+              <FilePreview id={fid} label={fileNames[fid] ?? `${fid.slice(0, 8)}…`} />
+              <Button size="icon" variant="ghost" onClick={() => onChange(ids.filter((x) => x !== fid).join(","))} aria-label={`Lepas file ${fileNames[fid] ?? fid}`}>
+                <X aria-hidden="true" />
+              </Button>
+            </div>
+          ))}
+          {!full && (
+            <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-surface px-3 text-[13px] font-medium hover:bg-surface-muted has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary">
+              {uploading && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+              {uploading ? "Mengunggah…" : multi && ids.length > 0 ? "Tambah…" : "Pilih…"}
+              <input {...common} type="file" accept={field.mimeTypes?.join(",")} disabled={uploading} onChange={onFile} className="sr-only" />
+            </label>
           )}
         </div>
       );
-      hint = `Maks. ${field.maxSizeMB ?? 5} MB${field.mimeTypes?.length ? ` · ${field.mimeTypes.join(", ")}` : ""}`;
+      hint = `Maks. ${field.maxSizeMB ?? 5} MB${field.mimeTypes?.length ? ` · ${field.mimeTypes.join(", ")}` : ""}${multi ? ` · hingga ${field.maxFiles} berkas` : ""}`;
       break;
+    }
     default:
       control = (
         <Input
@@ -423,6 +484,33 @@ function FieldInput({ field, value, error, collections, onChange, onFile }: Fiel
         {hint}
       </Hint>
     </div>
+  );
+}
+
+/** Tautan + pratinjau kecil berkas (GET /api/files/{id}/url); pratinjau disembunyikan bila bukan gambar. */
+function FilePreview({ id, label }: { id: string; label: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    let live = true;
+    fileUrl(id)
+      .then((r) => live && setUrl(r.url))
+      .catch(() => live && setBroken(true));
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  return (
+    <span className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-surface-muted px-2 text-[13px]">
+      {url && !broken ? <img src={url} alt="" className="size-6 shrink-0 rounded-sm object-cover" onError={() => setBroken(true)} /> : <Paperclip className="size-3.5 shrink-0 text-fg-muted" aria-hidden="true" />}
+      {url ? (
+        <a href={url} target="_blank" rel="noreferrer" className="truncate text-primary underline underline-offset-2">
+          {label}
+        </a>
+      ) : (
+        <span className="truncate">{label}</span>
+      )}
+    </span>
   );
 }
 

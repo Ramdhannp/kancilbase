@@ -154,6 +154,7 @@ function ValueInput({
   onChange,
   id,
   collections,
+  collectionId,
   error,
 }: {
   field: Field | undefined;
@@ -161,10 +162,11 @@ function ValueInput({
   onChange: (v: string) => void;
   id: string;
   collections?: Collection[];
+  collectionId: string;
   error?: string | null;
 }) {
   if (field?.type === "relation" && collections?.some((c) => c.name === field.relationTo)) {
-    return <RelationPicker collections={collections} field={field} value={value} onChange={onChange} id={id} ariaLabel="Nilai" className="flex-1" />;
+    return <RelationPicker collectionId={collectionId} field={field} value={value} onChange={onChange} id={id} ariaLabel="Nilai" className="flex-1" />;
   }
   if (field?.type === "date") {
     // Nilai disimpan sebagai YYYY-MM-DD; filter manual dengan jam tetap dibiarkan apa adanya.
@@ -329,7 +331,7 @@ export function FilterSortControls({ collection, collections, filter, sort, onFi
                     {NO_VALUE.includes(c.op) ? (
                       <span className="min-w-0 flex-1 font-mono text-xs text-fg-muted">{c.op === "empty" ? "= null" : "!= null"}</span>
                     ) : (
-                      <ValueInput id={`cond-${c.key}`} field={f} value={c.value} onChange={(value) => set({ value })} collections={collections} error={err} />
+                      <ValueInput id={`cond-${c.key}`} field={f} value={c.value} onChange={(value) => set({ value })} collections={collections} collectionId={collection.id} error={err} />
                     )}
                     <Button size="icon" variant="ghost" onClick={() => updateConds(conds.filter((x) => x.key !== c.key))} aria-label={`Hapus kondisi ${i + 1}`}>
                       <X />

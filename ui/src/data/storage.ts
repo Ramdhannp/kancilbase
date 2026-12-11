@@ -1,23 +1,28 @@
 import type { StorageDriver } from "@/data/files";
 
-/** Pengaturan penyimpanan (PRD v0.2: `_settings`; kredensial hanya lewat environment, tidak di sini). */
-export interface StorageSettings {
-  /** Driver untuk unggahan baru. Berkas lama tetap di driver asalnya. */
-  defaultDriver: StorageDriver;
-  local: { path: string };
-  s3: { endpoint: string; region: string; bucket: string; prefix: string; pathStyle: boolean; presignedRedirect: boolean };
-  postgres: { maxSizeMB: number };
-  /** Batas umum unggahan. */
-  limits: { pendingQuota: number; pendingTtlHours: number };
+/** Peringatan dari server (GET /api/admin/settings/storage). */
+export interface StorageWarning {
+  code: string;
+  message: string;
+  collection?: string;
+  field?: string;
 }
 
-export const initialStorage: StorageSettings = {
-  defaultDriver: "local",
-  local: { path: "./kb_storage" },
-  s3: { endpoint: "https://s3.ap-southeast-1.amazonaws.com", region: "ap-southeast-1", bucket: "kancil-media", prefix: "uploads/", pathStyle: false, presignedRedirect: true },
-  postgres: { maxSizeMB: 5 },
-  limits: { pendingQuota: 10, pendingTtlHours: 24 },
-};
+/** Pengaturan penyimpanan dari server. Kredensial S3 tidak pernah dikirim, hanya apakah sudah ada di environment. */
+export interface StorageSettings {
+  /** Driver untuk unggahan baru. Berkas lama tetap di driver asalnya. */
+  driver: StorageDriver;
+  /** Batas ukuran per berkas untuk semua field (MB). */
+  maxSizeMB: number;
+  /** Batas ukuran per berkas untuk driver Postgres (MB). */
+  postgresMaxSizeMB: number;
+  s3: { endpoint: string; region: string; bucket: string; prefix: string; pathStyle: boolean; credentialsConfigured: boolean };
+  /** Driver yang bisa dipakai di instance ini sekarang. */
+  available: StorageDriver[];
+  /** Batas efektif (MB) untuk driver bawaan. */
+  effectiveMB: number;
+  warnings: StorageWarning[];
+}
 
-/** Kredensial S3 dibaca dari environment server; UI hanya melihat apakah sudah terisi. */
-export const S3_ENV = { accessKey: "KANCIL_S3_ACCESS_KEY", secretKey: "KANCIL_S3_SECRET_KEY", configured: true };
+/** Variabel lingkungan kredensial S3 (tidak ada di respons server; tetap dari dokumentasi). */
+export const S3_ENV = { accessKey: "KANCIL_S3_ACCESS_KEY", secretKey: "KANCIL_S3_SECRET_KEY" };

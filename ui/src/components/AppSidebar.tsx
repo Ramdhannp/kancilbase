@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Code2, UserCog, Home, Puzzle, Radio, Database, FileStack, FileText, HardDrive, FlaskConical, Rocket, Settings, ShieldCheck, Users, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type Page = "overview" | "collections" | "rules" | "api-explorer" | "migrations" | "hooks" | "realtime" | "files" | "quickstart" | "admins" | "plugins" | "users" | "settings";
+export type Page = "overview" | "collections" | "rules" | "api-explorer" | "migrations" | "hooks" | "realtime" | "files" | "quickstart" | "admins" | "plugins" | "users" | "logs" | "settings";
 
 interface NavItem {
   label: string;
@@ -25,7 +25,7 @@ const navItems: NavItem[] = [
   { label: "Mulai cepat", icon: Rocket, page: "quickstart" },
   { label: "Akses Admin", icon: UserCog, page: "admins" },
   { label: "Users", icon: Users, page: "users" },
-  { label: "Logs", icon: FileText, soon: "v0.3" },
+  { label: "Logs", icon: FileText, page: "logs" },
   { label: "Settings", icon: Settings, page: "settings" },
 ];
 

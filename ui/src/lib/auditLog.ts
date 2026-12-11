@@ -41,14 +41,14 @@ export function buildAuditLog(input: { ruleLogs: RuleLogEntry[]; migrations: Mig
       source: m.appliedVia === "cli" ? "CLI" : "admin UI",
     });
   }
-  if (input.settings.allowSchemaChangesInProduction && input.settings.allowedBy && input.settings.allowedAt) {
+  if (input.settings.allowSchemaChangesInProduction && input.settings.changedBy && input.settings.changedAt) {
     events.push({
       id: "set:allow-prod",
-      at: input.settings.allowedAt,
+      at: input.settings.changedAt,
       kind: "settings",
       title: "Perubahan skema dari UI di production dibuka",
-      detail: "Setting eksplisit di _settings: tabel produksi bisa berubah tanpa file migrasi yang di-review.",
-      actor: input.settings.allowedBy,
+      detail: `Setting eksplisit di _settings: tabel produksi bisa berubah tanpa file migrasi yang di-review.${input.settings.reason ? ` Alasan: ${input.settings.reason}.` : ""}`,
+      actor: input.settings.changedBy,
       source: "admin UI",
     });
   }

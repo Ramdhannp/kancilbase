@@ -12,6 +12,7 @@ import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
 import { PluginsPage, type PluginsView } from "@/components/PluginsPage";
+import { UsersPage } from "@/components/UsersPage";
 import { otpLogs, paymentLogs } from "@/data/pluginLogs";
 import { initialPlugins, type Plugin } from "@/data/plugins";
 import { missingSettings } from "@/lib/plugins";
@@ -112,6 +113,7 @@ function pageFromHash(): Page {
   if (h.startsWith("#/files")) return "files";
   if (h.startsWith("#/quickstart")) return "quickstart";
   if (h.startsWith("#/admins")) return "admins";
+  if (h.startsWith("#/users")) return "users";
   if (h.startsWith("#/collections")) return "collections";
   // Hash kosong / tak dikenal → halaman utama panel (Beranda).
   return "overview";
@@ -548,6 +550,8 @@ export default function App() {
         />
       ) : page === "admins" ? (
         <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => clearSession("revoked")} />
+      ) : page === "users" ? (
+        <UsersPage collections={collections} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "quickstart" ? (
         <QuickstartPage onOpenMenu={() => setMenuOpen(true)} collections={collections} migrations={migrationItems} />
       ) : page === "realtime" ? (

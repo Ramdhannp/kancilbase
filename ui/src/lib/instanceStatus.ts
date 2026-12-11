@@ -3,7 +3,7 @@
 import { mockInstance, type InstanceInfo } from "@/data/instance";
 import type { Collection } from "@/data/types";
 import type { Migration } from "@/data/migrations";
-import { superuserEmails } from "@/lib/auth";
+import { superuserEmails } from "@/lib/mockAuth";
 
 export type CheckState = "ok" | "todo" | "problem";
 

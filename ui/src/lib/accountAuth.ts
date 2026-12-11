@@ -1,4 +1,5 @@
-import { checkPassword, readUsers, setSuperuserPassword, superuserEmails, USERS_KEY, type MockUser } from "@/lib/auth";
+import { checkPassword } from "@/lib/auth";
+import { readUsers, setSuperuserPassword, superuserEmails, USERS_KEY, type MockUser } from "@/lib/mockAuth";
 
 // Alur akun lewat email (FR-20) tiruan: lupa password, reset password, verifikasi email.
 // Nanti diganti endpoint auth-request-password-reset / auth-confirm-password-reset /

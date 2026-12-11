@@ -28,7 +28,11 @@ import { RegisterPage } from "@/components/RegisterPage";
 import { VerifyEmailPage } from "@/components/VerifyEmailPage";
 import { authRouteFromHash, type AuthRoute } from "@/lib/accountAuth";
 import { isPublicHash, peekReturnTo, rememberReturnTo, returnLabel, takeReturnTo } from "@/lib/sessionRoute";
-import { loadSession, logout, restoreSession, needsSetup, refreshSession, REFRESH_AHEAD_MS, saveSession, SESSION_END_MESSAGE, SESSION_KEY, SUPERUSERS_KEY, superuserEmails, simulateFreshInstall, simulateRevoke, type AdminSession } from "@/lib/auth";
+import { logout, REFRESH_AHEAD_MS, SESSION_END_MESSAGE, toAuthError, type AdminSession, type OAuthError } from "@/lib/auth";
+import { resetBoot, startBoot, type BootState } from "@/lib/boot";
+import { BootScreen } from "@/components/BootScreen";
+import { api, onNotSuperuser, refreshAccessToken, restoreSession } from "@/lib/http";
+import { clearSession, getSession, onLogout, readPersisted, REFRESH_KEY, subscribeSession, watchOtherTabs } from "@/lib/sessionStore";
 import { MigrationBanner } from "@/components/MigrationBanner";
 import { migrationWarnings } from "@/lib/migrationWarnings";
 import { AdminAccessPage } from "@/components/AdminAccessPage";
@@ -127,17 +131,63 @@ export default function App() {
   const [formMode, setFormMode] = useState<CollectionFormMode | null>(null);
   const [deleting, setDeleting] = useState<Collection | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [restored] = useState(restoreSession);
-  const [session, setSession] = useState<AdminSession | null>(restored.session);
-  const [setupNeeded, setSetupNeeded] = useState(needsSetup);
-  const [loginReason, setLoginReason] = useState<string | undefined>(restored.reason ? SESSION_END_MESSAGE[restored.reason] : undefined);
+  const [boot, setBoot] = useState<BootState>({ status: "loading" });
+  const [bootKey, setBootKey] = useState(0);
+  const [session, setSession] = useState<AdminSession | null>(getSession);
+  const [setupNeeded, setSetupNeeded] = useState(false);
+  const [setupTokenRequired, setSetupTokenRequired] = useState(false);
+  const [loginReason, setLoginReason] = useState<string | undefined>(undefined);
+  const [oauthError, setOauthError] = useState<OAuthError | null>(null);
+  const [forbidden, setForbidden] = useState(false);
   const [refreshState, setRefreshState] = useState<RefreshState>("idle");
   // Halaman akun publik (lupa/reset password, verifikasi email): tampil dengan atau tanpa sesi.
   const [authRoute, setAuthRoute] = useState<AuthRoute | null>(() => authRouteFromHash(window.location.hash));
 
+  // Sesi berubah (login, refresh, logout) → state React; logout global membawa alasan untuk halaman login.
   useEffect(() => {
-    if (restored.reason) saveSession(null);
-  }, [restored.reason]);
+    const offs = [
+      subscribeSession((s) => {
+        setSession(s);
+        if (!s) setRefreshState("idle");
+        else setForbidden(false);
+      }),
+      onLogout((reason) => setLoginReason(SESSION_END_MESSAGE[reason])),
+      onNotSuperuser(() => setForbidden(true)),
+      watchOtherTabs(),
+    ];
+    // Masuk dari tab lain (refresh token baru muncul di storage) → pulihkan sesi di tab ini.
+    const onStorage = (e: StorageEvent) => {
+      if ((e.key === REFRESH_KEY || e.key === null) && !getSession() && readPersisted()) {
+        restoreSession().then((ok) => ok && setLoginReason(undefined)).catch(() => {});
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      offs.forEach((off) => off());
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  // Saat dibuka: kode OAuth2 dari URL → tukar; refresh token tersimpan → pulihkan; selain itu cek status setup.
+  useEffect(() => {
+    let alive = true;
+    startBoot().then(
+      (r) => {
+        if (!alive) return;
+        setSession(r.session);
+        setSetupNeeded(r.setupNeeded);
+        setSetupTokenRequired(r.setupTokenRequired);
+        if (r.oauthError) setOauthError(r.oauthError);
+        setBoot({ status: "ready" });
+      },
+      (e: unknown) => {
+        if (alive) setBoot({ status: "error", error: toAuthError(e) });
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [bootKey]);
 
   const sessionRef = useRef(session);
   sessionRef.current = session;
@@ -158,57 +208,39 @@ export default function App() {
     if (session && window.location.hash === "#/login") window.location.replace("#/");
   }, [session]);
 
-  // Sesi dibagi antar tab (localStorage): masuk/keluar/perpanjangan di satu tab langsung berlaku di tab lain.
-  useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      // Akun superuser yang sedang dipakai dihapus dari tab lain: sesi ini ikut berakhir.
-      const cur = sessionRef.current;
-      if (cur && cur.collection === "_superusers" && (e.key === SUPERUSERS_KEY || e.key === null) && !superuserEmails().includes(cur.record.email)) {
-        endSession("removed");
-        return;
-      }
-      if (e.key !== SESSION_KEY && e.key !== null) return;
-      const next = loadSession();
-      if (next) {
-        setSession(next);
-        setLoginReason(undefined);
-        setSetupNeeded(false);
-      } else if (sessionRef.current) {
-        setSession(null);
-        setRefreshState("idle");
-        setLoginReason(SESSION_END_MESSAGE.other_tab);
-      }
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
-
-  function endSession(reason: keyof typeof SESSION_END_MESSAGE) {
-    saveSession(null);
-    setSession(null);
-    setRefreshState("idle");
-    setLoginReason(SESSION_END_MESSAGE[reason]);
-  }
-
-  async function renewSession(current: AdminSession) {
+  async function renewSession() {
     setRefreshState("refreshing");
-    const res = await refreshSession(current);
-    if (res.ok) {
-      saveSession(res.session);
-      setSession(res.session);
+    try {
+      await refreshAccessToken();
       setRefreshState("idle");
-    } else endSession(res.reason);
+    } catch {
+      setRefreshState("error"); // jaringan/5xx: sesi dipertahankan, coba lagi
+      window.setTimeout(() => renewRef.current(), 15_000);
+    }
   }
   const renewRef = useRef(renewSession);
   renewRef.current = renewSession;
 
-  // Perpanjang token akses otomatis sebelum habis; gagal 401 → kembali ke login dengan pesan.
+  // Perpanjang token akses otomatis sebelum habis; refresh ditolak → event logout → halaman login dengan alasan.
+  const accessExpiresAt = session?.expiresAt;
   useEffect(() => {
-    if (!session) return;
-    const wait = Math.max(0, new Date(session.expiresAt).getTime() - Date.now() - REFRESH_AHEAD_MS);
-    const t = window.setTimeout(() => renewRef.current(session), wait);
+    if (!accessExpiresAt) return;
+    const wait = Math.max(0, new Date(accessExpiresAt).getTime() - Date.now() - REFRESH_AHEAD_MS);
+    const t = window.setTimeout(() => renewRef.current(), wait);
     return () => window.clearTimeout(t);
-  }, [session]);
+  }, [accessExpiresAt]);
+
+  // Mode lingkungan (dev/production) dari server.
+  const sessionId = session?.record.id;
+  useEffect(() => {
+    if (!sessionId) return;
+    const ctrl = new AbortController();
+    api
+      .get<{ env: string }>("/api/admin/settings/schema", { signal: ctrl.signal })
+      .then((r) => setSchemaSettings((cur) => ({ ...cur, env: r.env === "production" ? "production" : "dev" })))
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [sessionId]);
   const [page, setPage] = useState<Page>(pageFromHash);
   const [rulesView, setRulesView] = useState(() => rulesViewFromHash(window.location.hash));
   const collectionsRef = useRef(collections);
@@ -329,13 +361,15 @@ export default function App() {
     return <VerifyEmailPage env={env} token={authRoute.token} initialEmail={authRoute.email} />;
   }
 
+  if (boot.status === "loading") return <BootScreen />;
+  if (boot.status === "error") return <BootScreen error={boot.error} onRetry={() => { resetBoot(); setBoot({ status: "loading" }); setBootKey((k) => k + 1); }} />;
+
   // Semua halaman admin butuh sesi superuser; hash tujuan dipertahankan sampai login berhasil.
   if (!session) {
-    const signIn = (s: AdminSession) => {
-      saveSession(s);
-      setSession(s);
+    const signIn = () => {
       setSetupNeeded(false);
       setLoginReason(undefined);
+      setOauthError(null);
       // Buka halaman yang dituju sebelum login; dari halaman publik (masuk/akun) ke Beranda.
       const to = takeReturnTo();
       if (to) window.location.hash = to;
@@ -344,7 +378,7 @@ export default function App() {
     if (setupNeeded) {
       return (
         <SetupPage
-          env={schemaSettings.env}
+          tokenRequired={setupTokenRequired}
           onDone={signIn}
           onAlreadySetUp={(message) => {
             setSetupNeeded(false);
@@ -353,28 +387,15 @@ export default function App() {
         />
       );
     }
-    return (
-      <LoginPage
-        env={schemaSettings.env}
-        reason={loginReason}
-        returnTo={returnLabel(returnHash)}
-        onLogin={signIn}
-        onSimulateFresh={() => {
-          simulateFreshInstall();
-          setSetupNeeded(true);
-        }}
-      />
-    );
+    return <LoginPage reason={loginReason} returnTo={returnLabel(returnHash)} oauthError={oauthError} onLogin={signIn} />;
   }
 
-  const signOut = async () => {
-    await logout();
-    endSession("logout");
-  };
+  const signOut = () => logout();
 
   return (
     <AdminLayout
       session={session}
+      forbidden={forbidden}
       onLogout={signOut}
       banner={page === "migrations" || page === "overview" ? null : <MigrationBanner warnings={migrationWarnings({ migrations: migrationItems, baseline: snapshotBaseline, collections, settings: schemaSettings })} />}
       sidebar={
@@ -383,27 +404,7 @@ export default function App() {
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
         account={
-          <SessionMenu
-            session={session}
-            env={schemaSettings.env}
-            refreshState={refreshState}
-            onRefresh={() => renewSession(session)}
-            onLogout={signOut}
-            onSimulateNonAdmin={() => {
-              const s: AdminSession = { ...session, collection: "users", record: { id: "u_7b1e", email: "rani@contoh.id" } };
-              saveSession(s);
-              setSession(s);
-            }}
-            onSimulateExpiring={() => {
-              const s = { ...session, expiresAt: new Date(Date.now() + 70_000).toISOString() };
-              saveSession(s);
-              setSession(s);
-            }}
-            onSimulateRevoke={() => {
-              simulateRevoke();
-              renewSession(session);
-            }}
-          />
+          <SessionMenu session={session} env={schemaSettings.env} refreshState={refreshState} onRefresh={() => renewSession()} onLogout={signOut} onNotice={setNotice} />
         }
       />
       }
@@ -512,7 +513,7 @@ export default function App() {
           onOpenMenu={() => setMenuOpen(true)}
         />
       ) : page === "admins" ? (
-        <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => endSession("removed")} />
+        <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => clearSession("revoked")} />
       ) : page === "quickstart" ? (
         <QuickstartPage onOpenMenu={() => setMenuOpen(true)} collections={collections} migrations={migrationItems} />
       ) : page === "realtime" ? (

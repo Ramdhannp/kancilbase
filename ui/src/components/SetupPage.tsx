@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { AlertTriangle, Check, Database, Eye, EyeOff, Loader2, ShieldCheck, Terminal } from "lucide-react";
+import { AlertTriangle, Check, Eye, EyeOff, KeyRound, Loader2, ShieldCheck, Terminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { CopyButton } from "@/components/CopyButton";
-import { checkPassword, createFirstSuperuser, fetchSetupStatus, MIN_PASSWORD, needsSetup, type AdminSession } from "@/lib/auth";
-import { POSTGRES_SOURCE_LABEL, RUNNER_LABEL, superuserCommand, type InstanceInfo } from "@/data/instance";
+import { checkPassword, createFirstSuperuser, MIN_PASSWORD, type AdminSession } from "@/lib/auth";
+import { superuserCommand } from "@/data/instance";
 import { cn } from "@/lib/utils";
 
 const BAR_TONE = ["bg-danger", "bg-danger", "bg-accent", "bg-primary", "bg-primary"];
@@ -14,13 +13,7 @@ const BAR_TONE = ["bg-danger", "bg-danger", "bg-accent", "bg-primary", "bg-prima
 const STEPS = ["Server berjalan", "Buat superuser", "Buat collection", "Coba API"];
 const TARGET_MIN = 5;
 
-function QuickstartSteps({ startedAt }: { startedAt: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 15_000);
-    return () => window.clearInterval(t);
-  }, []);
-  const minutes = Math.max(0, Math.floor((now - new Date(startedAt).getTime()) / 60_000));
+function QuickstartSteps() {
   return (
     <nav aria-label="Langkah mulai cepat" className="space-y-2">
       <ol className="flex items-center gap-1.5">
@@ -43,67 +36,30 @@ function QuickstartSteps({ startedAt }: { startedAt: string }) {
           );
         })}
       </ol>
-      <p className="text-center text-[11px] text-fg-muted">
-        {minutes < 1 ? "Server baru saja menyala" : `Server menyala ${minutes} menit lalu`} · target sampai data pertama &lt; {TARGET_MIN} menit
-      </p>
+      <p className="text-center text-[11px] text-fg-muted">Target sampai data pertama &lt; {TARGET_MIN} menit</p>
     </nav>
   );
 }
 
-function InstanceCard({ info }: { info: InstanceInfo }) {
-  return (
-    <section aria-label="Info instance" className="space-y-2 rounded-lg border border-border bg-surface p-4 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <p className="flex items-center gap-1.5 font-medium">
-          <Database className="size-3.5" aria-hidden="true" />
-          Instance ini
-        </p>
-        <div className="flex gap-1">
-          <Badge tone="info">{RUNNER_LABEL[info.runner]}</Badge>
-          <Badge tone={info.env === "production" ? "danger" : "accent"}>{info.env === "production" ? "production" : "dev"}</Badge>
-        </div>
-      </div>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-fg-muted">
-        <dt>PostgreSQL</dt>
-        <dd className="text-fg">
-          {info.postgres.version} · {POSTGRES_SOURCE_LABEL[info.postgres.source]}
-        </dd>
-        {info.dataDir && (
-          <>
-            <dt>Data</dt>
-            <dd>
-              <code className="font-mono text-fg">{info.dataDir}</code> (otomatis masuk .gitignore)
-            </dd>
-          </>
-        )}
-        <dt>Migrasi</dt>
-        <dd>
-          <span className="text-fg">{info.migrationsApplied} sudah dijalankan</span> · folder <code className="font-mono text-fg">{info.migrationsDir}</code>
-        </dd>
-        <dt>Versi</dt>
-        <dd className="font-mono text-fg">kancil {info.version}</dd>
-      </dl>
-    </section>
-  );
-}
-
-type Fields = Partial<Record<"email" | "password" | "confirm", string>>;
+type Fields = Partial<Record<"email" | "password" | "confirm" | "setupToken", string>>;
 
 interface SetupPageProps {
-  env: "dev" | "production";
+  /** Server memakai KANCIL_SETUP_TOKEN: token setup wajib diisi (GET /api/admin/setup). */
+  tokenRequired: boolean;
   onDone: (session: AdminSession) => void;
-  /** Setup sudah diselesaikan pihak lain (403): kembali ke login. */
+  /** Setup sudah diselesaikan pihak lain (403 setup_done): kembali ke login. */
   onAlreadySetUp: (message: string) => void;
 }
 
-export function SetupPage({ env, onDone, onAlreadySetUp }: SetupPageProps) {
-  const [instance, setInstance] = useState<InstanceInfo | null>(null);
+export function SetupPage({ tokenRequired, onDone, onAlreadySetUp }: SetupPageProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [setupToken, setSetupToken] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [fields, setFields] = useState<Fields>({});
+  const [formError, setFormError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);
 
@@ -111,32 +67,7 @@ export function SetupPage({ env, onDone, onAlreadySetUp }: SetupPageProps) {
     emailRef.current?.focus();
   }, []);
 
-  // Status setup + info instance. Bila superuser sudah dibuat dari tempat lain (CLI/tab lain),
-  // halaman ini tidak berlaku lagi: kembali ke login.
-  const alreadyRef = useRef(onAlreadySetUp);
-  alreadyRef.current = onAlreadySetUp;
-  useEffect(() => {
-    let alive = true;
-    fetchSetupStatus().then((st) => {
-      if (!alive) return;
-      if (!st.needsSetup) alreadyRef.current("Setup sudah selesai: superuser pertama sudah ada. Silakan masuk.");
-      else if (st.instance) setInstance(st.instance);
-    });
-    // Superuser dibuat dari tab lain: halaman setup mati tanpa menunggu kirim form.
-    const onStorage = (e: StorageEvent) => {
-      if (e.key !== null && e.key !== "kb_mock_superusers") return;
-      if (!needsSetup()) alreadyRef.current("Setup sudah selesai: superuser pertama sudah ada. Silakan masuk.");
-    };
-    window.addEventListener("storage", onStorage);
-    return () => {
-      alive = false;
-      window.removeEventListener("storage", onStorage);
-    };
-  }, []);
-
-  const effectiveEnv = instance?.env ?? env;
-  const cli = superuserCommand(instance?.runner ?? "serve");
-
+  const cli = superuserCommand("serve");
   const check = checkPassword(password, email);
   const mismatch = confirm !== "" && confirm !== password;
 
@@ -144,12 +75,19 @@ export function SetupPage({ env, onDone, onAlreadySetUp }: SetupPageProps) {
     e.preventDefault();
     if (busy) return;
     setTouched(true);
+    setFormError(null);
     setBusy(true);
-    const res = await createFirstSuperuser(email, password, confirm);
+    const res = await createFirstSuperuser(email, password, confirm, setupToken);
     setBusy(false);
     if (res.ok) return onDone(res.session);
-    if (res.error.status === 403) return onAlreadySetUp(res.error.message);
-    setFields(res.error.fields ?? {});
+    const err = res.error;
+    if (err.code === "setup_done") return onAlreadySetUp(err.message);
+    if (err.code === "setup_token_required" || err.code === "setup_token_invalid") {
+      setFields({ setupToken: err.message });
+      return;
+    }
+    setFields(err.fields ?? {});
+    if (!err.fields) setFormError(err.message);
   }
 
   return (
@@ -161,19 +99,46 @@ export function SetupPage({ env, onDone, onAlreadySetUp }: SetupPageProps) {
           <p className="max-w-xs text-[13px] text-fg-muted">Belum ada superuser. Buat akun admin pertama untuk mulai mengelola collection.</p>
         </div>
 
-        {instance ? <QuickstartSteps startedAt={instance.startedAt} /> : <div className="h-11 animate-pulse rounded-md bg-surface-muted" aria-hidden="true" />}
+        <QuickstartSteps />
 
-        {effectiveEnv === "production" && (
-          <div role="alert" className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
+        {!tokenRequired && (
+          <div role="note" className="flex gap-2 rounded-md border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-accent">
             <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
             <p>
-              Mode production: siapa pun yang membuka halaman ini lebih dulu bisa menjadi superuser. Bila server sudah bisa diakses publik, lebih aman membuat
-              superuser lewat CLI di bawah.
+              Siapa pun yang membuka halaman ini lebih dulu bisa menjadi superuser. Bila server sudah bisa diakses publik, isi <code className="font-mono">KANCIL_SETUP_TOKEN</code> di
+              server atau buat superuser lewat CLI di bawah.
             </p>
           </div>
         )}
 
         <form onSubmit={submit} noValidate className="space-y-4 rounded-lg border border-border bg-surface p-5 shadow-sm">
+          {formError && (
+            <div role="alert" className="flex gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
+              <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+              <p>{formError}</p>
+            </div>
+          )}
+          {tokenRequired && (
+            <div className="space-y-1.5">
+              <label htmlFor="setup-token" className="flex items-center gap-1.5 text-[13px] font-medium">
+                <KeyRound className="size-3.5" aria-hidden="true" />
+                Token setup
+              </label>
+              <Input
+                id="setup-token"
+                type="password"
+                autoComplete="off"
+                value={setupToken}
+                onChange={(e) => setSetupToken(e.target.value)}
+                aria-invalid={!!fields.setupToken}
+                aria-describedby="setup-token-help"
+                className={cn("h-9 font-mono", fields.setupToken && "border-danger")}
+              />
+              <p id="setup-token-help" className={cn("text-xs", fields.setupToken ? "text-danger" : "text-fg-muted")}>
+                {fields.setupToken ?? "Server ini meminta token setup: nilai KANCIL_SETUP_TOKEN di environment server."}
+              </p>
+            </div>
+          )}
           <div className="space-y-1.5">
             <label htmlFor="setup-email" className="text-[13px] font-medium">
               Email superuser
@@ -283,12 +248,10 @@ export function SetupPage({ env, onDone, onAlreadySetUp }: SetupPageProps) {
             <CopyButton text={cli} className="text-sidebar-text" />
           </div>
           <p className="text-fg-muted">
-            {instance?.runner === "docker" ? "Jalankan dari folder docker-compose.yml. " : ""}Password diminta secara interaktif, jadi tidak tersimpan di riwayat shell. Muat ulang
+            Password diminta secara interaktif, jadi tidak tersimpan di riwayat shell. Muat ulang
             halaman ini setelahnya.
           </p>
         </div>
-
-        {instance && <InstanceCard info={instance} />}
       </div>
     </main>
   );

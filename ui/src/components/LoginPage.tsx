@@ -2,30 +2,27 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { AlertTriangle, Eye, EyeOff, Info, Loader2, LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { authWithPassword, DEMO_CREDENTIALS, LOGIN_MAX_FAILS, remainingAttempts, type AdminSession, type AuthError } from "@/lib/auth";
+import { authWithPassword, type AdminSession, type AuthError, type OAuthError } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { OAuthButtons } from "@/components/OAuthButtons";
-import { callbackErrorMessage, type OAuthError } from "@/lib/oauth";
 
 interface LoginPageProps {
-  env: "dev" | "production";
   onLogin: (session: AdminSession) => void;
   /** Pesan dari luar, mis. sesi kedaluwarsa. */
   reason?: string;
   /** Nama halaman yang dituju sebelum login; dibuka setelah masuk. */
   returnTo?: string | null;
-  /** Hanya mode dev, data tiruan: tampilkan halaman setup seperti instalasi baru. */
-  onSimulateFresh?: () => void;
+  /** Galat dari callback OAuth2 (?error=…), sudah dibaca App dari URL. */
+  oauthError?: OAuthError | null;
 }
 
-export function LoginPage({ env, onLogin, reason, returnTo, onSimulateFresh }: LoginPageProps) {
+export function LoginPage({ onLogin, reason, returnTo, oauthError: initialOauthError }: LoginPageProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<AuthError | null>(null);
-  // Error dari callback provider, mis. #/login?error=access_denied.
-  const [oauthError, setOauthError] = useState<OAuthError | null>(() => callbackErrorMessage(new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("error")));
+  const [oauthError, setOauthError] = useState<OAuthError | null>(initialOauthError ?? null);
   const [capsLock, setCapsLock] = useState(false);
   const [lockedUntil, setLockedUntil] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -58,13 +55,7 @@ export function LoginPage({ env, onLogin, reason, returnTo, onSimulateFresh }: L
     setBusy(true);
     setError(null);
     setOauthError(null);
-    let res: Awaited<ReturnType<typeof authWithPassword>>;
-    try {
-      res = await authWithPassword(email, password);
-    } catch {
-      // Jaringan putus / server mati: jangan tampilkan detail teknis, cukup saran.
-      res = { ok: false, error: { status: 0, message: "Tidak bisa menghubungi server. Periksa koneksi lalu coba lagi." } };
-    }
+    const res = await authWithPassword(email, password);
     setBusy(false);
     if (res.ok) {
       onLogin(res.session);
@@ -90,7 +81,6 @@ export function LoginPage({ env, onLogin, reason, returnTo, onSimulateFresh }: L
     setCapsLock(e.getModifierState("CapsLock"));
   }
 
-  const left = remainingAttempts();
   const fieldErr = error?.fields;
 
   return (
@@ -133,9 +123,9 @@ export function LoginPage({ env, onLogin, reason, returnTo, onSimulateFresh }: L
                 ) : error.status === 0 || error.status >= 500 ? (
                   <p>Isian kamu tidak diubah; tekan Masuk untuk mencoba lagi.</p>
                 ) : error.status === 429 ? (
-                  <p>{locked ? `Coba lagi dalam ${lockLeft} detik.` : "Silakan coba lagi."}</p>
+                  locked ? null : <p>Silakan coba lagi.</p>
                 ) : (
-                  left < LOGIN_MAX_FAILS && left > 0 && <p>Sisa {left} percobaan sebelum dibatasi sementara.</p>
+                  error.remainingAttempts !== undefined && error.remainingAttempts > 0 && <p>Sisa {error.remainingAttempts} percobaan sebelum dibatasi sementara.</p>
                 )}
               </div>
             </div>
@@ -210,7 +200,7 @@ export function LoginPage({ env, onLogin, reason, returnTo, onSimulateFresh }: L
             {busy ? "Memeriksa…" : locked ? `Tunggu ${lockLeft} dtk` : "Masuk"}
           </Button>
 
-          <OAuthButtons env={env} disabled={busy} onLogin={onLogin} onError={setOauthError} />
+          <OAuthButtons disabled={busy} />
         </form>
 
         <div className="space-y-2 text-center text-xs text-fg-muted">
@@ -226,28 +216,6 @@ export function LoginPage({ env, onLogin, reason, returnTo, onSimulateFresh }: L
               Daftar akun
             </a>
           </p>
-          {env === "dev" && (
-            <p className="rounded-md border border-dashed border-border px-3 py-2">
-              Data tiruan: <span className="font-mono text-fg">{DEMO_CREDENTIALS.email}</span> / <span className="font-mono text-fg">{DEMO_CREDENTIALS.password}</span>
-              {" · "}
-              <a href="?server=error#/login" className="underline underline-offset-2 hover:text-fg">
-                galat server
-              </a>
-              {" · "}
-              <a href="?server=down#/login" className="underline underline-offset-2 hover:text-fg">
-                server mati
-              </a>
-              {onSimulateFresh && (
-                <>
-                  {" · "}
-                  <button type="button" onClick={onSimulateFresh} className="underline underline-offset-2 hover:text-fg">
-                    simulasikan instalasi baru
-                  </button>
-                </>
-              )}
-            </p>
-          )}
-          <p className={cn("font-mono text-[10px]", env === "production" ? "text-danger" : "text-accent")}>{env === "production" ? "PRODUCTION" : "DEV"}</p>
         </div>
       </div>
     </main>

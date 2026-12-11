@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronUp, UserX, Clock, KeyRound, Loader2, LogOut, RefreshCw, ShieldOff, Timer } from "lucide-react";
-import type { AdminSession } from "@/lib/auth";
+import { ChevronUp, Clock, KeyRound, Loader2, LogOut, MonitorSmartphone, RefreshCw, Timer, XCircle } from "lucide-react";
+import { listOwnSessions, revokeOtherSessions, revokeOwnSession, type AdminSession, type OwnSession } from "@/lib/auth";
+import { useQuery } from "@/lib/useApi";
 import { cn } from "@/lib/utils";
 
 function fmtClock(iso: string) {
@@ -16,6 +17,14 @@ function fmtLeft(ms: number) {
   return h < 24 ? `${h} jam` : `${Math.floor(h / 24)} hari`;
 }
 
+/** Ringkas User-Agent jadi "Browser · OS" tanpa pustaka. */
+export function deviceLabel(ua: string): string {
+  if (!ua) return "Perangkat tidak dikenal";
+  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : /curl\//i.test(ua) ? "curl" : "Browser";
+  const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${browser} · ${os}` : browser;
+}
+
 export type RefreshState = "idle" | "refreshing" | "error";
 
 interface SessionMenuProps {
@@ -24,16 +33,16 @@ interface SessionMenuProps {
   refreshState: RefreshState;
   onRefresh: () => void;
   onLogout: () => void;
-  /** Hanya mode dev, data tiruan. */
-  onSimulateExpiring?: () => void;
-  onSimulateRevoke?: () => void;
-  onSimulateNonAdmin?: () => void;
+  onNotice?: (message: string) => void;
 }
 
-export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, onSimulateExpiring, onSimulateRevoke, onSimulateNonAdmin }: SessionMenuProps) {
+export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, onNotice }: SessionMenuProps) {
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [busy, setBusy] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const sessions = useQuery((signal) => listOwnSessions(signal), [], { enabled: open });
 
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 1000);
@@ -55,14 +64,45 @@ export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, o
   }, [open]);
 
   const accessLeft = new Date(session.expiresAt).getTime() - now;
-  const refreshLeft = session.refreshExpiresAt ? new Date(session.refreshExpiresAt).getTime() - now : null;
+  const refreshLeft = new Date(session.refreshExpiresAt).getTime() - now;
   const soon = accessLeft < 2 * 60 * 1000;
   const email = session.record.email;
+  const list = sessions.data ?? [];
+  const current = list.find((s) => s.current);
+  const others = list.filter((s) => !s.current);
+
+  async function revokeOne(s: OwnSession) {
+    setBusy(s.id);
+    setActionError(null);
+    try {
+      await revokeOwnSession(s.id);
+      onNotice?.("Sesi perangkat itu dicabut.");
+      sessions.reload();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Gagal mencabut sesi.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function revokeAllOthers() {
+    setBusy("others");
+    setActionError(null);
+    try {
+      const n = await revokeOtherSessions();
+      onNotice?.(n > 0 ? `${n} sesi lain dicabut.` : "Tidak ada sesi lain yang aktif.");
+      sessions.reload();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Gagal mencabut sesi.");
+    } finally {
+      setBusy(null);
+    }
+  }
 
   return (
     <div ref={ref} className="relative">
       {open && (
-        <div role="dialog" aria-label="Status sesi" className="absolute bottom-full left-0 z-50 mb-2 w-72 rounded-lg border border-border bg-surface text-xs text-fg shadow-lg">
+        <div role="dialog" aria-label="Status sesi" className="absolute bottom-full left-0 z-50 mb-2 max-h-[80vh] w-72 overflow-y-auto rounded-lg border border-border bg-surface text-xs text-fg shadow-lg">
           <div className="space-y-1 border-b border-border p-3">
             <p className="truncate text-sm font-semibold">{email}</p>
             <p className="text-fg-muted">
@@ -74,7 +114,7 @@ export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, o
               <Clock className="size-3" aria-hidden="true" />
               Masuk
             </dt>
-            <dd>{fmtClock(session.issuedAt)} UTC</dd>
+            <dd>{current ? `${fmtClock(current.createdAt)} UTC` : sessions.loading ? "…" : "—"}</dd>
             <dt className="flex items-center gap-1 text-fg-muted">
               <Timer className="size-3" aria-hidden="true" />
               Token akses
@@ -89,7 +129,7 @@ export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, o
               <KeyRound className="size-3" aria-hidden="true" />
               Sesi berakhir
             </dt>
-            <dd>{refreshLeft !== null ? `${fmtLeft(refreshLeft)} lagi, lalu harus masuk ulang` : "—"}</dd>
+            <dd>{refreshLeft > 0 ? `${fmtLeft(refreshLeft)} lagi, lalu harus masuk ulang` : "segera"}</dd>
             {session.refreshedAt && (
               <>
                 <dt className="text-fg-muted">Diperbarui</dt>
@@ -97,6 +137,48 @@ export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, o
               </>
             )}
           </dl>
+          <div className="space-y-1.5 border-t border-border p-3">
+            <p className="flex items-center gap-1 font-medium">
+              <MonitorSmartphone className="size-3" aria-hidden="true" />
+              Sesi aktif{sessions.data ? ` (${list.length})` : ""}
+            </p>
+            {sessions.loading && !sessions.data && <p className="text-fg-muted">Memuat…</p>}
+            {sessions.error && (
+              <p role="alert" className="text-danger">
+                Daftar sesi tidak bisa dimuat. {sessions.error.message}
+              </p>
+            )}
+            {sessions.data && others.length === 0 && <p className="text-fg-muted">Tidak ada sesi lain.</p>}
+            {others.map((s) => (
+              <div key={s.id} className="flex items-center gap-2 rounded-md bg-surface-muted px-2 py-1.5">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium">{deviceLabel(s.userAgent)}</p>
+                  <p className="truncate text-[11px] text-fg-muted">
+                    <span className="font-mono">{s.ip || "—"}</span> · aktif {fmtClock(s.lastActiveAt)} UTC
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => revokeOne(s)}
+                  disabled={busy !== null}
+                  className="rounded-sm p-1 text-danger hover:bg-danger-soft disabled:opacity-50"
+                  aria-label={`Cabut sesi ${deviceLabel(s.userAgent)} ${s.ip}`}
+                >
+                  {busy === s.id ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <XCircle className="size-3.5" aria-hidden="true" />}
+                </button>
+              </div>
+            ))}
+            {others.length > 0 && (
+              <button type="button" onClick={revokeAllOthers} disabled={busy !== null} className="w-full rounded-md border border-border px-2 py-1.5 text-left text-danger hover:bg-danger-soft disabled:opacity-50">
+                {busy === "others" ? "Mencabut…" : "Keluarkan semua perangkat lain"}
+              </button>
+            )}
+            {actionError && (
+              <p role="alert" className="text-danger">
+                {actionError}
+              </p>
+            )}
+          </div>
           <div className="space-y-1 border-t border-border p-2">
             <button
               type="button"
@@ -112,29 +194,6 @@ export function SessionMenu({ session, env, refreshState, onRefresh, onLogout, o
               Keluar
             </button>
           </div>
-          {env === "dev" && (onSimulateExpiring || onSimulateRevoke) && (
-            <div className="space-y-1 border-t border-dashed border-border p-2">
-              <p className="px-2 text-[10px] font-semibold tracking-wide text-fg-muted uppercase">Simulasi (data tiruan)</p>
-              {onSimulateExpiring && (
-                <button type="button" onClick={onSimulateExpiring} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-surface-muted">
-                  <Timer className="size-3.5" aria-hidden="true" />
-                  Token habis dalam 70 dtk
-                </button>
-              )}
-              {onSimulateRevoke && (
-                <button type="button" onClick={onSimulateRevoke} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-surface-muted">
-                  <ShieldOff className="size-3.5" aria-hidden="true" />
-                  Cabut sesi dari perangkat lain
-                </button>
-              )}
-              {onSimulateNonAdmin && (
-                <button type="button" onClick={onSimulateNonAdmin} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-surface-muted">
-                  <UserX className="size-3.5" aria-hidden="true" />
-                  Pakai token akun users (bukan superuser)
-                </button>
-              )}
-            </div>
-          )}
         </div>
       )}
       <button

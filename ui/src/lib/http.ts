@@ -158,6 +158,14 @@ export async function restoreSession(): Promise<boolean> {
   return (await refreshAccessToken()) !== null;
 }
 
+const forbiddenListeners = new Set<() => void>();
+
+/** Dipanggil saat /api/admin/* menjawab 403 `not_superuser`. */
+export function onNotSuperuser(fn: () => void): () => void {
+  forbiddenListeners.add(fn);
+  return () => forbiddenListeners.delete(fn);
+}
+
 // ---- request ----------------------------------------------------------------------------------
 
 /**
@@ -174,7 +182,12 @@ export async function request<T = unknown>(method: string, path: string, o: Requ
     const fresh = await refreshAccessToken();
     if (fresh) res = await send(method, path, o, fresh);
   }
-  if (!res.ok) throw await toApiError(res);
+  if (!res.ok) {
+    const err = await toApiError(res);
+    // Token sah tetapi bukan superuser (mis. akun `users`): beri tahu UI supaya menampilkan halaman 403.
+    if (err.status === 403 && err.data.code === "not_superuser") for (const fn of forbiddenListeners) fn();
+    throw err;
+  }
   if (res.status === 204 || res.headers.get("Content-Length") === "0") return undefined as T;
   const ct = res.headers.get("Content-Type") ?? "";
   if (!ct.includes("json")) return (await res.text()) as T;

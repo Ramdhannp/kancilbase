@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BookOpen, Globe, Lock, LogIn, RotateCcw, Save, ShieldCheck, UserCheck } from "lucide-react";
 import type { Collection, RuleLogEntry, RuleOperation, Rules } from "@/data/types";
 import { AccessTester } from "@/components/AccessTester";
@@ -8,7 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import { caretExcerpt, checkRule, type RuleCheck } from "@/lib/ruleCheck";
+import { caretExcerpt, type RuleCheck } from "@/lib/ruleCheck";
+import { saveRules, validateRules } from "@/lib/rulesApi";
+import { schemaErrorMessage } from "@/lib/schemaApi";
 
 /** Error (memblokir simpan) dan peringatan untuk satu rule. */
 function RuleProblems({ id, rule, check }: { id?: string; rule: string | null; check: RuleCheck }) {
@@ -92,12 +94,15 @@ interface RulesEditorProps {
   collection: Collection;
   collections: Collection[];
   logs: RuleLogEntry[];
-  onLog: (entries: RuleLogEntry[]) => void;
-  onChange: (c: Collection) => void;
+  env: "dev" | "production";
+  /** Rule tersimpan di server: collection terbaru; induk memuat ulang riwayat. */
+  onSaved: (c: Collection) => void;
   onNotice: (msg: string) => void;
 }
 
-export function RulesEditor({ collection, collections, logs, onLog, onChange, onNotice }: RulesEditorProps) {
+const NO_CHECK: RuleCheck = { error: null, warnings: [] };
+
+export function RulesEditor({ collection, collections, logs, env, onSaved, onNotice }: RulesEditorProps) {
   const [draft, setDraft] = useState<Rules>(collection.rules);
   // Teks kustom diingat per operasi supaya tidak hilang saat berpindah mode.
   const [customText, setCustomText] = useState<Record<RuleOperation, string>>(() => {
@@ -106,6 +111,9 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
     return out;
   });
   const [confirming, setConfirming] = useState(false);
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   // Mode "Kustom" yang dipilih eksplisit tetap kustom walau teksnya kebetulan sama dengan preset.
   const [forcedCustom, setForcedCustom] = useState<Partial<Record<RuleOperation, boolean>>>({});
   const owner = ownerField(collection, collections);
@@ -115,7 +123,34 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
   );
 
   const changed = OPERATIONS.filter(({ op }) => (draft[op] ?? null) !== (collection.rules[op] ?? null));
-  const checks = Object.fromEntries(OPERATIONS.map(({ op }) => [op, checkRule(draft[op], op, collection, collections)])) as Record<RuleOperation, RuleCheck>;
+  // Validasi di server (debounce): sintaks, field/relasi yang dirujuk, dan peringatan, lengkap dengan posisi galat.
+  const draftKey = JSON.stringify(OPERATIONS.map(({ op }) => draft[op] ?? null));
+  const [checked, setChecked] = useState<{ key: string; checks: Partial<Record<RuleOperation, RuleCheck>>; failed?: string }>({ key: "", checks: {} });
+  useEffect(() => {
+    const rules: Partial<Record<RuleOperation, string | null>> = {};
+    for (const { op } of OPERATIONS) if ((draft[op] ?? "").trim() !== "") rules[op] = draft[op];
+    if (Object.keys(rules).length === 0) {
+      setChecked({ key: draftKey, checks: {} });
+      return;
+    }
+    const ctrl = new AbortController();
+    const t = window.setTimeout(() => {
+      validateRules(collection.id, rules, ctrl.signal).then(
+        (checks) => !ctrl.signal.aborted && setChecked({ key: draftKey, checks }),
+        (e: unknown) => {
+          if (ctrl.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+          setChecked({ key: draftKey, checks: {}, failed: schemaErrorMessage(e) });
+        },
+      );
+    }, 400);
+    return () => {
+      window.clearTimeout(t);
+      ctrl.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey, collection.id]);
+  const checking = checked.key !== draftKey;
+  const checks = Object.fromEntries(OPERATIONS.map(({ op }) => [op, checked.checks[op] ?? NO_CHECK])) as Record<RuleOperation, RuleCheck>;
   const invalid = OPERATIONS.filter(({ op }) => checks[op].error);
 
   function setMode(op: RuleOperation, mode: Mode) {
@@ -148,25 +183,27 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
     setForcedCustom({});
   }
 
-  function save() {
-    const rules = { ...draft };
-    for (const { op } of OPERATIONS) if (typeof rules[op] === "string") rules[op] = (rules[op] as string).trim();
-    const at = new Date().toISOString();
-    onLog(
-      changed.map(({ op }) => ({
-        id: `log_${at}_${op}`,
-        collectionId: collection.id,
-        op,
-        before: collection.rules[op],
-        after: rules[op],
-        actor: "admin@contoh.id",
-        at,
-      })),
-    );
-    onChange({ ...collection, rules });
-    setDraft(rules);
-    setConfirming(false);
-    onNotice(`${changed.length} rule ${collection.name} disimpan.`);
+  async function save() {
+    if (saving) return;
+    const rules: Partial<Record<RuleOperation, string | null>> = {};
+    for (const { op } of changed) {
+      const v = draft[op];
+      rules[op] = typeof v === "string" ? (v.trim() === "" ? null : v.trim()) : null;
+    }
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const res = await saveRules(collection.id, rules, reason);
+      setReason("");
+      setConfirming(false);
+      onSaved(res.collection);
+      setDraft(res.collection.rules);
+      onNotice(`${changed.length} rule ${collection.name} disimpan.`);
+    } catch (e) {
+      setSaveError(schemaErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -191,13 +228,18 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
             <RotateCcw aria-hidden="true" />
             Batalkan
           </Button>
-          <Button variant="primary" onClick={() => setConfirming(true)} disabled={!changed.length || invalid.length > 0}>
+          <Button variant="primary" onClick={() => setConfirming(true)} disabled={!changed.length || invalid.length > 0 || checking}>
             <Save aria-hidden="true" />
             Simpan rule
           </Button>
         </div>
       </div>
 
+      {checked.failed && !checking && (
+        <p role="alert" className="mx-4 mt-3 rounded-md bg-danger-soft px-3 py-2 text-xs text-danger">
+          Validasi rule di server gagal: {checked.failed}
+        </p>
+      )}
       <div className="grid gap-4 p-4 xl:grid-cols-[1fr_18rem]">
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -409,6 +451,25 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
                   </li>
                 ))}
               </ul>
+              <div className="mt-4 space-y-1.5">
+                <label htmlFor="rules-reason" className="text-[13px] font-medium">
+                  Alasan perubahan {env === "production" ? <span className="text-danger">(wajib di production)</span> : <span className="text-fg-muted">(opsional)</span>}
+                </label>
+                <textarea
+                  id="rules-reason"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  rows={2}
+                  maxLength={500}
+                  placeholder="mis. buka baca publik untuk halaman katalog"
+                  className="w-full rounded-md border border-border bg-surface px-3 py-2 text-[13px]"
+                />
+              </div>
+              {saveError && (
+                <p role="alert" className="mt-3 rounded-md bg-danger-soft px-3 py-2 text-xs text-danger">
+                  {saveError}
+                </p>
+              )}
               <p className="mt-4 text-xs text-fg-muted">
                 Perubahan dicatat ke <span className="font-mono">_logs</span>. Di production, jalankan <span className="font-mono">kancil migrate snapshot</span>{" "}
                 supaya file migrasi ikut terbarui.
@@ -416,9 +477,9 @@ export function RulesEditor({ collection, collections, logs, onLog, onChange, on
             </DialogBody>
             <DialogFooter>
               <Button onClick={() => setConfirming(false)}>Kembali</Button>
-              <Button variant="primary" onClick={save}>
+              <Button variant="primary" onClick={save} disabled={saving || (env === "production" && reason.trim() === "")}>
                 <Save aria-hidden="true" />
-                Simpan
+                {saving ? "Menyimpan…" : "Simpan"}
               </Button>
             </DialogFooter>
           </>

@@ -59,4 +59,10 @@ export interface RuleLogEntry {
   after: string | null;
   actor: string;
   at: string;
+  /** Alasan perubahan (dicatat server; wajib di production). */
+  reason?: string;
+  /** Mode server saat rule diubah. */
+  env?: string;
+  /** File migrasi yang memuat perubahan ini; kosong = belum ada di file. */
+  recordedIn?: string;
 }

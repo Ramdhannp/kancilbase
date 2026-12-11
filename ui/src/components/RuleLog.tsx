@@ -80,6 +80,11 @@ export function RuleLog({ entries, onRestore, historyHref }: RuleLogProps) {
                 <p className="truncate text-fg-muted" title={e.actor}>
                   {e.actor}
                 </p>
+                {e.reason && (
+                  <p className="text-fg-muted" title="Alasan perubahan">
+                    “{e.reason}”
+                  </p>
+                )}
               </div>
               <div className="min-w-0 space-y-1">
                 <RuleText rule={e.before} tone="old" />

@@ -114,6 +114,10 @@ type Server struct {
 	// StartedAt waktu server mulai (nol = saat pertama dibutuhkan).
 	StartedAt   time.Time
 	startedOnce sync.Once
+	// SetupToken (KANCIL_SETUP_TOKEN): bila diisi, POST /api/admin/setup wajib membawanya di header
+	// X-Kancil-Setup-Token (atau field setupToken di body). Kosong = setup terbuka selama belum
+	// ada superuser. Tidak pernah dikirim ke klien; GET /api/admin/setup hanya melaporkan apakah wajib.
+	SetupToken string
 	// HTTPClient untuk memanggil provider OAuth2 (nil = klien bawaan, timeout 10 detik).
 	HTTPClient *http.Client
 }
@@ -214,6 +218,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/settings/email", s.getEmailSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/email", s.updateEmailSettings)
 	admin.HandleFunc("POST /api/admin/settings/email/test", s.sendTestEmail)
+	admin.HandleFunc("PATCH /api/admin/me", s.updateMe)
 	admin.HandleFunc("GET /api/admin/superusers", s.listSuperusers)
 	admin.HandleFunc("POST /api/admin/superusers", s.createSuperuser)
 	admin.HandleFunc("DELETE /api/admin/superusers/{id}", s.deleteSuperuser)
@@ -223,6 +228,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
 	admin.HandleFunc("GET /api/admin/plugins", s.listPlugins)
 	admin.HandleFunc("PATCH /api/admin/plugins/{name}", s.updatePlugin)
+	admin.HandleFunc("GET /api/admin/plugins/logs/payments", s.paymentLogs)
+	admin.HandleFunc("GET /api/admin/plugins/logs/otp", s.otpLogs)
 	admin.HandleFunc("PATCH /api/admin/plugins/{name}/config", s.updatePluginConfig)
 	admin.HandleFunc("POST /api/admin/hooks/reload", s.reloadHooks)
 	admin.HandleFunc("GET /api/admin/hooks/logs", s.hookLogs)

@@ -56,6 +56,26 @@ Jalankan dengan Postgres 14+ eksternal:
 docker run -e DATABASE_URL=postgres://user:pass@host:5432/db -e KANCIL_ENV=production -p 8090:8090 proyek-saya
 ```
 
+### Mengamankan setup superuser pertama
+
+Selama belum ada superuser, siapa pun yang membuka admin UI lebih dulu bisa membuatnya. Di production
+pilih salah satu sebelum instance bisa dijangkau dari jaringan:
+
+```bash
+docker run --rm -e DATABASE_URL=... proyek-saya superuser create --email admin@contoh.id
+```
+
+atau setel `KANCIL_SETUP_TOKEN` (minimal 16 karakter acak, mis. `openssl rand -hex 24`). Dengan token,
+`POST /api/admin/setup` wajib membawanya di header `X-Kancil-Setup-Token` (atau field `setupToken`)
+dan halaman setup memintanya; token yang salah dibatasi laju per IP. Token tidak berlaku lagi setelah
+superuser pertama ada. Tanpa keduanya, startup di `KANCIL_ENV=production` mencetak peringatan tegas.
+`kancil superuser create` tidak butuh token.
+
+Kebijakan password sama untuk pengguna dan superuser: minimal 10 karakter, tidak sama dengan atau
+mengandung email (atau bagian depannya), dan tidak ada di daftar password umum yang ditanam di binary.
+Superuser mengganti password atau email sendiri lewat `PATCH /api/admin/me` (butuh
+`currentPassword`; ganti password mencabut sesi lain).
+
 Saat deploy, jalankan migrasi sekali sebelum instance baru menerima trafik (advisory lock
 mencegah bentrok bila beberapa instance menjalankannya bersamaan):
 

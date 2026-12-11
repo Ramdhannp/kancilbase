@@ -203,6 +203,22 @@ func openDB(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
+// EnvSetupToken nama variabel lingkungan token setup superuser pertama; MinSetupTokenLen panjang
+// minimumnya (token pendek mudah ditebak).
+const (
+	EnvSetupToken    = "KANCIL_SETUP_TOKEN"
+	MinSetupTokenLen = 16
+)
+
+// setupToken membaca KANCIL_SETUP_TOKEN ("" = tidak diatur) dan menolak token yang terlalu pendek.
+func (a *App) setupToken() (string, error) {
+	tok := a.env(EnvSetupToken)
+	if tok != "" && len(tok) < MinSetupTokenLen {
+		return "", fmt.Errorf("%s terlalu pendek: minimal %d karakter (contoh: openssl rand -hex 24)", EnvSetupToken, MinSetupTokenLen)
+	}
+	return tok, nil
+}
+
 // runServer merangkai semua komponen dan melayani HTTP sampai ctx dibatalkan.
 func (a *App) runServer(ctx context.Context, f serverFlags, dsn string) error {
 	return a.runServerWith(ctx, f, dsn, "")
@@ -213,6 +229,10 @@ func (a *App) runServer(ctx context.Context, f serverFlags, dsn string) error {
 func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG string) error {
 	log := a.logger()
 	cfg, err := a.loadConfig(f.cfg)
+	if err != nil {
+		return err
+	}
+	setupToken, err := a.setupToken()
 	if err != nil {
 		return err
 	}
@@ -231,6 +251,8 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	if msg := proxyWarning(cfg.Env, f.publicURL, srv.TrustedProxies.Enabled()); msg != "" {
 		log.Warn(msg)
 	}
+	// Token setup opsional: bila diisi, halaman/endpoint setup superuser pertama wajib membawanya.
+	srv.SetupToken = setupToken
 	// Setelan SMTP non-rahasia ada di _settings (admin UI); kredensial hanya dari environment.
 	srv.SMTPCredentials = mailer.Credentials{Username: a.env(mailer.EnvUsername), Password: a.env(mailer.EnvPassword)}
 
@@ -330,7 +352,7 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 	go func() { errc <- hs.Serve(ln) }()
 	base := baseURL(f.publicURL, ln.Addr())
 	log.Info("KancilBase berjalan", "versi", Version, "alamat", base, "admin", base+"/_/", "env", cfg.Env, "migrasi", cfg.MigrationsDir)
-	info := startupInfo{Version: Version, Env: cfg.Env, BaseURL: base, Postgres: localPG, CORS: srv.CORS.String(), TrustedProxies: f.trustedProxies,
+	info := startupInfo{Version: Version, Env: cfg.Env, BaseURL: base, Postgres: localPG, CORS: srv.CORS.String(), TrustedProxies: f.trustedProxies, SetupToken: srv.SetupToken != "",
 		MigrationsDir: relPath(a.WorkDir, cfg.MigrationsDir), Watching: cfg.Env == config.EnvDev}
 	if hooksActive {
 		info.HooksDir = hooksDir
@@ -341,6 +363,9 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 		info.HooksDir = relPath(a.WorkDir, hooksDir)
 	}
 	printStartup(a.Stdout, info)
+	if info.setupUnprotected() {
+		log.Warn("instance production tanpa superuser dan tanpa KANCIL_SETUP_TOKEN: siapa pun yang membuka admin UI lebih dulu bisa membuat superuser. Buat lewat CLI: kancil superuser create --email <email>, atau setel KANCIL_SETUP_TOKEN")
+	}
 
 	select {
 	case err := <-errc:

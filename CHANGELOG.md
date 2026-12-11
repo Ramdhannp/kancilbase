@@ -49,10 +49,12 @@ backend, admin UI tersambung ke API, benchmark, JS SDK, situs dokumentasi, dan p
 ### Diubah
 - Format respons error diseragamkan untuk 404/405, 413, body ganda, dan panic; respons membuang rahasia internal dan menambahkan header keamanan.
 
+- **Breaking:** panjang minimal password naik dari 8 menjadi 10 karakter, berlaku sama untuk pengguna dan superuser (pendaftaran, setup, ganti, dan reset). Password yang sudah tersimpan tetap bisa masuk; yang baru ditolak bila kurang dari 10 karakter, mengandung email, atau ada di daftar password umum (P3-B11).
 - **Breaking:** rahasia plugin (Midtrans `server_key`, Xendit `secret_key` dan `callback_token`, OTP WhatsApp `api_key`) hanya dibaca dari variabel lingkungan `KANCIL_PLUGIN_<PLUGIN>_<KEY>`. Nilai rahasia lama yang tersimpan di `_plugins.config` dihapus otomatis saat server start (dengan peringatan log tanpa nilai); isi variabel lingkungannya sebelum upgrade agar plugin tetap aktif. Setelan non-rahasia diubah lewat `PATCH /api/admin/plugins/{name}/config` (P3-B14).
 
 ### Keamanan
 - Rahasia internal disaring dari respons dan log; batas laju login per IP.
+- `KANCIL_SETUP_TOKEN` (opsional, minimal 16 karakter) melindungi `POST /api/admin/setup`; startup production tanpa superuser dan tanpa token mencetak peringatan. Superuser mengganti password/email sendiri lewat `PATCH /api/admin/me` (P3-B11).
 - Rule `view` yang membaca field `hidden` hanya berlaku untuk superuser; nilai field `hidden` dibuang dari outbox saat skema berubah.
 
 ### Diketahui

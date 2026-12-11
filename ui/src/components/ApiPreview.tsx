@@ -3,7 +3,9 @@ import { FlaskConical, Lock } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
 import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/ApiParts";
-import { BASE_URL, buildEndpoints, LIST_PARAMS, ruleAccess, type Endpoint } from "@/lib/api";
+import { ruleAccess, type Endpoint } from "@/lib/api";
+import { fetchApiPreview } from "@/lib/previewApi";
+import { useQuery } from "@/lib/useApi";
 import { cn } from "@/lib/utils";
 import { explorerHref } from "@/lib/explorerLink";
 import { PublicOpIcon } from "@/components/PublicMarker";
@@ -28,9 +30,31 @@ export function ApiPreview({ collection }: { collection: Collection }) {
     setLangState(v);
     localStorage.setItem(LANG_KEY, v);
   };
-  const endpoints = useMemo(() => buildEndpoints(collection), [collection]);
-  const [activeId, setActiveId] = useState(endpoints[0].id);
-  const active: Endpoint = endpoints.find((e) => e.id === activeId) ?? endpoints[0];
+  // Cuplikan dibangun server dari skema, rule, dan record pertama; dimuat ulang saat skema/rule berubah.
+  const rulesKey = JSON.stringify(collection.rules);
+  const preview = useQuery((signal) => fetchApiPreview(collection.id, signal), [collection.id, collection.fields.length, rulesKey]);
+  const endpoints = useMemo(() => preview.data?.endpoints ?? [], [preview.data]);
+  const [activeId, setActiveId] = useState("list");
+  const active: Endpoint | undefined = endpoints.find((e) => e.id === activeId) ?? endpoints[0];
+  const BASE_URL = preview.data?.baseUrl ?? "";
+  if (!active) {
+    return (
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        {preview.error ? (
+          <p role="alert" className="rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+            Pratinjau API tidak bisa dimuat: {preview.error.message}{" "}
+            <button type="button" onClick={preview.reload} className="font-medium underline">
+              Coba lagi
+            </button>
+          </p>
+        ) : (
+          <p role="status" className="text-sm text-fg-muted">
+            Memuat pratinjau API…
+          </p>
+        )}
+      </div>
+    );
+  }
   const rule = active.op ? collection.rules[active.op] : undefined;
   const access = active.op ? ruleAccess(rule ?? null) : null;
   const anyLocked = endpoints.some((e) => e.op && collection.rules[e.op] === null);
@@ -144,7 +168,7 @@ export function ApiPreview({ collection }: { collection: Collection }) {
               <table className="w-full text-[13px]">
                 <caption className="border-b border-border px-4 py-2 text-left text-xs font-medium text-fg-muted">Parameter query</caption>
                 <tbody>
-                  {LIST_PARAMS.map((p) => (
+                  {(preview.data?.listParams ?? []).map((p) => (
                     <tr key={p.name} className="border-t border-border first:border-t-0">
                       <th scope="row" className="w-24 px-4 py-2 text-left font-mono text-xs font-semibold">
                         {p.name}

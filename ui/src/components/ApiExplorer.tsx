@@ -319,7 +319,7 @@ export function ApiExplorer({ collections, onOpenMenu }: ApiExplorerProps) {
               >
                 {collections.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({c.recordCount ?? c.records.length}){lockedSuffix(c)}
+                    {c.name} ({c.recordCount ?? 0}){lockedSuffix(c)}
                   </option>
                 ))}
               </select>

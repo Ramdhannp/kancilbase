@@ -47,6 +47,10 @@ jobs:
         working-directory: ui
         run: npm run check:size
 
+      - name: Bundle bebas penanda data tiruan
+        working-directory: ui
+        run: npm run check:nomock
+
       - name: Dist tertanam sama dengan hasil build
         run: |
           (cd ui && npm run build:embed && npm run check:embed)
@@ -72,3 +76,58 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/kancil" ./cmd/kancil
           go test ./internal/webui
+
+  e2e:
+    name: E2E Playwright (binary nyata + Postgres)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: kancil
+          POSTGRES_DB: kancil_e2e
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: npm ci
+        working-directory: ui
+        run: npm ci --no-audit --no-fund
+
+      - name: Chromium untuk Playwright
+        working-directory: ui
+        run: npx playwright install --with-deps chromium
+
+      - name: Build admin UI tertanam dan binary
+        run: |
+          (cd ui && npm run build:embed)
+          go build -o "$RUNNER_TEMP/kancil" ./cmd/kancil
+
+      - name: Tes e2e
+        working-directory: ui
+        env:
+          E2E_BIN: ${{ runner.temp }}/kancil
+          E2E_DATABASE_URL: postgres://postgres:kancil@localhost:5432/kancil_e2e?sslmode=disable
+        run: npm run e2e
+
+      - name: Unggah hasil tes bila gagal
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-test-results
+          path: ui/test-results
+          retention-days: 7

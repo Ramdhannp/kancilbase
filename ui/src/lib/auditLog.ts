@@ -1,5 +1,5 @@
-// Log audit perubahan skema/rule/pengaturan (tiruan). Nanti: GET /api/admin/audit?kind=&q=&cursor=
-// (gabungan `_logs`, `_migrations`, dan `_settings`). Di sini disusun dari data yang sudah ada di panel.
+// Log audit perubahan skema/rule/pengaturan, disusun di klien dari data server yang sudah dimuat halaman
+// Migrasi: riwayat rule (`_logs`), migrasi yang dijalankan (`_migrations`), dan pengaturan skema (`_settings`).
 import type { Collection, RuleLogEntry } from "@/data/types";
 import type { Migration } from "@/data/migrations";
 import type { SchemaSettings } from "@/lib/schemaMode";
@@ -53,21 +53,6 @@ export function buildAuditLog(input: { ruleLogs: RuleLogEntry[]; migrations: Mig
     });
   }
   return events.sort((a, b) => b.at.localeCompare(a.at));
-}
-
-export type AuditLoad = { ok: true } | { ok: false; message: string; detail: string };
-
-let loadedOnce = false;
-export const auditLoaded = () => loadedOnce;
-
-/** Demo galat: ?server=error (500) atau ?server=down. */
-export async function fetchAuditStatus(): Promise<AuditLoad> {
-  await new Promise((r) => setTimeout(r, 400));
-  const server = new URLSearchParams(window.location.search).get("server");
-  if (server === "down") return { ok: false, message: "Server tidak terjangkau.", detail: "Log audit tidak bisa dimuat. Periksa koneksimu, lalu coba lagi." };
-  if (server === "error") return { ok: false, message: "Server gagal membaca log audit.", detail: "Periksa log server; tabel _logs mungkin tidak bisa diakses." };
-  loadedOnce = true;
-  return { ok: true };
 }
 
 const csvCell = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);

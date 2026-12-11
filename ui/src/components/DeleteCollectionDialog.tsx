@@ -47,7 +47,7 @@ function DeleteCollectionForm({
   // SQL, dampak, dan kata konfirmasi dari server (dry-run); jumlah record dari daftar collection.
   const preview = useDryRun((signal) => schemaApi.deleteCollection(collection.id, { dryRun: true, signal }), collection.id, blockers.length === 0, 0);
   const res = preview.result;
-  const records = res?.impacts?.find((i) => i.rows !== undefined)?.rows ?? collection.recordCount ?? collection.records.length;
+  const records = res?.impacts?.find((i) => i.rows !== undefined)?.rows ?? collection.recordCount ?? 0;
   const word = res?.confirmWord ?? collection.name;
   const canDelete = blockers.length === 0 && !!res && !busy && confirmText === word;
 

@@ -40,7 +40,7 @@ export interface ApiCollection {
 }
 
 export function toCollection(c: ApiCollection): Collection {
-  return { id: c.id, name: c.name, type: c.type, fields: c.fields ?? [], rules: c.rules, isSystem: c.isSystem, records: [], recordCount: c.recordCount ?? 0 };
+  return { id: c.id, name: c.name, type: c.type, fields: c.fields ?? [], rules: c.rules, isSystem: c.isSystem, recordCount: c.recordCount ?? 0 };
 }
 
 export async function listCollections(signal?: AbortSignal): Promise<Collection[]> {

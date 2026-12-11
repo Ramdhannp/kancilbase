@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CollectionRecord } from "@/data/types";
-import type { RealtimeEvent } from "@/data/realtime";
 import { api, buildUrl, refreshAccessToken } from "@/lib/http";
 import { getAccessToken, getSession } from "@/lib/sessionStore";
-import { applyFeedEvent, BACKGROUND_RETRY_MS, backoffMs, dismissDeleted, emptyFeed, initialSse, POLL_MS, RETRY_LIMIT, topicCollection, type FeedState, type SseState } from "@/lib/realtime";
+import { applyFeedEvent, BACKGROUND_RETRY_MS, backoffMs, dismissDeleted, emptyFeed, initialSse, POLL_MS, RETRY_LIMIT, topicCollection, type FeedState, type RealtimeEvent, type SseState } from "@/lib/realtime";
 
 // Klien SSE admin UI: EventSource ke GET /api/realtime?topics=… dengan token admin di query
 // (internal/api/realtime.go, docs/realtime-sse.md). Sambung ulang dengan Last-Event-ID + jitter,
@@ -62,17 +61,30 @@ async function probe(url: string): Promise<{ status: number; error?: RtError; re
   }
 }
 
+/** Isi `data:` frame SSE; id event ada di baris `id:` (MessageEvent.lastEventId), bukan di isi. */
 interface WireEvent {
-  id: number;
-  collection: string;
-  recordId: string;
   action: "create" | "update" | "delete";
+  collection: string;
   record: Record<string, unknown>;
-  at: string;
+  /** Tidak dikirim server saat ini; dipakai bila ada. */
+  at?: string;
+  recordId?: string;
   replay?: boolean;
 }
 
-const toEvent = (w: WireEvent): RealtimeEvent => ({ outboxId: w.id, at: w.at, collection: w.collection, recordId: w.recordId, action: w.action, data: w.record ?? {}, via: w.replay ? "replay" : undefined });
+function toEvent(w: WireEvent, lastEventId: string): RealtimeEvent {
+  const id = Number(lastEventId);
+  const rec = w.record ?? {};
+  return {
+    outboxId: Number.isFinite(id) && lastEventId !== "" ? id : Date.now(),
+    at: w.at && !Number.isNaN(Date.parse(w.at)) ? w.at : new Date().toISOString(),
+    collection: w.collection,
+    recordId: w.recordId ?? (typeof rec.id === "string" ? rec.id : ""),
+    action: w.action,
+    data: rec,
+    via: w.replay ? "replay" : undefined,
+  };
+}
 
 /**
  * Berlangganan `topics` (null/kosong = tidak tersambung). Feed memakai dedup berdasarkan id event
@@ -167,7 +179,7 @@ export function useRealtimeStream(topics: string[] | null): RealtimeStream {
         es.addEventListener(name, (m) => {
           try {
             const w = JSON.parse((m as MessageEvent).data) as WireEvent;
-            apply(toEvent(w), w.replay ? "replay" : "live");
+            apply(toEvent(w, (m as MessageEvent).lastEventId), w.replay ? "replay" : "live");
           } catch {
             // event rusak diabaikan
           }

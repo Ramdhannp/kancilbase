@@ -1,58 +1,17 @@
-import { useEffect, useState } from "react";
-import { AlertTriangle, Download, Loader2, RefreshCw, Search, ServerCrash, Settings2, ShieldCheck, FileStack, type LucideIcon } from "lucide-react";
+import { useState } from "react";
+import { AlertTriangle, Download, Search, Settings2, ShieldCheck, FileStack, type LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { auditLoaded, auditToCsv, fetchAuditStatus, KIND_LABEL, type AuditEvent, type AuditKind, type AuditLoad } from "@/lib/auditLog";
+import { auditToCsv, KIND_LABEL, type AuditEvent, type AuditKind } from "@/lib/auditLog";
 import { cn } from "@/lib/utils";
 
 const ICON: Record<AuditKind, LucideIcon> = { rule: ShieldCheck, migration: FileStack, settings: Settings2 };
 const fmt = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
 export function AuditLogPanel({ events }: { events: AuditEvent[] }) {
-  const [load, setLoad] = useState<"loading" | AuditLoad>(() => (auditLoaded() ? { ok: true } : "loading"));
-  const [attempt, setAttempt] = useState(0);
   const [kind, setKind] = useState<AuditKind | "all">("all");
   const [query, setQuery] = useState("");
-
-  useEffect(() => {
-    if (auditLoaded() && attempt === 0) return;
-    let alive = true;
-    setLoad("loading");
-    fetchAuditStatus()
-      .catch((): AuditLoad => ({ ok: false, message: "Server tidak terjangkau.", detail: "Log audit tidak bisa dimuat. Periksa koneksimu, lalu coba lagi." }))
-      .then((r) => alive && setLoad(r));
-    return () => {
-      alive = false;
-    };
-  }, [attempt]);
-
-  if (load === "loading") {
-    return (
-      <div role="status" aria-busy="true" aria-label="Memuat log audit" className="max-w-4xl space-y-2">
-        {[0, 1, 2, 3, 4].map((i) => (
-          <div key={i} className="h-14 animate-pulse rounded-lg border border-border bg-surface" />
-        ))}
-        <p className="flex items-center justify-center gap-2 pt-2 text-xs text-fg-muted">
-          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-          Memuat log audit…
-        </p>
-      </div>
-    );
-  }
-  if (!load.ok) {
-    return (
-      <div role="alert" className="mx-auto mt-8 max-w-md space-y-3 rounded-lg border border-danger/30 bg-danger-soft p-5 text-center">
-        <ServerCrash className="mx-auto size-6 text-danger" aria-hidden="true" />
-        <p className="text-sm font-semibold text-danger">{load.message}</p>
-        <p className="text-xs text-danger">{load.detail}</p>
-        <Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>
-          <RefreshCw aria-hidden="true" />
-          Coba lagi
-        </Button>
-      </div>
-    );
-  }
 
   const q = query.trim().toLowerCase();
   const visible = events.filter((e) => (kind === "all" || e.kind === kind) && (!q || `${e.title} ${e.detail} ${e.actor}`.toLowerCase().includes(q)));

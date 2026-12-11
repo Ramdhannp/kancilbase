@@ -10,6 +10,7 @@ import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
 import { PluginsPage, type PluginsView } from "@/components/PluginsPage";
+import { SettingsPage, settingsTabFromHash } from "@/components/SettingsPage";
 import { LogsPage } from "@/components/LogsPage";
 import { UsersPage } from "@/components/UsersPage";
 import { QuickstartPage } from "@/components/QuickstartPage";
@@ -110,6 +111,7 @@ function pageFromHash(): Page {
   if (h.startsWith("#/files")) return "files";
   if (h.startsWith("#/quickstart")) return "quickstart";
   if (h.startsWith("#/admins")) return "admins";
+  if (h.startsWith("#/settings")) return "settings";
   if (h.startsWith("#/logs")) return "logs";
   if (h.startsWith("#/users")) return "users";
   if (h.startsWith("#/collections")) return "collections";
@@ -245,6 +247,7 @@ export default function App() {
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
   const [pluginsView, setPluginsView] = useState<PluginsView>(pluginsViewFromHash);
+  const [settingsTab, setSettingsTab] = useState(() => settingsTabFromHash(window.location.hash));
   const [schemaSettings, setSchemaSettings] = useState<SchemaSettings>(defaultSchemaSettings);
   // Daftar migrasi (riwayat + pratinjau dampak) dan laporan startup (banner) dari server.
   const migrationsQ = useQuery((signal) => fetchMigrations(signal), [sessionId], { enabled: !!sessionId });
@@ -266,6 +269,7 @@ export default function App() {
       setMigrationsView(viewFromHash());
       setHooksView(hooksViewFromHash());
       setPluginsView(pluginsViewFromHash());
+      setSettingsTab(settingsTabFromHash(window.location.hash));
       setRulesView(rulesViewFromHash(window.location.hash));
       setFilesView(filesViewFromHash(window.location.hash));
       const link = collectionLinkFromHash();
@@ -521,6 +525,8 @@ export default function App() {
         />
       ) : page === "admins" ? (
         <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => clearSession("revoked")} />
+      ) : page === "settings" ? (
+        <SettingsPage tab={settingsTab} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "logs" ? (
         <LogsPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "users" ? (

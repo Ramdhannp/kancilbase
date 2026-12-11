@@ -1,4 +1,4 @@
-import { PENDING_QUOTA as PENDING_LIMIT, type UploadTarget } from "@/data/files";
+import type { UploadTarget } from "@/data/files";
 import { formatSize } from "@/lib/files";
 
 /** Batas nama berkas yang diterima server. */
@@ -22,11 +22,11 @@ export function mimeAllowed(allowed: string[], mime: string): boolean {
 
 /**
  * Memeriksa pilihan berkas terhadap pengaturan field. Hasilnya sejajar dengan `files`.
- * `alreadyPending` = berkas pending milik pengguna ini, dihitung ke kuota. Berkas yang lolos
- * diperiksa berurutan, jadi berkas yang melewati batas jumlah/kuota yang ditandai.
- * Server tetap memeriksa ulang (MIME dari magic bytes, bukan dari browser).
+ * Berkas yang lolos diperiksa berurutan, jadi berkas yang melewati batas jumlah yang ditandai.
+ * Kuota berkas belum dipasang tidak diperiksa di sini: superuser tidak terkena kuota dan server yang
+ * memutuskan. Server tetap memeriksa ulang semuanya (MIME dari magic bytes, bukan dari browser).
  */
-export function validateSelection(files: Candidate[], target: UploadTarget, alreadyPending: number, pendingQuota = PENDING_LIMIT): Validation[] {
+export function validateSelection(files: Candidate[], target: UploadTarget): Validation[] {
   const max = target.maxSizeMB * 1_000_000;
   const seen = new Set<string>();
   let accepted = 0;
@@ -40,7 +40,6 @@ export function validateSelection(files: Candidate[], target: UploadTarget, alre
     else if (!mimeAllowed(target.mimeTypes, f.type)) problem = f.type ? `Tipe ${f.type} tidak diizinkan (hanya ${target.mimeTypes.join(", ")}).` : `Tipe berkas tidak dikenali (hanya ${target.mimeTypes.join(", ")}).`;
     else if (seen.has(key)) problem = "Berkas yang sama sudah dipilih.";
     else if (accepted >= target.maxFiles) problem = target.maxFiles === 1 ? "Field ini hanya menerima satu berkas." : `Field ini menerima maksimal ${target.maxFiles} berkas.`;
-    else if (alreadyPending + accepted >= pendingQuota) problem = `Kuota berkas belum dipasang (${pendingQuota}) tercapai. Pasang atau hapus berkas lama dulu.`;
     seen.add(key);
     if (!problem) accepted++;
     return { problem };

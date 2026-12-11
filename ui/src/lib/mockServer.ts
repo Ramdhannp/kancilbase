@@ -2,8 +2,20 @@
 // termasuk status code baku per rule. Diganti fetch sungguhan saat backend tersambung.
 import type { Collection, CollectionRecord, Field, RecordValue, RuleOperation } from "@/data/types";
 import { ruleAccess, type HttpMethod } from "@/lib/api";
-import { findReferences } from "@/lib/records";
 import { evalRule, parseRule, RuleSyntaxError, type Node } from "@/lib/ruleEval";
+
+/** Record lain yang merujuk record ini lewat relation (foreign key RESTRICT), pada data tiruan. */
+function findReferences(collections: Collection[], target: Collection, ids: Set<string>) {
+  const refs: { collection: string; field: string; count: number }[] = [];
+  for (const c of collections) {
+    for (const f of c.fields) {
+      if (f.type !== "relation" || f.relationTo !== target.name) continue;
+      const count = c.records.filter((r) => typeof r[f.name] === "string" && ids.has(r[f.name] as string)).length;
+      if (count > 0) refs.push({ collection: c.name, field: f.name, count });
+    }
+  }
+  return refs;
+}
 
 /** Identitas pemanggil yang disimulasikan. */
 export type AuthMode = "superuser" | "user" | "anon";

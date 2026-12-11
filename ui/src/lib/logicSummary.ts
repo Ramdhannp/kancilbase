@@ -24,9 +24,9 @@ export interface LogicSummary {
 
 export const FAILED_WINDOW_MS = 24 * 3600_000;
 
-/** Plugin yang sedang melayani endpoint/hook-nya: aktif dan berhasil dimuat. */
+/** Plugin yang sedang melayani endpoint/hook/job-nya: aktif di instance ini dan kodenya dimuat. */
 function pluginRuns(p: Plugin): boolean {
-  return p.enabled && !p.error;
+  return p.loaded && p.active;
 }
 
 function failedSince(executions: HookExecution[], kind: HookKind, now: Date): number {
@@ -36,14 +36,14 @@ function failedSince(executions: HookExecution[], kind: HookKind, now: Date): nu
 
 /**
  * Ringkasan logika yang berjalan: hook data, endpoint kustom, dan job terjadwal dari file kb_hooks
- * dan dari plugin. Plugin hanya berkontribusi hook dan endpoint (bukan job). File yang gagal dimuat
+ * dan dari plugin. Plugin berkontribusi hook, endpoint, dan job. File yang gagal dimuat
  * tidak punya registrasi aktif, jadi tidak ikut terhitung.
  */
 export function summarizeLogic(input: { files: HookFile[]; executions: HookExecution[]; plugins: Plugin[]; now: Date }): LogicSummary {
   const { files, executions, plugins, now } = input;
   const loaded = files.filter((f) => f.status === "loaded");
-  const pluginItems = (kind: "hook" | "route") => {
-    const mine = plugins.flatMap((p) => p.contributions.filter((c) => c.kind === kind).map(() => p));
+  const pluginItems = (kind: "hook" | "route" | "job") => {
+    const mine = plugins.flatMap((p) => Array.from({ length: kind === "hook" ? p.hooks.length : kind === "route" ? p.routes.length : p.jobs.length }, () => p));
     return { running: mine.filter(pluginRuns).length, idle: mine.filter((p) => !pluginRuns(p)).length };
   };
 
@@ -51,6 +51,7 @@ export function summarizeLogic(input: { files: HookFile[]; executions: HookExecu
   const ph = pluginItems("hook");
   const routes = routeTable(files, executions);
   const pr = pluginItems("route");
+  const pj = pluginItems("job");
   const jobs = cronTable(files, executions, now, 1);
   const activeJobs = jobs.filter((j) => j.active);
   const next = activeJobs
@@ -67,7 +68,7 @@ export function summarizeLogic(input: { files: HookFile[]; executions: HookExecu
       idle: routes.filter((r) => !r.active).length + pr.idle,
       failed24h: failedSince(executions, "route", now),
     },
-    jobs: { running: activeJobs.length, fromFiles: activeJobs.length, fromPlugins: 0, idle: jobs.length - activeJobs.length, failed24h: failedSince(executions, "cron", now), next: next ?? null },
+    jobs: { running: activeJobs.length + pj.running, fromFiles: activeJobs.length, fromPlugins: pj.running, idle: jobs.length - activeJobs.length + pj.idle, failed24h: failedSince(executions, "cron", now), next: next ?? null },
     brokenFiles: files.filter((f) => f.status === "error").map((f) => f.path),
   };
 }

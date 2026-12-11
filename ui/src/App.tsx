@@ -13,10 +13,6 @@ import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
 import { PluginsPage, type PluginsView } from "@/components/PluginsPage";
 import { UsersPage } from "@/components/UsersPage";
-import { otpLogs, paymentLogs } from "@/data/pluginLogs";
-import { initialPlugins, type Plugin } from "@/data/plugins";
-import { missingSettings } from "@/lib/plugins";
-import { applyPatch } from "@/lib/pluginConfig";
 import { QuickstartPage } from "@/components/QuickstartPage";
 import { OverviewPage } from "@/components/OverviewPage";
 import { LoginPage } from "@/components/LoginPage";
@@ -254,7 +250,6 @@ export default function App() {
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
   const [pluginsView, setPluginsView] = useState<PluginsView>(pluginsViewFromHash);
-  const [plugins, setPlugins] = useState<Plugin[]>(() => (new URLSearchParams(window.location.search).get("plugins") === "empty" ? [] : initialPlugins));
   const [migrationItems, setMigrationItems] = useState<Migration[]>(() => (new URLSearchParams(window.location.search).get("migrations") === "empty" ? [] : initialMigrations));
   // Keadaan metadata menurut file migrasi terakhir (pembanding snapshot).
   const [snapshotBaseline, setSnapshotBaseline] = useState<Collection[]>([]);
@@ -451,9 +446,6 @@ export default function App() {
       {page === "overview" ? (
         <OverviewPage
           collections={collections}
-          migrations={migrationItems}
-          hookFiles={hookFiles}
-          hookRuns={hookRuns}
           env={schemaSettings.env}
           canEditSchema={canEditSchema}
           schemaLockedReason={SCHEMA_LOCKED_REASON}
@@ -504,36 +496,7 @@ export default function App() {
           onOpenMenu={() => setMenuOpen(true)}
         />
       ) : page === "plugins" ? (
-        <PluginsPage
-          view={pluginsView}
-          plugins={plugins}
-          paymentLogs={paymentLogs}
-          otpLogs={otpLogs}
-          env={schemaSettings.env}
-          onSaveConfig={async (name, patch) => {
-            // Tiruan: nanti PATCH /api/admin/plugins/{name}/config. ?plugins=fail meniru server yang menolak.
-            await new Promise((r) => setTimeout(r, 500));
-            if (new URLSearchParams(window.location.search).get("plugins") === "fail") throw new Error("server tidak menjawab.");
-            setPlugins((ps) => ps.map((p) => (p.name === name ? applyPatch(p, patch) : p)));
-            setNotice(`Konfigurasi plugin ${name} disimpan.`);
-          }}
-          hookFiles={hookFiles}
-          hookRuns={hookRuns}
-          onToggle={async (name, enabled) => {
-            // Tiruan: nanti PATCH /api/admin/plugins/{name} { enabled }. ?plugins=fail meniru server yang menolak.
-            await new Promise((r) => setTimeout(r, 400));
-            if (new URLSearchParams(window.location.search).get("plugins") === "fail") throw new Error("server tidak menjawab.");
-            setPlugins((ps) => ps.map((p) => (p.name === name ? { ...p, enabled } : p)));
-            const target = plugins.find((p) => p.name === name);
-            const missing = target ? missingSettings(target).length : 0;
-            setNotice(
-              enabled && missing > 0
-                ? `Plugin ${name} diaktifkan, tetapi ${missing} pengaturan wajib belum terisi.`
-                : `Plugin ${name} ${enabled ? "diaktifkan" : "dinonaktifkan"}.`,
-            );
-          }}
-          onOpenMenu={() => setMenuOpen(true)}
-        />
+        <PluginsPage view={pluginsView} hookFiles={hookFiles} hookRuns={hookRuns} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "migrations" ? (
         <MigrationsPage
           actor={session.record.email}
@@ -553,7 +516,7 @@ export default function App() {
       ) : page === "users" ? (
         <UsersPage collections={collections} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "quickstart" ? (
-        <QuickstartPage onOpenMenu={() => setMenuOpen(true)} collections={collections} migrations={migrationItems} />
+        <QuickstartPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "files" ? (
@@ -568,7 +531,7 @@ export default function App() {
           onOpenMenu={() => setMenuOpen(true)}
         />
       ) : page === "api-explorer" ? (
-        <ApiExplorer collections={collections} onCollectionsChange={setCollections} onOpenMenu={() => setMenuOpen(true)} />
+        <ApiExplorer collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : (
         <>
           <div className="hidden w-64 shrink-0 lg:block">

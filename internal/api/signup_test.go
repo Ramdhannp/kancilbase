@@ -130,3 +130,33 @@ func TestSignupVerifiedBySuperuserOnly(t *testing.T) {
 		t.Fatalf("superuser: %d %v", code, out)
 	}
 }
+
+// auth-methods memberi tahu UI apakah pendaftaran publik terbuka (rule create mengizinkan anonim).
+func TestAuthMethodsSignupOpen(t *testing.T) {
+	e := newEnv(t)
+	signup := func(collection string) any {
+		code, out := e.anon("GET", "/api/collections/"+collection+"/auth-methods", nil)
+		if code != 200 {
+			t.Fatalf("auth-methods %s: %d %v", collection, code, out)
+		}
+		return out["signupOpen"]
+	}
+	if got := signup("users"); got != false {
+		t.Fatalf("rule create kosong: signupOpen = %v, seharusnya false", got)
+	}
+	openSignup(e)
+	if got := signup("users"); got != true {
+		t.Fatalf("rule create @public: signupOpen = %v, seharusnya true", got)
+	}
+	// Rule yang menuntut login tidak membuka pendaftaran anonim.
+	if code, out := e.do("PATCH", "/api/admin/collections/users/rules", map[string]any{"rules": map[string]any{"create": "@request.auth.id != ''"}}); code != 200 {
+		t.Fatalf("ubah rule: %d %v", code, out)
+	}
+	if got := signup("users"); got != false {
+		t.Fatalf("rule butuh login: signupOpen = %v, seharusnya false", got)
+	}
+	// _superusers tidak punya pendaftaran publik: field tidak dikirim.
+	if got := signup("_superusers"); got != nil {
+		t.Fatalf("_superusers: signupOpen = %v, seharusnya tidak ada", got)
+	}
+}

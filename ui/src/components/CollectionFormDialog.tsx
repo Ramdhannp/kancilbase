@@ -5,21 +5,24 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogBody, DialogFooter, DialogHeader, SqlPreview } from "@/components/ui/dialog";
 import { FieldTypeIcon } from "@/components/FieldTypeIcon";
-import { createTableSql, defaultFields, renameTableSql, validateCollectionName, NAME_MAX } from "@/lib/collection";
+import { defaultFields, validateCollectionName, NAME_MAX } from "@/lib/collection";
+import { schemaApi, schemaErrorMessage, sqlText, type SchemaResult } from "@/lib/schemaApi";
+import { useDryRun } from "@/lib/useDryRun";
 import { cn } from "@/lib/utils";
 
 export type CollectionFormMode = { kind: "create" } | { kind: "rename"; collection: Collection };
 
-export type CollectionFormResult =
-  | { kind: "create"; name: string; type: CollectionType }
-  | { kind: "rename"; id: string; name: string };
+/** Hasil yang sudah dijalankan server: collection baru/ganti nama, SQL, dan file migrasi bila ada. */
+export type CollectionFormResult = { kind: "create" | "rename"; name: string; result: SchemaResult };
 
 interface CollectionFormDialogProps {
   /** null = dialog tertutup */
   mode: CollectionFormMode | null;
   collections: Collection[];
+  env: "dev" | "production";
   onClose: () => void;
-  onSubmit: (result: CollectionFormResult) => void;
+  /** Dipanggil setelah server berhasil menjalankan perubahan. */
+  onDone: (result: CollectionFormResult) => void;
 }
 
 const typeOptions: { value: CollectionType; label: string; description: string; icon: typeof Folder }[] = [
@@ -27,7 +30,7 @@ const typeOptions: { value: CollectionType; label: string; description: string; 
   { value: "auth", label: "Auth", description: "Pengguna yang bisa login dengan email & password.", icon: KeyRound },
 ];
 
-export function CollectionFormDialog({ mode, collections, onClose, onSubmit }: CollectionFormDialogProps) {
+export function CollectionFormDialog({ mode, collections, env, onClose, onDone }: CollectionFormDialogProps) {
   return (
     <Dialog open={!!mode} onClose={onClose} labelledBy="collection-form-title">
       {/* key: form baru setiap kali dialog dibuka, supaya state lama tidak terbawa */}
@@ -36,8 +39,9 @@ export function CollectionFormDialog({ mode, collections, onClose, onSubmit }: C
           key={mode.kind === "rename" ? mode.collection.id : "create"}
           mode={mode}
           collections={collections}
+          env={env}
           onCancel={onClose}
-          onSubmit={onSubmit}
+          onDone={onDone}
         />
       )}
     </Dialog>
@@ -47,17 +51,20 @@ export function CollectionFormDialog({ mode, collections, onClose, onSubmit }: C
 interface CollectionFormProps {
   mode: CollectionFormMode;
   collections: Collection[];
+  env: "dev" | "production";
   onCancel: () => void;
-  onSubmit: (result: CollectionFormResult) => void;
+  onDone: (result: CollectionFormResult) => void;
 }
 
-function CollectionForm({ mode, collections, onCancel, onSubmit }: CollectionFormProps) {
+function CollectionForm({ mode, collections, env, onCancel, onDone }: CollectionFormProps) {
   const isRename = mode.kind === "rename";
   const original = isRename ? mode.collection : null;
 
   const [name, setName] = useState(original?.name ?? "");
   const [type, setType] = useState<CollectionType>("base");
   const [touched, setTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
   const nameId = useId();
   const errorId = useId();
 
@@ -78,13 +85,28 @@ function CollectionForm({ mode, collections, onCancel, onSubmit }: CollectionFor
   );
 
   const previewName = trimmed && !error ? trimmed : isRename ? "nama_baru" : "nama_collection";
-  const ddl = isRename ? renameTableSql(original!.name, previewName) : createTableSql(previewName, fields);
 
-  function handleSubmit(e: FormEvent) {
+  // Pratinjau SQL dari server (dry-run) begitu nama valid.
+  const preview = useDryRun(
+    (signal) => (isRename ? schemaApi.renameCollection(original!.id, trimmed, { dryRun: true, signal }) : schemaApi.createCollection(trimmed, type, { dryRun: true, signal })),
+    `${isRename ? "r" : "c"}|${trimmed}|${type}`,
+    !error && !unchanged && trimmed !== "",
+  );
+  const previewMsg = preview.error ? schemaErrorMessage(preview.error) : null;
+
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setTouched(true);
-    if (error || unchanged) return;
-    onSubmit(isRename ? { kind: "rename", id: original!.id, name: trimmed } : { kind: "create", name: trimmed, type });
+    if (error || unchanged || busy) return;
+    setBusy(true);
+    setServerError(null);
+    try {
+      const result = isRename ? await schemaApi.renameCollection(original!.id, trimmed) : await schemaApi.createCollection(trimmed, type);
+      onDone({ kind: isRename ? "rename" : "create", name: trimmed, result });
+    } catch (err) {
+      setServerError(schemaErrorMessage(err));
+      setBusy(false);
+    }
   }
 
   return (
@@ -211,14 +233,25 @@ function CollectionForm({ mode, collections, onCancel, onSubmit }: CollectionFor
           </div>
         )}
 
-        {/* Pratinjau DDL — wajib tampil sebelum eksekusi */}
-        <SqlPreview sql={ddl} />
+        {/* Pratinjau DDL dari server — wajib tampil sebelum eksekusi */}
+        {(previewMsg || serverError) && (
+          <p role="alert" className="flex gap-2 rounded-md bg-danger-soft px-3 py-2 text-xs text-danger">
+            <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+            {serverError ?? previewMsg}
+          </p>
+        )}
+        {preview.result?.warnings?.map((w) => (
+          <p key={w} className="rounded-md bg-accent-soft px-3 py-2 text-xs text-accent">
+            {w}
+          </p>
+        ))}
+        <SqlPreview sql={sqlText(preview.result ?? undefined)} env={env} loading={preview.loading} empty="-- isi nama yang valid untuk melihat SQL dari server" />
       </DialogBody>
 
       <DialogFooter>
         <Button onClick={onCancel}>Batal</Button>
-        <Button type="submit" variant="primary" disabled={unchanged || (touched && !!error)}>
-          {isRename ? "Simpan nama" : "Buat collection"}
+        <Button type="submit" variant="primary" disabled={unchanged || busy || (touched && !!error)}>
+          {busy ? "Menyimpan…" : isRename ? "Simpan nama" : "Buat collection"}
         </Button>
       </DialogFooter>
     </form>

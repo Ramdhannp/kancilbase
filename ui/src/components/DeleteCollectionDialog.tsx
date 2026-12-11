@@ -4,20 +4,23 @@ import type { Collection } from "@/data/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogBody, DialogFooter, DialogHeader, SqlPreview } from "@/components/ui/dialog";
-import { dropTableSql, incomingRelations } from "@/lib/collection";
+import { incomingRelations } from "@/lib/collection";
+import { schemaApi, schemaErrorMessage, sqlText, type SchemaResult } from "@/lib/schemaApi";
+import { useDryRun } from "@/lib/useDryRun";
 
 interface DeleteCollectionDialogProps {
   collection: Collection | null;
   collections: Collection[];
   env: "dev" | "production";
   onClose: () => void;
-  onConfirm: (collection: Collection) => void;
+  /** Dipanggil setelah server berhasil menghapus collection. */
+  onDone: (collection: Collection, result: SchemaResult) => void;
 }
 
-export function DeleteCollectionDialog({ collection, collections, env, onClose, onConfirm }: DeleteCollectionDialogProps) {
+export function DeleteCollectionDialog({ collection, collections, env, onClose, onDone }: DeleteCollectionDialogProps) {
   return (
     <Dialog open={!!collection} onClose={onClose} labelledBy="delete-collection-title" className="max-w-lg">
-      {collection && <DeleteCollectionForm key={collection.id} collection={collection} collections={collections} env={env} onCancel={onClose} onConfirm={onConfirm} />}
+      {collection && <DeleteCollectionForm key={collection.id} collection={collection} collections={collections} env={env} onCancel={onClose} onDone={onDone} />}
     </Dialog>
   );
 }
@@ -27,24 +30,38 @@ function DeleteCollectionForm({
   collections,
   env,
   onCancel,
-  onConfirm,
+  onDone,
 }: {
   collection: Collection;
   collections: Collection[];
   env: "dev" | "production";
   onCancel: () => void;
-  onConfirm: (collection: Collection) => void;
+  onDone: (collection: Collection, result: SchemaResult) => void;
 }) {
   const [confirmText, setConfirmText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
   const inputId = useId();
   // Relation dari collection lain = foreign key; DROP TABLE akan ditolak Postgres, jadi hapus diblokir.
   const blockers = incomingRelations(collection.name, collections);
-  const records = collection.records.length;
-  const canDelete = blockers.length === 0 && confirmText === collection.name;
+  // SQL, dampak, dan kata konfirmasi dari server (dry-run); jumlah record dari daftar collection.
+  const preview = useDryRun((signal) => schemaApi.deleteCollection(collection.id, { dryRun: true, signal }), collection.id, blockers.length === 0, 0);
+  const res = preview.result;
+  const records = res?.impacts?.find((i) => i.rows !== undefined)?.rows ?? collection.recordCount ?? collection.records.length;
+  const word = res?.confirmWord ?? collection.name;
+  const canDelete = blockers.length === 0 && !!res && !busy && confirmText === word;
 
-  function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (canDelete) onConfirm(collection);
+    if (!canDelete) return;
+    setBusy(true);
+    setServerError(null);
+    try {
+      onDone(collection, await schemaApi.deleteCollection(collection.id, { confirm: word }));
+    } catch (err) {
+      setServerError(schemaErrorMessage(err));
+      setBusy(false);
+    }
   }
 
   return (
@@ -99,11 +116,16 @@ function DeleteCollectionForm({
           </div>
         )}
 
-        <SqlPreview sql={dropTableSql(collection.name)} />
+        {(preview.error || serverError) && (
+          <p role="alert" className="rounded-md bg-danger-soft px-3 py-2 text-xs text-danger">
+            {serverError ?? schemaErrorMessage(preview.error)}
+          </p>
+        )}
+        <SqlPreview sql={sqlText(res ?? undefined)} env={env} loading={preview.loading} empty="-- menunggu server" />
 
         <div className="space-y-1.5">
           <label htmlFor={inputId} className="text-[13px]">
-            Ketik <span className="font-mono font-semibold">{collection.name}</span> untuk konfirmasi
+            Ketik <span className="font-mono font-semibold">{word}</span> untuk konfirmasi
           </label>
           <Input
             id={inputId}
@@ -120,7 +142,7 @@ function DeleteCollectionForm({
       <DialogFooter>
         <Button onClick={onCancel}>Batal</Button>
         <Button type="submit" variant="danger" disabled={!canDelete}>
-          Hapus collection
+          {busy ? "Menghapus…" : "Hapus collection"}
         </Button>
       </DialogFooter>
     </form>

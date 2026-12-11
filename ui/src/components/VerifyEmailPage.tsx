@@ -3,13 +3,14 @@ import { CheckCircle2, Loader2, MailCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AuthShell, Notice } from "@/components/AuthShell";
-import { DevMailbox } from "@/components/DevMailbox";
-import { confirmVerification, goToLogin, requestVerification, smtpConfigured, type MailError } from "@/lib/accountAuth";
+import { confirmVerification, fetchAccountMethods, goToLogin, requestVerification, type MailError } from "@/lib/accountAuth";
+import { useQuery } from "@/lib/useApi";
 
 type View = { kind: "checking" } | { kind: "verified"; email: string } | { kind: "failed"; message: string } | { kind: "no-token" };
 
 /** Tujuan tautan verifikasi di email. Tanpa token atau token mati → tawarkan kirim ulang. */
-export function VerifyEmailPage({ env, token, initialEmail = "" }: { env: "dev" | "production"; token: string; initialEmail?: string }) {
+export function VerifyEmailPage({ collection, token, initialEmail = "" }: { collection: string; token: string; initialEmail?: string }) {
+  const methods = useQuery((signal) => fetchAccountMethods(collection, signal), [collection]);
   const [view, setView] = useState<View>(token ? { kind: "checking" } : { kind: "no-token" });
   const [email, setEmail] = useState(initialEmail);
   const [busy, setBusy] = useState(false);
@@ -23,26 +24,26 @@ export function VerifyEmailPage({ env, token, initialEmail = "" }: { env: "dev" 
     }
     let alive = true;
     setView({ kind: "checking" });
-    confirmVerification(token).then((res) => {
+    confirmVerification(collection, token).then((res) => {
       if (alive) setView(res.ok ? { kind: "verified", email: res.email } : { kind: "failed", message: res.error.message });
     });
     return () => {
       alive = false;
     };
-  }, [token]);
+  }, [collection, token]);
 
   async function resend(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
     setError(null);
-    const res = await requestVerification(email);
+    const res = await requestVerification(collection, email);
     setBusy(false);
     if (res.ok) setSent(true);
     else setError(res.error);
   }
 
-  const smtpOff = !smtpConfigured() || error?.code === "smtp_not_configured";
+  const smtpOff = methods.data?.emailEnabled === false || error?.code === "smtp_not_configured";
 
   const resendForm = (
     <form onSubmit={resend} noValidate className="space-y-3">
@@ -112,7 +113,7 @@ export function VerifyEmailPage({ env, token, initialEmail = "" }: { env: "dev" 
   }
 
   return (
-    <AuthShell env={env} title="Verifikasi email" footer={env === "dev" ? <DevMailbox /> : undefined}>
+    <AuthShell title="Verifikasi email">
       <div className="rounded-lg border border-border bg-surface p-5 shadow-sm">{body}</div>
     </AuthShell>
   );

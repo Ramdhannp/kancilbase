@@ -35,6 +35,10 @@ jobs:
         working-directory: ui
         run: npm run typecheck
 
+      - name: Tes unit (vitest)
+        working-directory: ui
+        run: npm test
+
       - name: Build
         working-directory: ui
         run: npm run build

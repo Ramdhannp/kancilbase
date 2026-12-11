@@ -446,9 +446,6 @@ export default function App() {
       {page === "overview" ? (
         <OverviewPage
           collections={collections}
-          migrations={migrationItems}
-          hookFiles={hookFiles}
-          hookRuns={hookRuns}
           env={schemaSettings.env}
           canEditSchema={canEditSchema}
           schemaLockedReason={SCHEMA_LOCKED_REASON}
@@ -548,7 +545,7 @@ export default function App() {
       ) : page === "admins" ? (
         <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => clearSession("revoked")} />
       ) : page === "quickstart" ? (
-        <QuickstartPage onOpenMenu={() => setMenuOpen(true)} collections={collections} migrations={migrationItems} />
+        <QuickstartPage onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "realtime" ? (
         <RealtimePage collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "files" ? (

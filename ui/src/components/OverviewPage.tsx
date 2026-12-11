@@ -1,42 +1,18 @@
-import type { ReactNode } from "react";
-import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  Code2,
-  Database,
-  FileStack,
-  FlaskConical,
-  KeyRound,
-  Lock,
-  LockOpen,
-  Menu,
-  Plus,
-  Radio,
-  Rocket,
-  Server,
-  ShieldCheck,
-  type LucideIcon,
-} from "lucide-react";
+import { useEffect, type ReactNode } from "react";
+import { Activity, AlertTriangle, ArrowRight, CheckCircle2, Code2, Database, FileStack, FlaskConical, HardDrive, Loader2, Lock, LockOpen, Menu, Plus, Puzzle, Radio, RefreshCw, Rocket, Server, Users, type LucideIcon } from "lucide-react";
 import type { Collection } from "@/data/types";
-import type { Migration } from "@/data/migrations";
-import type { HookExecution, HookFile } from "@/data/hooks";
-import { realtimeConnections, realtimeRuntime } from "@/data/realtime";
-import { POSTGRES_SOURCE_LABEL, RUNNER_LABEL } from "@/data/instance";
-import { overviewInstance, recentActivity, requestStats, requestsPerHour, type ActivityItem, type ActivityKind, type Health } from "@/data/overview";
+import type { OverviewWarning } from "@/data/overview";
 import { CollectionTypeIcon } from "@/components/CollectionTypeIcon";
 import { CopyButton } from "@/components/CopyButton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { lockStatus } from "@/lib/lock";
+import { fetchOverview, formatUptime, versionLabel, warningHref, warningTone } from "@/lib/overviewApi";
+import { useQuery } from "@/lib/useApi";
 import { cn } from "@/lib/utils";
 
 interface OverviewPageProps {
   collections: Collection[];
-  migrations: Migration[];
-  hookFiles: HookFile[];
-  hookRuns: HookExecution[];
   env: "dev" | "production";
   canEditSchema: boolean;
   schemaLockedReason: string;
@@ -45,22 +21,8 @@ interface OverviewPageProps {
   onOpenMenu: () => void;
 }
 
-function formatUptime(startedAt: string): string {
-  const min = Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 60_000));
-  const h = Math.floor(min / 60);
-  const d = Math.floor(h / 24);
-  if (d > 0) return `${d} hari ${h % 24} jam`;
-  if (h > 0) return `${h} jam ${min % 60} menit`;
-  return `${min} menit`;
-}
-
-function relativeTime(at: string): string {
-  const min = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 60_000));
-  if (min < 1) return "baru saja";
-  if (min < 60) return `${min} menit lalu`;
-  const h = Math.round(min / 60);
-  return h < 24 ? `${h} jam lalu` : `${Math.round(h / 24)} hari lalu`;
-}
+/** Muat ulang ringkasan tiap 30 detik selama tab terlihat. */
+const REFRESH_MS = 30_000;
 
 const nf = new Intl.NumberFormat("id-ID");
 
@@ -92,125 +54,56 @@ function Stat({ label, value, hint, icon: Icon, href }: { label: string; value: 
   );
 }
 
-/** Grafik batang mini request per jam; angka lengkap tersedia untuk pembaca layar. */
-function RequestBars({ data }: { data: number[] }) {
-  const max = Math.max(...data, 1);
-  return (
-    <figure className="space-y-2">
-      <div className="flex h-20 items-end gap-1" aria-hidden="true">
-        {data.map((v, i) => (
-          <div
-            key={i}
-            title={`${v} request`}
-            className={cn("flex-1 rounded-t-sm", i === data.length - 1 ? "bg-primary" : "bg-primary-soft")}
-            style={{ height: `${Math.max(4, (v / max) * 100)}%` }}
-          />
-        ))}
-      </div>
-      <figcaption className="flex justify-between font-mono text-[11px] text-fg-muted">
-        <span>12 jam lalu</span>
-        <span className="sr-only">Request per jam: {data.join(", ")}.</span>
-        <span>sekarang</span>
-      </figcaption>
-    </figure>
-  );
-}
-
-const activityIcon: Record<ActivityKind, LucideIcon> = {
-  record: Database,
-  collection: Plus,
-  rule: ShieldCheck,
-  migration: FileStack,
-  hook: Code2,
-  auth: KeyRound,
-};
-
-function ActivityRow({ item }: { item: ActivityItem }) {
-  const Icon = activityIcon[item.kind];
-  const body = (
-    <>
-      <span
-        className={cn(
-          "grid size-7 shrink-0 place-items-center rounded-full",
-          item.tone === "error" ? "bg-danger-soft text-danger" : item.tone === "warn" ? "bg-accent-soft text-accent" : "bg-surface-muted text-fg-muted",
-        )}
-      >
-        <Icon className="size-3.5" aria-hidden="true" />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-[13px]">
-          {item.text} {item.target && <span className="font-mono break-all">{item.target}</span>}
-        </span>
-        <span className="block truncate text-xs text-fg-muted">
-          <span className="font-mono">{item.actor}</span> · <time dateTime={item.at}>{relativeTime(item.at)}</time>
-        </span>
-      </span>
-    </>
-  );
+function WarningItem({ w }: { w: OverviewWarning }) {
+  const tone = warningTone(w);
+  const items = w.items ?? [];
   return (
     <li>
-      {item.href ? (
-        <a href={item.href} className="-mx-2 flex items-start gap-3 rounded-md px-2 py-2 hover:bg-surface-muted">
-          {body}
-        </a>
-      ) : (
-        <div className="flex items-start gap-3 py-2">{body}</div>
-      )}
+      <a
+        href={warningHref(w.code)}
+        className={cn("flex h-full items-start gap-2 rounded-lg border px-4 py-3 text-[13px] hover:underline-offset-2", tone === "error" ? "border-danger/30 bg-danger-soft text-danger" : "border-accent/30 bg-accent-soft text-accent")}
+      >
+        <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold">{w.message}</span>
+          {items.length > 0 && (
+            <span className="block text-xs break-words opacity-90">
+              {items.slice(0, 4).join(", ")}
+              {items.length > 4 ? ` dan ${items.length - 4} lainnya` : ""}
+            </span>
+          )}
+        </span>
+        <ArrowRight className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      </a>
     </li>
   );
 }
 
-export function OverviewPage({
-  collections,
-  migrations,
-  hookFiles,
-  hookRuns,
-  env,
-  canEditSchema,
-  schemaLockedReason,
-  onOpenCollection,
-  onCreateCollection,
-  onOpenMenu,
-}: OverviewPageProps) {
-  const inst = { ...overviewInstance, env };
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex justify-between gap-3">
+      <dt className="text-fg-muted">{label}</dt>
+      <dd className="text-right">{children}</dd>
+    </div>
+  );
+}
+
+export function OverviewPage({ collections, env, canEditSchema, schemaLockedReason, onOpenCollection, onCreateCollection, onOpenMenu }: OverviewPageProps) {
+  const q = useQuery((signal) => fetchOverview(signal), []);
+  const ov = q.data;
+  const { reload } = q;
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (document.visibilityState === "visible") reload();
+    }, REFRESH_MS);
+    return () => window.clearInterval(t);
+  }, [reload]);
+
   const userCollections = collections.filter((c) => !c.isSystem);
-  const totalRecords = collections.reduce((n, c) => n + c.records.length, 0);
   const lockedCols = userCollections.filter((c) => lockStatus(c.rules).level === "locked");
-  const pendingMig = migrations.filter((m) => m.status === "pending");
-  const driftMig = migrations.filter((m) => m.status === "drift" || m.status === "missing");
-  const appliedMig = migrations.filter((m) => m.status === "applied").length;
-  const hookErrorsFiles = hookFiles.filter((f) => f.status === "error");
-  const since = Date.now() - 24 * 3600_000;
-  const recentRuns = hookRuns.filter((r) => new Date(r.at).getTime() >= since);
-  const failedRuns = recentRuns.filter((r) => r.status === "error" || r.status === "timeout");
-  const liveConnections = realtimeConnections.length;
-
-  const health: Health[] = [
-    ...(driftMig.length
-      ? [{ label: `${driftMig.length} migrasi tidak cocok`, detail: "Checksum berbeda atau file hilang dibanding tabel _migrations.", href: "#/migrations", tone: "error" as const }]
-      : []),
-    ...(hookErrorsFiles.length
-      ? [{ label: `${hookErrorsFiles.length} file hook gagal dimuat`, detail: hookErrorsFiles.map((f) => f.path).join(", "), href: "#/hooks", tone: "error" as const }]
-      : []),
-    ...(pendingMig.length
-      ? [{ label: `${pendingMig.length} migrasi belum dijalankan`, detail: "Jalankan kancil migrate up sebelum deploy.", href: "#/migrations", tone: "warn" as const }]
-      : []),
-    ...(lockedCols.length
-      ? [
-          {
-            label: `${lockedCols.length} collection masih terkunci`,
-            detail: `Hanya superuser yang bisa mengakses: ${lockedCols.map((c) => c.name).join(", ")}.`,
-            href: "#/collections",
-            tone: "warn" as const,
-          },
-        ]
-      : []),
-    ...(realtimeRuntime.listen !== "connected"
-      ? [{ label: "Realtime menyambung ulang", detail: "LISTEN ke Postgres terputus; event ditahan di outbox.", href: "#/realtime", tone: "warn" as const }]
-      : []),
-  ];
-
-  const sortedCols = [...collections].sort((a, b) => Number(a.isSystem) - Number(b.isSystem) || b.records.length - a.records.length);
+  const sortedCols = [...collections].sort((a, b) => Number(a.isSystem) - Number(b.isSystem) || (b.recordCount ?? 0) - (a.recordCount ?? 0));
+  const apiUrl = `${window.location.origin}/api`;
+  const warnings = ov?.warnings ?? [];
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -220,9 +113,12 @@ export function OverviewPage({
         </button>
         <div className="min-w-0 flex-1">
           <h1 className="text-xl font-semibold">Beranda</h1>
-          <p className="text-xs text-fg-muted">Ringkasan instance, data, dan aktivitas terbaru.</p>
+          <p className="text-xs text-fg-muted">Ringkasan instance dan data.</p>
         </div>
         <Badge tone={env === "production" ? "accent" : "info"}>{env === "production" ? "production" : "dev"}</Badge>
+        <Button size="md" onClick={reload} disabled={q.loading} aria-label="Muat ulang ringkasan">
+          <RefreshCw className={cn(q.loading && "animate-spin")} aria-hidden="true" />
+        </Button>
         <Button variant="primary" onClick={onCreateCollection} disabled={!canEditSchema} title={canEditSchema ? undefined : schemaLockedReason}>
           <Plus aria-hidden="true" />
           Collection baru
@@ -231,70 +127,61 @@ export function OverviewPage({
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-6xl space-y-5 px-4 py-6">
-          {/* Status kesehatan: hijau bila tak ada yang perlu ditindaklanjuti */}
-          {health.length === 0 ? (
-            <div role="status" className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary-soft px-4 py-3 text-[13px] text-primary">
-              <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
-              <span>
-                <span className="font-semibold">Semua sistem normal.</span> Migrasi sinkron, hooks termuat, realtime tersambung.
-              </span>
+          {q.error && (
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger" role="alert">
+              <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="flex-1">Ringkasan instance tidak bisa dimuat: {q.error.message}</span>
+              <Button size="sm" onClick={reload}>
+                <RefreshCw aria-hidden="true" />
+                Coba lagi
+              </Button>
             </div>
-          ) : (
-            <section aria-labelledby="ov-health" className="space-y-2">
-              <h2 id="ov-health" className="sr-only">
-                Perlu perhatian
-              </h2>
-              <ul className="grid gap-2 md:grid-cols-2">
-                {health.map((h) => (
-                  <li key={h.label}>
-                    <a
-                      href={h.href}
-                      className={cn(
-                        "flex h-full items-start gap-2 rounded-lg border px-4 py-3 text-[13px] hover:underline-offset-2",
-                        h.tone === "error" ? "border-danger/30 bg-danger-soft text-danger" : "border-accent/30 bg-accent-soft text-accent",
-                      )}
-                    >
-                      <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block font-semibold">{h.label}</span>
-                        <span className="block text-xs break-words opacity-90">{h.detail}</span>
-                      </span>
-                      <ArrowRight className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </section>
           )}
 
-          {/* Angka utama */}
+          {!ov && q.loading && (
+            <p className="flex items-center gap-2 text-xs text-fg-muted" role="status">
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              Memuat ringkasan…
+            </p>
+          )}
+
+          {ov &&
+            (warnings.length === 0 ? (
+              <div role="status" className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary-soft px-4 py-3 text-[13px] text-primary">
+                <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="font-semibold">Semua sistem normal.</span> Migrasi sinkron dan tidak ada peringatan startup.
+                </span>
+              </div>
+            ) : (
+              <section aria-labelledby="ov-health" className="space-y-2">
+                <h2 id="ov-health" className="sr-only">
+                  Perlu perhatian
+                </h2>
+                <ul className="grid gap-2 md:grid-cols-2">
+                  {warnings.map((w) => (
+                    <WarningItem key={w.code} w={w} />
+                  ))}
+                </ul>
+              </section>
+            ))}
+
+          {ov && ov.hooks.errors > 0 && (
+            <a href="#/hooks" className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-[13px] text-danger">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span className="flex-1 font-semibold">{ov.hooks.errors} file hook gagal dimuat</span>
+              <ArrowRight className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            </a>
+          )}
+
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat
-              label="Collections"
-              value={nf.format(userCollections.length)}
-              hint={`+${collections.length - userCollections.length} sistem · ${lockedCols.length} terkunci`}
-              icon={Database}
-              href="#/collections"
-            />
-            <Stat label="Total record" value={nf.format(totalRecords)} hint={`di ${collections.length} collection`} icon={Activity} href="#/collections" />
-            <Stat
-              label="Migrasi"
-              value={`${appliedMig}/${migrations.length}`}
-              hint={pendingMig.length ? `${pendingMig.length} belum dijalankan` : "semua sudah dijalankan"}
-              icon={FileStack}
-              href="#/migrations"
-            />
-            <Stat
-              label="Hooks (24 jam)"
-              value={nf.format(recentRuns.length)}
-              hint={failedRuns.length ? `${failedRuns.length} gagal · ${hookFiles.length} file` : `semua sukses · ${hookFiles.length} file`}
-              icon={Code2}
-              href="#/hooks/logs"
-            />
+            <Stat label="Collections" value={ov ? nf.format(ov.counts.collections) : "—"} hint={ov ? `+${ov.counts.systemCollections} sistem · ${lockedCols.length} terkunci` : " "} icon={Database} href="#/collections" />
+            <Stat label="Total record" value={ov ? `${ov.counts.recordsApproximate ? "≈" : ""}${nf.format(ov.counts.records)}` : "—"} hint={ov?.counts.recordsApproximate ? "perkiraan statistik Postgres" : " "} icon={Activity} href="#/collections" />
+            <Stat label="Pengguna" value={ov ? nf.format(ov.counts.users) : "—"} hint="di collection auth" icon={Users} href="#/collections" />
+            <Stat label="Berkas" value={ov ? nf.format(ov.counts.files) : "—"} hint={ov?.storage.driver ? `driver ${ov.storage.driver}` : "belum ada driver"} icon={HardDrive} href="#/files" />
           </div>
 
           <div className="grid gap-5 lg:grid-cols-3">
-            {/* Collections */}
             <Card
               id="ov-collections"
               title="Collections"
@@ -359,7 +246,7 @@ export function OverviewPage({
                               </span>
                             </td>
                             <td className="px-2 py-2 text-right font-mono">{c.fields.length}</td>
-                            <td className="px-2 py-2 text-right font-mono">{nf.format(c.records.length)}</td>
+                            <td className="px-2 py-2 text-right font-mono">{nf.format(c.recordCount ?? 0)}</td>
                             <td className="px-4 py-2">
                               <Badge tone={lock.level === "locked" ? "accent" : lock.level === "open" ? "primary" : "info"} title={lock.description}>
                                 {lock.level === "locked" ? <Lock className="size-3" aria-hidden="true" /> : <LockOpen className="size-3" aria-hidden="true" />}
@@ -375,94 +262,53 @@ export function OverviewPage({
               )}
             </Card>
 
-            {/* Instance */}
             <Card id="ov-instance" title="Instance" icon={Server}>
-              <dl className="space-y-2.5 text-[13px]">
-                <div className="flex justify-between gap-3">
-                  <dt className="text-fg-muted">Versi</dt>
-                  <dd className="font-mono">v{inst.version}</dd>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <dt className="text-fg-muted">Dijalankan lewat</dt>
-                  <dd className="font-mono">{RUNNER_LABEL[inst.runner]}</dd>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <dt className="text-fg-muted">Menyala</dt>
-                  <dd>{formatUptime(inst.startedAt)}</dd>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <dt className="text-fg-muted">Postgres</dt>
-                  <dd className="text-right">
-                    <span className="font-mono">{inst.postgres.version}</span>
-                    <span className="block text-xs text-fg-muted">{POSTGRES_SOURCE_LABEL[inst.postgres.source]}</span>
-                  </dd>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <dt className="text-fg-muted">Koneksi DB</dt>
-                  <dd className="font-mono">
-                    {inst.dbConnections.used}/{inst.dbConnections.max}
-                  </dd>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <dt className="text-fg-muted">Memori</dt>
-                  <dd className={cn("font-mono", inst.memoryMB >= 50 && "text-accent")}>{inst.memoryMB} MB</dd>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <dt className="text-fg-muted">Realtime</dt>
-                  <dd className="text-right">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className={cn("size-2 rounded-full", realtimeRuntime.listen === "connected" ? "bg-primary" : "bg-accent")} aria-hidden="true" />
-                      {liveConnections} koneksi
-                    </span>
-                  </dd>
-                </div>
-              </dl>
+              {ov ? (
+                <dl className="space-y-2.5 text-[13px]">
+                  <Row label="Versi">
+                    <span className="font-mono">{versionLabel(ov.version)}</span>
+                  </Row>
+                  <Row label="Mode">
+                    <span className="font-mono">{ov.env}</span>
+                  </Row>
+                  <Row label="Menyala">{formatUptime(ov.uptimeSeconds)}</Row>
+                  <Row label="Postgres">
+                    <span className="font-mono">{ov.postgres.version}</span>
+                  </Row>
+                  <Row label="Realtime">
+                    {ov.realtime.enabled ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="size-2 rounded-full bg-primary" aria-hidden="true" />
+                        {ov.realtime.clients} koneksi
+                      </span>
+                    ) : (
+                      <span className="text-fg-muted">nonaktif</span>
+                    )}
+                  </Row>
+                  <Row label="Hooks">{ov.hooks.enabled ? `${ov.hooks.files} file · ${ov.hooks.recordHooks} hook · ${ov.hooks.routes} route · ${ov.hooks.crons} cron` : <span className="text-fg-muted">nonaktif</span>}</Row>
+                  <Row label="Plugin">{ov.plugins.loaded > 0 ? `${ov.plugins.active.length}/${ov.plugins.loaded} aktif` : <span className="text-fg-muted">tidak ada</span>}</Row>
+                  <Row label="Email (SMTP)">{ov.smtp.configured ? "terkonfigurasi" : <span className="text-fg-muted">belum diatur</span>}</Row>
+                  <Row label="OAuth2">{ov.oauth.enabled.length > 0 ? ov.oauth.enabled.join(", ") : <span className="text-fg-muted">tidak ada</span>}</Row>
+                </dl>
+              ) : (
+                <p className="text-xs text-fg-muted">{q.loading ? "Memuat…" : "Tidak tersedia."}</p>
+              )}
               <div className="mt-4 space-y-1">
                 <p className="text-xs text-fg-muted">Alamat API</p>
                 <div className="flex items-center gap-2 rounded-md bg-sidebar px-3 py-2">
-                  <code className="min-w-0 flex-1 truncate font-mono text-xs text-sidebar-text">{inst.apiUrl}</code>
-                  <CopyButton text={inst.apiUrl} className="shrink-0" />
+                  <code className="min-w-0 flex-1 truncate font-mono text-xs text-sidebar-text">{apiUrl}</code>
+                  <CopyButton text={apiUrl} className="shrink-0" />
                 </div>
               </div>
             </Card>
 
-            {/* Lalu lintas API */}
-            <Card id="ov-traffic" title="Request API" icon={Activity}>
-              <RequestBars data={requestsPerHour} />
-              <dl className="mt-4 grid grid-cols-3 gap-2 text-center">
-                <div>
-                  <dt className="text-xs text-fg-muted">24 jam</dt>
-                  <dd className="font-mono text-sm font-semibold">{nf.format(requestStats.total24h)}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-fg-muted">Error</dt>
-                  <dd className={cn("font-mono text-sm font-semibold", requestStats.errorRate > 0.05 && "text-danger")}>
-                    {(requestStats.errorRate * 100).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-fg-muted">p95</dt>
-                  <dd className="font-mono text-sm font-semibold">{requestStats.p95Ms} ms</dd>
-                </div>
-              </dl>
-            </Card>
-
-            {/* Aktivitas terbaru */}
-            <Card id="ov-activity" title="Aktivitas terbaru" icon={Activity}>
-              <ul className="-my-2">
-                {recentActivity.map((a) => (
-                  <ActivityRow key={a.id} item={a} />
-                ))}
-              </ul>
-            </Card>
-
-            {/* Pintasan */}
-            <Card id="ov-shortcuts" title="Pintasan" icon={Rocket}>
-              <ul className="space-y-1">
+            <Card id="ov-shortcuts" title="Pintasan" icon={Rocket} className="lg:col-span-3">
+              <ul className="grid gap-x-6 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
                 {[
                   { href: "#/api-explorer", icon: FlaskConical, label: "Coba endpoint di API Explorer" },
                   { href: "#/realtime", icon: Radio, label: "Pantau event realtime" },
                   { href: "#/hooks", icon: Code2, label: "Lihat file JS hooks" },
+                  { href: "#/plugins", icon: Puzzle, label: "Kelola plugin" },
                   { href: "#/migrations/snapshot", icon: FileStack, label: "Ekspor snapshot migrasi" },
                   { href: "#/quickstart", icon: Rocket, label: "Panduan mulai cepat" },
                 ].map((s) => (

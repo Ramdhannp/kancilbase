@@ -77,7 +77,25 @@ func (p *plug) Manifest() plugins.Manifest {
 		Description: "Pembayaran lewat Midtrans Snap: buat transaksi, terima notifikasi pembayaran, simpan hasilnya sebagai record.",
 		Author:      "KancilBase",
 		Official:    true,
-	}}
+	}, Settings: settingSpecs()}
+}
+
+// settingSpecs skema pengaturan: server_key rahasia (hanya env), sisanya boleh dari database.
+func settingSpecs() []plugins.SettingSpec {
+	return []plugins.SettingSpec{
+		{Key: "server_key", Label: "Server key", Type: plugins.TypeString, Required: true, Secret: true,
+			Hint: "Dari dashboard Midtrans. Isi lewat variabel lingkungan, bukan admin UI."},
+		{Key: "client_key", Label: "Client key", Type: plugins.TypeString,
+			Hint: "Dikirim ke klien untuk Snap.js; mode sandbox memakai awalan SB-.",
+			Validate: func(v string) error {
+				if !clientKeyFormat.MatchString(v) {
+					return errors.New("format client key Midtrans tidak dikenal (Mid-client-… atau SB-Mid-client-…)")
+				}
+				return nil
+			}},
+		{Key: "production", Label: "Mode production", Type: plugins.TypeBool, Default: "false",
+			Hint: "false = sandbox (server key SB-…), true = production."},
+	}
 }
 
 func (p *plug) Register(r *plugins.Registry) error {

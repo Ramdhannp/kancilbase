@@ -262,18 +262,24 @@ func TestSettingsFromPluginConfigAndProductionMode(t *testing.T) {
 	e := newEnv(t, midtrans.Options{})
 	t.Setenv(plugins.EnvName("midtrans", "server_key"), "")
 	t.Setenv(plugins.EnvName("midtrans", "client_key"), "")
+	// Pengaturan non-rahasia boleh dari database; rahasia (server_key) hanya dari env, jadi yang
+	// tersimpan di database diabaikan.
 	if _, err := e.pool.Exec(context.Background(), `INSERT INTO _plugins (name, version, config) VALUES ('midtrans','0.5.0',$1::jsonb)`,
 		`{"server_key":"Mid-server-PRODkey1","client_key":"Mid-client-prod1","production":true}`); err != nil {
 		t.Fatal(err)
 	}
+	if st, out := e.call("checkout", map[string]any{"order_id": "A", "amount": 1000}); st != 503 || out["data"].(map[string]any)["code"] != "plugin_not_configured" {
+		t.Fatalf("rahasia di database harus diabaikan: %d %v", st, out)
+	}
+	t.Setenv(plugins.EnvName("midtrans", "server_key"), "Mid-server-ENVkey2")
 	st, out := e.call("checkout", map[string]any{"order_id": "A", "amount": 1000})
 	if st != 201 || out["client_key"] != "Mid-client-prod1" {
 		t.Fatalf("%d %v", st, out)
 	}
-	// Variabel lingkungan mengalahkan database.
-	t.Setenv(plugins.EnvName("midtrans", "server_key"), "Mid-server-ENVkey2")
-	if st, _ := e.call("checkout", map[string]any{"order_id": "B", "amount": 1000}); st != 201 {
-		t.Fatal(st)
+	// Variabel lingkungan juga mengalahkan database untuk pengaturan non-rahasia.
+	t.Setenv(plugins.EnvName("midtrans", "client_key"), "Mid-client-env9")
+	if st, out := e.call("checkout", map[string]any{"order_id": "B", "amount": 1000}); st != 201 || out["client_key"] != "Mid-client-env9" {
+		t.Fatal(st, out)
 	}
 	want := "Basic "
 	if !strings.HasPrefix(e.fake.auth, want) {

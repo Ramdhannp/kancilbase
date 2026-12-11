@@ -247,6 +247,7 @@ func (s *Server) issueSession(r *http.Request, collection, id string, rec map[st
 	if err != nil {
 		return nil, err
 	}
+	setLogActor(r, collection, id) // log request: pelaku login adalah akun yang baru masuk
 	return s.tokenResponse(r.Context(), sess, refresh, rec, now)
 }
 

@@ -306,6 +306,12 @@ func (a *App) runServerWith(ctx context.Context, f serverFlags, dsn, localPG str
 		(&housekeeping.Housekeeper{Pool: pool, Interval: f.housekeepingInterval, OutboxTTL: f.realtimeOutboxTTL, Logger: log}).Run(runCtx)
 	}()
 	defer func() { cancel(); <-hkDone }()
+	// Log request penting ke _logs lewat antrean asinkron; sisa antrean ditulis sebelum pool ditutup.
+	reqLog := &api.RequestLogger{Pool: pool, Logger: log}
+	srv.RequestLog = reqLog
+	rlDone := make(chan struct{})
+	go func() { defer close(rlDone); reqLog.Run(runCtx) }()
+	defer func() { cancel(); <-rlDone }()
 	// Job terjadwal milik plugin berjalan walau folder kb_hooks tidak ada; tanpa plugin aktif yang
 	// punya job, tiap menit hanya memeriksa registri.
 	startPlugins(runCtx, pluginHooks, pool, builtinPlugins(), log)

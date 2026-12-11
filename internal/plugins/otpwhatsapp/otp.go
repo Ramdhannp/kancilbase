@@ -107,7 +107,49 @@ func (p *plug) Manifest() plugins.Manifest {
 		Description: "Kirim dan verifikasi kode OTP lewat WhatsApp dengan adapter provider yang bisa diganti.",
 		Author:      "KancilBase",
 		Official:    true,
-	}}
+	}, Settings: p.settingSpecs()}
+}
+
+// settingSpecs skema pengaturan: api_key rahasia (hanya env), sisanya boleh dari database.
+func (p *plug) settingSpecs() []plugins.SettingSpec {
+	return []plugins.SettingSpec{
+		{Key: "provider", Label: "Provider", Type: plugins.TypeString, Required: true,
+			Hint: "fonnte, wablas, atau twilio (atau adapter yang didaftarkan aplikasi).",
+			Validate: func(v string) error {
+				if _, ok := p.provider(strings.ToLower(v)); !ok {
+					return errors.New("provider tidak dikenal")
+				}
+				return nil
+			}},
+		{Key: "api_key", Label: "API key", Type: plugins.TypeString, Required: true, Secret: true,
+			Hint: "Token API provider (Twilio: AccountSID:AuthToken). Isi lewat variabel lingkungan."},
+		{Key: "sender", Label: "Nomor pengirim", Type: plugins.TypeString,
+			Hint: "Wajib untuk Twilio, format +62…."},
+		{Key: "provider_url", Label: "URL provider", Type: plugins.TypeURL,
+			Hint: "Mengganti alamat API bawaan provider (opsional).",
+			Validate: func(v string) error {
+				if !validBaseURL(v, p.o.AllowHTTP) {
+					return errors.New("harus alamat https yang valid")
+				}
+				return nil
+			}},
+		{Key: "otp_ttl_minutes", Label: "Masa berlaku kode (menit)", Type: plugins.TypeNumber, Default: strconv.Itoa(defaultTTLMinutes),
+			Hint: "1–10 menit.",
+			Validate: func(v string) error {
+				if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 10 {
+					return errors.New("harus bilangan bulat 1–10")
+				}
+				return nil
+			}},
+		{Key: "template", Label: "Templat pesan", Type: plugins.TypeString, Default: defaultTemplate,
+			Hint: "Wajib memuat {{code}}; boleh {{minutes}}. Maksimal 300 karakter.",
+			Validate: func(v string) error {
+				if utf8.RuneCountInString(v) > maxTemplate || !strings.Contains(v, "{{code}}") {
+					return errors.New("wajib memuat {{code}} dan maksimal 300 karakter")
+				}
+				return nil
+			}},
+	}
 }
 
 func (p *plug) Register(r *plugins.Registry) error {

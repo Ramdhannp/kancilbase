@@ -12,7 +12,7 @@ admin mengaktifkannya (`PATCH /api/admin/plugins/midtrans {"enabled": true}`).
 | `client_key` | tidak | `SB-Mid-client-…` / `Mid-client-…`; dikembalikan di respons checkout untuk Snap.js. |
 | `production` | tidak | `true` = pakai `app.midtrans.com`; bawaan sandbox. Kunci sandbox dengan `production=true` (atau sebaliknya) dianggap belum dikonfigurasi. |
 
-Nilai dibaca dari variabel lingkungan dulu, baru dari `_plugins.config`:
+Nilai dibaca dari variabel lingkungan dulu, baru (hanya untuk pengaturan non-rahasia) dari `_plugins.config`:
 
 ```bash
 export KANCIL_PLUGIN_MIDTRANS_SERVER_KEY=SB-Mid-server-xxxxxxxx
@@ -20,8 +20,10 @@ export KANCIL_PLUGIN_MIDTRANS_CLIENT_KEY=SB-Mid-client-xxxxxxxx
 export KANCIL_PLUGIN_MIDTRANS_PRODUCTION=false
 ```
 
-**Taruh `server_key` di variabel lingkungan.** `_plugins.config` tidak dienkripsi (keputusan
-penyimpanan rahasia belum dibuat; lihat `docs/plugins-schema.md`). Bila kunci kosong, salah format,
+**`server_key` hanya dibaca dari variabel lingkungan.** Nilai yang tersimpan di `_plugins.config`
+diabaikan (dan dihapus saat server start, dengan peringatan); `PATCH /api/admin/plugins/midtrans/config`
+menolak kunci ini dengan 400 `secret_must_be_env`. `client_key` dan `production` boleh diubah lewat
+endpoint itu (lihat `docs/plugin-authoring.md`). Bila kunci kosong, salah format,
 atau tidak cocok dengan mode, kedua endpoint menjawab **503** `plugin_not_configured` tanpa
 menyebut nilai apa pun.
 

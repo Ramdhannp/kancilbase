@@ -70,6 +70,9 @@ type Server struct {
 	// CORS kebijakan lintas-origin dari KANCIL_CORS_ORIGINS (nil = nonaktif, tanpa header CORS). Tidak berlaku
 	// untuk /api/admin/* dan /_/.
 	CORS *CORS
+	// RequestLog mencatat request penting (tulis ke collections/berkas/admin, login, OAuth, 5xx) ke _logs lewat
+	// antrean asinkron (nil = tidak mencatat). Jalankan RequestLog.Run di goroutine.
+	RequestLog *RequestLogger
 	// Hooks memegang registry JS hooks dari folder kb_hooks/ (nil = hooks tidak aktif).
 	Hooks *hooks.Store
 	// Plugins memegang endpoint milik plugin di /api/plugins/<plugin>/… (nil = tidak ada plugin).
@@ -192,6 +195,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PATCH /api/admin/settings/oauth2", s.updateOAuthSettings)
 	admin.HandleFunc("GET /api/admin/settings/storage", s.getStorageSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/storage", s.updateStorageSettings)
+	admin.HandleFunc("GET /api/admin/logs", s.listLogs)
 	admin.HandleFunc("GET /api/admin/settings/logs", s.getLogSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/logs", s.updateLogSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/schema", s.updateSchemaSettings)
@@ -217,6 +221,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
 	admin.HandleFunc("GET /api/admin/plugins", s.listPlugins)
 	admin.HandleFunc("PATCH /api/admin/plugins/{name}", s.updatePlugin)
+	admin.HandleFunc("PATCH /api/admin/plugins/{name}/config", s.updatePluginConfig)
 	admin.HandleFunc("POST /api/admin/hooks/reload", s.reloadHooks)
 	admin.HandleFunc("GET /api/admin/hooks/logs", s.hookLogs)
 	admin.HandleFunc("GET /api/admin/hooks/cron/{name}/runs", s.cronRuns)
@@ -256,7 +261,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc(plugins.PathPrefix, s.pluginRoutes)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { s.customRoutes(w, r, mux) })
-	return withSecurityHeaders(withRequestID(s.CORS.Middleware(s.TrustedProxies.Middleware(s.withRecover(withIdentityCache(mux))))))
+	return withSecurityHeaders(withRequestID(s.CORS.Middleware(s.TrustedProxies.Middleware(s.withRecover(withIdentityCache(s.requestLog(mux)))))))
 }
 
 type requestIDKey struct{}

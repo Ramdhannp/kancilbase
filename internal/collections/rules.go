@@ -229,7 +229,7 @@ func (s *Service) UpdateRulesWithMigration(ctx context.Context, idOrName string,
 			ch.RecordedIn = pending.Name
 		}
 		data, _ := json.Marshal(map[string]any{
-			"kind": RuleChangeKind, "collectionId": ch.CollectionID, "collection": c.Name,
+			"kind": RuleChangeKind, "action": "rule.change", "collectionId": ch.CollectionID, "collection": c.Name,
 			"op": ch.Op, "before": ch.Before, "after": ch.After, "actor": ch.Actor,
 			"env": env, "reason": reason, "recordedIn": ch.RecordedIn, "userAgent": actor.UserAgent,
 		})

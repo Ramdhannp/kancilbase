@@ -118,9 +118,10 @@ func LogsSink(pool *pgxpool.Pool, logger *slog.Logger) func(context.Context, Exe
 			return
 		}
 		data, _ := json.Marshal(struct {
-			Kind string `json:"kind"`
+			Kind   string `json:"kind"`
+			Action string `json:"action"`
 			Execution
-		}{HookExecKind, ex})
+		}{HookExecKind, "hook.exec", ex})
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		level := "error"

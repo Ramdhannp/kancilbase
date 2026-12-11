@@ -1,4 +1,4 @@
-import type { AuthContext, RealtimeConnection, RealtimeRuntime } from "@/data/realtime";
+import type { AuthContext, RealtimeConnection, RealtimeRuntime } from "@/data/realtimeOverview";
 import { topicCollection } from "@/lib/realtime";
 
 export type AuthKind = AuthContext["kind"];

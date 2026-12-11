@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Loader2, RefreshCw, Wifi, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { backoffMs, POLL_MS, RETRY_LIMIT, type NetworkSim, type SseState } from "@/lib/realtime";
+import { backoffMs, POLL_MS, RETRY_LIMIT, type SseState } from "@/lib/realtime";
 import { cn } from "@/lib/utils";
 
 function fmtTime(iso: string) {
@@ -9,28 +9,22 @@ function fmtTime(iso: string) {
 }
 
 const STATUS_META = {
+  idle: { label: "Tidak tersambung", className: "bg-surface-muted text-fg-muted" },
+  connecting: { label: "Menyambung…", className: "bg-info-soft text-info" },
   connected: { label: "Tersambung", className: "bg-primary-soft text-primary" },
   reconnecting: { label: "Terputus, menyambung ulang", className: "bg-accent-soft text-accent" },
   polling: { label: "Mode polling", className: "bg-danger-soft text-danger" },
 } as const;
-
-const NETWORK_OPTIONS: { value: NetworkSim; label: string; hint: string }[] = [
-  { value: "up", label: "Normal", hint: "SSE dan REST jalan" },
-  { value: "down", label: "Jaringan putus", hint: "semua request gagal" },
-  { value: "sse-blocked", label: "SSE diblokir proxy", hint: "REST jalan, stream diputus" },
-];
 
 interface SseStatusIndicatorProps {
   sse: SseState;
   /** Jam browser (ms), diperbarui tiap detik saat terputus untuk hitung mundur. */
   clockMs: number;
   lastEventId: number;
-  buffered: number;
-  onNetworkChange: (n: NetworkSim) => void;
   onRetryNow: () => void;
 }
 
-export function SseStatusIndicator({ sse, clockMs, lastEventId, buffered, onNetworkChange, onRetryNow }: SseStatusIndicatorProps) {
+export function SseStatusIndicator({ sse, clockMs, lastEventId, onRetryNow }: SseStatusIndicatorProps) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const meta = STATUS_META[sse.status];
@@ -61,7 +55,7 @@ export function SseStatusIndicator({ sse, clockMs, lastEventId, buffered, onNetw
       >
         {sse.status === "connected" ? (
           <Wifi className="size-3" aria-hidden="true" />
-        ) : sse.status === "reconnecting" ? (
+        ) : sse.status === "reconnecting" || sse.status === "connecting" ? (
           <Loader2 className="size-3 animate-spin" aria-hidden="true" />
         ) : (
           <WifiOff className="size-3" aria-hidden="true" />
@@ -79,8 +73,12 @@ export function SseStatusIndicator({ sse, clockMs, lastEventId, buffered, onNetw
           <div className="space-y-2 border-b border-border p-3">
             <p className="text-sm font-semibold">{meta.label}</p>
             <p className="text-fg-muted">
-              {sse.status === "connected"
-                ? "Admin UI menerima event lewat EventSource. Bila koneksi putus, browser menyambung ulang sendiri dengan jeda yang makin panjang."
+              {sse.status === "idle"
+                ? "Belum ada langganan. Hubungkan topik di panel Langganan."
+                : sse.status === "connecting"
+                  ? "Membuka EventSource ke /api/realtime."
+                  : sse.status === "connected"
+                ? "Admin UI menerima event lewat EventSource. Bila koneksi putus, klien menyambung ulang dengan jeda yang makin panjang (dengan jitter) dan header Last-Event-ID."
                 : sse.status === "reconnecting"
                   ? "Event baru ditahan di server (outbox). Saat tersambung lagi, header Last-Event-ID membuat server mengirim ulang event yang terlewat."
                   : `SSE gagal ${RETRY_LIMIT} kali berturut-turut. Data diambil lewat REST tiap ${POLL_MS / 1000} dtk, sambil tetap mencoba SSE di latar.`}
@@ -102,28 +100,16 @@ export function SseStatusIndicator({ sse, clockMs, lastEventId, buffered, onNetw
                     {wait !== null ? `dalam ${wait} dtk` : "—"}
                     {sse.status === "reconnecting" && <span className="text-fg-muted"> (jeda {backoffMs(sse.attempt + 1) / 1000} dtk)</span>}
                   </dd>
-                  <dt className="text-fg-muted">Event tertahan</dt>
-                  <dd>{buffered}</dd>
                 </>
               )}
             </dl>
-            {sse.status !== "connected" && (
+            {sse.status !== "connected" && sse.status !== "idle" && sse.status !== "connecting" && (
               <Button size="sm" className="w-full" onClick={onRetryNow}>
                 <RefreshCw aria-hidden="true" />
                 Coba sambung sekarang
               </Button>
             )}
           </div>
-          <fieldset className="space-y-1.5 p-3">
-            <legend className="mb-1 text-[11px] font-semibold tracking-wide text-fg-muted uppercase">Simulasi jaringan</legend>
-            {NETWORK_OPTIONS.map((o) => (
-              <label key={o.value} className="flex items-center gap-2">
-                <input type="radio" name="rt-network" checked={sse.network === o.value} onChange={() => onNetworkChange(o.value)} className="accent-primary" />
-                <span className="font-medium">{o.label}</span>
-                <span className="text-fg-muted">— {o.hint}</span>
-              </label>
-            ))}
-          </fieldset>
         </div>
       )}
     </div>

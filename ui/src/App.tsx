@@ -14,6 +14,7 @@ import { MigrationsPage } from "@/components/MigrationsPage";
 import { HooksPage, type HooksView } from "@/components/HooksPage";
 import { RealtimePage } from "@/components/RealtimePage";
 import { PluginsPage, type PluginsView } from "@/components/PluginsPage";
+import { SettingsPage, settingsTabFromHash } from "@/components/SettingsPage";
 import { otpLogs, paymentLogs } from "@/data/pluginLogs";
 import { initialPlugins, type Plugin } from "@/data/plugins";
 import { missingSettings } from "@/lib/plugins";
@@ -111,6 +112,7 @@ function pageFromHash(): Page {
   if (h.startsWith("#/files")) return "files";
   if (h.startsWith("#/quickstart")) return "quickstart";
   if (h.startsWith("#/admins")) return "admins";
+  if (h.startsWith("#/settings")) return "settings";
   if (h.startsWith("#/collections")) return "collections";
   // Hash kosong / tak dikenal → halaman utama panel (Beranda).
   return "overview";
@@ -253,6 +255,7 @@ export default function App() {
   const [migrationsView, setMigrationsView] = useState<MigrationsView>(viewFromHash);
   const [hooksView, setHooksView] = useState<HooksView>(hooksViewFromHash);
   const [pluginsView, setPluginsView] = useState<PluginsView>(pluginsViewFromHash);
+  const [settingsTab, setSettingsTab] = useState(() => settingsTabFromHash(window.location.hash));
   const [plugins, setPlugins] = useState<Plugin[]>(() => (new URLSearchParams(window.location.search).get("plugins") === "empty" ? [] : initialPlugins));
   const [hookRuns, setHookRuns] = useState<HookExecution[]>(hookExecutions);
   const [reloadLog, setReloadLog] = useState<ReloadEvent[]>(reloadEvents);
@@ -271,6 +274,7 @@ export default function App() {
       setMigrationsView(viewFromHash());
       setHooksView(hooksViewFromHash());
       setPluginsView(pluginsViewFromHash());
+      setSettingsTab(settingsTabFromHash(window.location.hash));
       setRulesView(rulesViewFromHash(window.location.hash));
       setFilesView(filesViewFromHash(window.location.hash));
       const link = collectionLinkFromHash();
@@ -547,6 +551,8 @@ export default function App() {
         />
       ) : page === "admins" ? (
         <AdminAccessPage session={session} env={schemaSettings.env} onOpenMenu={() => setMenuOpen(true)} onNotice={setNotice} onSelfRemoved={() => clearSession("revoked")} />
+      ) : page === "settings" ? (
+        <SettingsPage tab={settingsTab} onNotice={setNotice} onOpenMenu={() => setMenuOpen(true)} />
       ) : page === "quickstart" ? (
         <QuickstartPage onOpenMenu={() => setMenuOpen(true)} collections={collections} migrations={migrationItems} />
       ) : page === "realtime" ? (

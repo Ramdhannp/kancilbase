@@ -580,7 +580,7 @@ export default function App() {
           onOpenMenu={() => setMenuOpen(true)}
         />
       ) : page === "api-explorer" ? (
-        <ApiExplorer collections={collections} onCollectionsChange={setCollections} onOpenMenu={() => setMenuOpen(true)} />
+        <ApiExplorer collections={collections} onOpenMenu={() => setMenuOpen(true)} />
       ) : (
         <>
           <div className="hidden w-64 shrink-0 lg:block">

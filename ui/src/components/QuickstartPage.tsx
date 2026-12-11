@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, Circle, Container, Loader2, Menu, RefreshCw, Rocket, Server, ServerCrash, Terminal, TriangleAlert } from "lucide-react";
-import type { Collection } from "@/data/types";
-import type { Migration } from "@/data/migrations";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { fetchInstanceStatus, type StatusResult } from "@/lib/instanceStatus";
+import { fetchOverview } from "@/lib/overviewApi";
+import { buildChecks } from "@/lib/quickstartChecks";
+import { useQuery } from "@/lib/useApi";
 import { CopyButton } from "@/components/CopyButton";
 import { CLI_COMMANDS, COMMON_STEPS, COMPOSE_FILE, ENV_VARS, PATHS, PRODUCTION_STEPS, type QuickstartPath, type QuickstartStep } from "@/data/quickstart";
 import { cn } from "@/lib/utils";
@@ -55,24 +55,11 @@ function Section({ title, icon: Icon, children, id }: { title: string; icon: typ
   );
 }
 
-function StatusSection({ collections, migrations }: { collections: Collection[]; migrations: Migration[] }) {
-  const [result, setResult] = useState<StatusResult | "loading">("loading");
-  const [attempt, setAttempt] = useState(0);
-  const latest = useRef({ collections, migrations });
-  latest.current = { collections, migrations };
-
-  useEffect(() => {
-    let alive = true;
-    setResult("loading");
-    fetchInstanceStatus(latest.current)
-      .catch((): StatusResult => ({ ok: false, message: "Server tidak terjangkau.", detail: "Status instance tidak bisa dimuat. Periksa koneksimu, lalu coba lagi." }))
-      .then((r) => alive && setResult(r));
-    return () => {
-      alive = false;
-    };
-  }, [attempt]);
-
-  const checks = result !== "loading" && result.ok ? result.status.checks : [];
+function StatusSection() {
+  const q = useQuery((signal) => fetchOverview(signal), []);
+  const loading = q.loading && !q.data;
+  const failed = q.error && !q.data ? q.error : null;
+  const checks = q.data ? buildChecks(q.data) : [];
   const done = checks.filter((c) => c.state === "ok").length;
   const next = checks.find((c) => c.state === "todo")?.id;
 
@@ -88,24 +75,24 @@ function StatusSection({ collections, migrations }: { collections: Collection[];
             {done}/{checks.length} langkah selesai
           </span>
         )}
-        <Button size="sm" className="ml-auto" onClick={() => setAttempt((n) => n + 1)} disabled={result === "loading"}>
-          {result === "loading" ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+        <Button size="sm" className="ml-auto" onClick={q.reload} disabled={q.loading}>
+          {q.loading ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
           Periksa ulang
         </Button>
       </div>
 
-      {result === "loading" ? (
+      {loading ? (
         <div role="status" aria-busy="true" aria-label="Memeriksa status instance" className="space-y-2">
           {[0, 1, 2, 3, 4, 5].map((i) => (
             <div key={i} className="h-10 animate-pulse rounded-md bg-surface-muted" />
           ))}
         </div>
-      ) : !result.ok ? (
+      ) : failed ? (
         <div role="alert" className="flex gap-3 rounded-md border border-danger/30 bg-danger-soft px-3 py-3 text-xs text-danger">
           <ServerCrash className="mt-px size-4 shrink-0" aria-hidden="true" />
           <div className="space-y-1">
-            <p className="font-semibold">{result.message}</p>
-            <p>{result.detail}</p>
+            <p className="font-semibold">{failed.status === 0 ? "Server tidak terjangkau." : "Status instance tidak bisa dimuat."}</p>
+            <p>{failed.message} Periksa log server atau koneksimu, lalu periksa ulang.</p>
             <p className="text-fg-muted">Langkah-langkah di bawah tetap bisa diikuti.</p>
           </div>
         </div>
@@ -147,7 +134,7 @@ function StatusSection({ collections, migrations }: { collections: Collection[];
   );
 }
 
-export function QuickstartPage({ onOpenMenu, collections, migrations }: { onOpenMenu: () => void; collections: Collection[]; migrations: Migration[] }) {
+export function QuickstartPage({ onOpenMenu }: { onOpenMenu: () => void }) {
   const [path, setPath] = useState<QuickstartPath>("docker");
   const current = PATHS[path];
 
@@ -165,7 +152,7 @@ export function QuickstartPage({ onOpenMenu, collections, migrations }: { onOpen
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-5 px-4 py-6">
-          <StatusSection collections={collections} migrations={migrations} />
+          <StatusSection />
           <Section title="Jalankan KancilBase" icon={Rocket} id="qs-run">
             <div role="tablist" aria-label="Pilih jalur" className="inline-flex rounded-md border border-border bg-surface-muted p-0.5">
               {(Object.keys(PATHS) as QuickstartPath[]).map((p) => (

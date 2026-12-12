@@ -226,7 +226,7 @@ Bacaan:
   bahwa INSERT mentah ke `_realtime_outbox` tetap NOTIFY (assertion tidak boleh diubah).
 - **Indeks tidak terukur memengaruhi throughput tulis** (−0,5% sampai −9,5%, di dalam rentang noise antar putaran). Bukti
   EXPLAIN query nyata (`bench/realtime/outbox/explain.sql`, 600.000 baris): replay `Last-Event-ID` memakai `_realtime_outbox_pkey`
-  (24 buffer, 0,25 ms); `DeleteSince` memakai `_realtime_outbox_record_idx` (4 buffer, 0,03 ms; tanpa indeks itu harus memindai
+  (24 buffer, ±0,25 ms); `DeleteSince` memakai `_realtime_outbox_record_idx` (4 buffer, 0,03 ms; tanpa indeks itu harus memindai
   rentang id); purge batch penuh memakai `pkey` dengan atau tanpa `created_idx` (0,17 ms keduanya); pada langkah terakhir purge
   (tersisa <1.000 baris kedaluwarsa) `created_idx` tidak jelas lebih baik (22 ms dengan indeks, 14 ms seq scan paralel tanpa indeks
   pada 300.000 baris). Tidak ada indeks yang layak dibuang dengan dasar bukti; keduanya dibiarkan.

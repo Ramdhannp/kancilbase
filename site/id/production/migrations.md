@@ -29,8 +29,7 @@ mencatat peringatan saat start:
 level=WARN msg="1 file migrasi belum dijalankan. Jalankan `kancil migrate up` …" files=[1797099999_drop_views.sql]
 ```
 
-(Peringatan itu menyebut `kancil migrate preview`, perintah yang belum ada di CLI; abaikan
-bagian itu dan pakai `kancil migrate status`, atau `GET /api/admin/migrations/preview`.)
+(Peringatan itu menyarankan `kancil migrate up`, dan `kancil migrate status` untuk melihat file yang tertunda; `GET /api/admin/migrations/preview` menampilkan SQL yang akan dijalankan.)
 Migrasi **sistem** (tabel `_*` milik KancilBase) berjalan otomatis saat `serve` start, dan
 pemeriksaan readiness hanya memeriksa migrasi sistem, jadi migrasi proyek yang tertunda tidak
 membuat `?ready=1` gagal.

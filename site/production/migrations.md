@@ -29,8 +29,7 @@ at start:
 level=WARN msg="1 file migrasi belum dijalankan. Jalankan `kancil migrate up` …" files=[1797099999_drop_views.sql]
 ```
 
-(The warning mentions `kancil migrate preview`, a command the CLI does not have yet; ignore that
-part and use `kancil migrate status`, or `GET /api/admin/migrations/preview`.) **System**
+(The warning suggests `kancil migrate up`, and `kancil migrate status` to list the pending files; `GET /api/admin/migrations/preview` shows the SQL that would run.) **System**
 migrations (KancilBase's own `_*` tables) run automatically when `serve` starts, and the readiness
 check only looks at system migrations, so a pending project migration does not make `?ready=1` fail.
 

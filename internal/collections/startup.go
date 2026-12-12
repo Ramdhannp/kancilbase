@@ -65,7 +65,7 @@ func (s *Service) StartupCheck(ctx context.Context, migs []migrate.Migration, op
 			rep.Drifted = append(rep.Drifted, d.File)
 		}
 		if n := len(rep.Pending); n > 0 {
-			warn(fmt.Sprintf("%d file migrasi belum dijalankan. Jalankan `kancil migrate up` (pratinjau dulu dengan `kancil migrate preview`).", n), "files", rep.Pending)
+			warn(fmt.Sprintf("%d file migrasi belum dijalankan. Jalankan `kancil migrate up` (lihat daftarnya dulu dengan `kancil migrate status`).", n), "files", rep.Pending)
 		}
 		if len(rep.Drifted) > 0 {
 			warn("File migrasi yang sudah dijalankan isinya berubah. Kembalikan isinya dan buat file migrasi baru.", "files", rep.Drifted)

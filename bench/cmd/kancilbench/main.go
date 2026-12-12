@@ -191,7 +191,7 @@ func run(c config) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
+	defer func() { _ = os.RemoveAll(work) }() // folder sementara: gagal dihapus tidak mengubah hasil
 	skip := map[string]bool{}
 	for _, s := range strings.Split(c.skip, ",") {
 		skip[strings.TrimSpace(s)] = true
@@ -341,7 +341,7 @@ func (s *server) waitHealth(ctx context.Context, limit time.Duration) (time.Dura
 		}
 		resp, err := cl.Get(s.base + "/api/health")
 		if err == nil {
-			io.Copy(io.Discard, resp.Body)
+			_, _ = io.Copy(io.Discard, resp.Body) // menguras body untuk memakai ulang koneksi
 			resp.Body.Close()
 			if resp.StatusCode == 200 {
 				return time.Since(s.started), nil
@@ -634,7 +634,7 @@ func (b *bench) readThroughput(ctx context.Context, s *server) {
 						e++
 						continue
 					}
-					io.Copy(io.Discard, resp.Body)
+					_, _ = io.Copy(io.Discard, resp.Body) // menguras body untuk memakai ulang koneksi
 					resp.Body.Close()
 					if resp.StatusCode != 200 {
 						e++
@@ -697,9 +697,16 @@ func (b *bench) uploadLoop(ctx context.Context, s *server, tok string) error {
 		h := make(textproto.MIMEHeader)
 		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="bench-%02d.bin"`, i))
 		h.Set("Content-Type", "application/octet-stream")
-		pw, _ := mw.CreatePart(h)
-		pw.Write(payload)
-		mw.Close()
+		pw, err := mw.CreatePart(h)
+		if err != nil {
+			return err
+		}
+		if _, err := pw.Write(payload); err != nil {
+			return err
+		}
+		if err := mw.Close(); err != nil {
+			return err
+		}
 		st := time.Now()
 		req, _ := http.NewRequestWithContext(ctx, "POST", s.base+"/api/files?collection="+filesColl+"&field=doc", &body)
 		req.Header.Set("Authorization", "Bearer "+tok)

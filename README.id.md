@@ -60,7 +60,7 @@ tersedia setelah UI tersambung ke API, Fase C plan 3):
 docker compose exec kancil kancil superuser create --email admin@contoh.id
 ```
 
-Rincian: [docs/docker.md](docs/docker.md).
+Rincian: [site/id/production/docker.md](site/id/production/docker.md).
 
 ### Jalur B: `kancil dev`
 
@@ -98,14 +98,14 @@ Jalankan `kancil --help` atau `kancil <perintah> --help` untuk semua perintah da
 
 ## Dokumentasi
 
-- [Docker dan deploy](docs/docker.md)
+- [Docker dan deploy](site/id/production/docker.md)
 - [Audit alur mulai cepat](docs/quickstart-audit.md)
-- [Menulis plugin Go](docs/plugin-authoring.md), [hook plugin](docs/plugin-hooks.md), [skema `_plugins`](docs/plugins-schema.md)
-- Plugin: [Midtrans](docs/plugin-midtrans.md), [Xendit](docs/plugin-xendit.md), [OTP WhatsApp](docs/plugin-otp-whatsapp.md)
-- Realtime: [SSE](docs/realtime-sse.md), [skema](docs/realtime-schema.md)
+- [Menulis plugin Go](site/id/reference/plugin-authoring.md), [hook plugin](site/id/reference/plugin-hooks.md), [skema `_plugins`](site/id/reference/plugins-schema.md)
+- Plugin: [Midtrans](site/id/reference/plugin-midtrans.md), [Xendit](site/id/reference/plugin-xendit.md), [OTP WhatsApp](site/id/reference/plugin-otp-whatsapp.md)
+- Realtime: [SSE](site/id/reference/realtime-sse.md), [skema](site/id/reference/realtime-schema.md)
 - [Admin UI](ui/README.md)
 
-Situs dokumentasi EN + ID direncanakan hadir bersama `v0.5.0`.
+Situs dokumentasi (Inggris dan Indonesia, VitePress, sumber di [`site/`](site)) terbit di <https://ramdhannp.github.io/kancilbase/> setelah GitHub Pages diaktifkan untuk repositori ini. Pratinjau lokal: `cd site && npm ci && npm run dev`.
 
 ## Berkontribusi dan keamanan
 

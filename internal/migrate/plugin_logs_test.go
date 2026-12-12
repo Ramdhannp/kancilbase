@@ -38,7 +38,7 @@ func TestPluginLogTablesShape(t *testing.T) {
 		}
 		for name := range got {
 			if _, ok := cols[name]; !ok {
-				t.Errorf("%s punya kolom tak terdaftar %q: perbarui kontrak, docs/plugins-schema.md, dan UI", table, name)
+				t.Errorf("%s punya kolom tak terdaftar %q: perbarui kontrak, site/id/reference/plugins-schema.md, dan UI", table, name)
 			}
 		}
 	}

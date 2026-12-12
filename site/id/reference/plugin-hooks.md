@@ -132,9 +132,9 @@ Hook plugin dipanggil oleh `records.Service` pada jalur yang sama dengan hook JS
 
 ## Batas saat ini
 
-- Registri hanya di memori; status aktif dari `_plugins` diterapkan oleh `Loader` (lihat "Memuat plugin"). Plugin bawaan: Midtrans, Xendit, OTP WhatsApp (semua nonaktif sampai diaktifkan); panduan menulis sendiri di `docs/plugin-authoring.md`.
+- Registri hanya di memori; status aktif dari `_plugins` diterapkan oleh `Loader` (lihat "Memuat plugin"). Plugin bawaan: Midtrans, Xendit, OTP WhatsApp (semua nonaktif sampai diaktifkan); panduan menulis sendiri di [plugin-authoring.md](plugin-authoring.md).
 - Daftar hook tampil di `GET /api/admin/plugins`.
-- Bagian ini hanya hook record; endpoint dan job dibahas di bagian berikutnya, pengaturan lewat `plugins.Setting` (lihat `docs/plugin-authoring.md`).
+- Bagian ini hanya hook record; endpoint dan job dibahas di bagian berikutnya, pengaturan lewat `plugins.Setting` (lihat [plugin-authoring.md](plugin-authoring.md)).
 - Hook plugin tidak ikut tercatat di log eksekusi hook JS (`_logs`).
 
 # Endpoint plugin
@@ -217,7 +217,7 @@ tetap bebas).
 ## Batas saat ini
 
 - Registri hanya di memori; status aktif dari `_plugins` diterapkan oleh `Loader`. Plugin pembayaran
-  dan OTP bawaan mendaftar endpoint (lihat `docs/plugin-midtrans.md`, `plugin-xendit.md`, `plugin-otp-whatsapp.md`).
+  dan OTP bawaan mendaftar endpoint (lihat [Midtrans](plugin-midtrans.md), [Xendit](plugin-xendit.md), [OTP WhatsApp](plugin-otp-whatsapp.md)).
 - Daftar endpoint tampil di `GET /api/admin/plugins`; belum ada log per request ke `_logs`.
 - Belum ada pembatasan laju; handler publik (mis. OTP) wajib membatasi sendiri.
 
@@ -336,7 +336,7 @@ Respons = item di atas + `changed` (status tersimpan berubah) + `impact` (`route
 yang mulai atau berhenti berlaku di instance ini; 0 bila tak ada perubahan).
 
 `PATCH /api/admin/plugins/{name}/config` mengubah pengaturan non-rahasia; rahasia hanya dari env
-(400 `secret_must_be_env`). Rinciannya di `docs/plugin-authoring.md` ("Skema pengaturan").
+(400 `secret_must_be_env`). Rinciannya di [plugin-authoring.md](plugin-authoring.md) ("Skema pengaturan").
 
 - Tidak ada baris di `_plugins` → 404 `plugin_not_found` (kode terdaftar belum berarti terpasang).
 - Mengaktifkan plugin yang kodenya tidak ada di binary → 409 `plugin_not_loaded`. Menonaktifkannya boleh.

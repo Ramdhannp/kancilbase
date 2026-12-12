@@ -27,12 +27,12 @@ export KANCIL_PLUGIN_MIDTRANS_PRODUCTION=false
 **`server_key` hanya dibaca dari variabel lingkungan.** Nilai yang tersimpan di `_plugins.config`
 diabaikan (dan dihapus saat server start, dengan peringatan); `PATCH /api/admin/plugins/midtrans/config`
 menolak kunci ini dengan 400 `secret_must_be_env`. `client_key` dan `production` boleh diubah lewat
-endpoint itu (lihat `docs/plugin-authoring.md`). Bila kunci kosong, salah format,
+endpoint itu (lihat [plugin-authoring.md](plugin-authoring.md)). Bila kunci kosong, salah format,
 atau tidak cocok dengan mode, kedua endpoint menjawab **503** `plugin_not_configured` tanpa
 menyebut nilai apa pun.
 
 Pengaturan non-rahasia (`amount_source`, `order_*`) diisi lewat `PATCH /api/admin/plugins/midtrans/config`
-atau variabel lingkungan (`KANCIL_PLUGIN_MIDTRANS_AMOUNT_SOURCE`, …); lihat `docs/plugin-authoring.md`.
+atau variabel lingkungan (`KANCIL_PLUGIN_MIDTRANS_AMOUNT_SOURCE`, …); lihat [plugin-authoring.md](plugin-authoring.md).
 Aplikasi yang memasang plugin dari kode sendiri bisa memakai `Options.Resolve` sebagai pengganti
 `amount_source` (menerima nominal klien, atau 0 bila tidak dikirim).
 

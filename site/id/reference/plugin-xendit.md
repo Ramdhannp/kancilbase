@@ -4,7 +4,7 @@ Plugin resmi pembayaran lewat [Xendit Invoice](https://docs.xendit.co/). Kode di
 `internal/plugins/xendit`; dimuat otomatis oleh `serve` (`builtinPlugins()`), **nonaktif** sampai
 admin mengaktifkannya (`PATCH /api/admin/plugins/xendit {"enabled": true}`). Bagian yang sama
 dengan plugin Midtrans ada di `internal/plugins/paykit` (validasi checkout, akses
-`_payment_transactions`); lihat juga `docs/plugin-midtrans.md`.
+`_payment_transactions`); lihat juga [plugin-midtrans.md](plugin-midtrans.md).
 
 ## Pengaturan
 
@@ -31,7 +31,7 @@ kosong atau salah format, kedua endpoint menjawab **503** `plugin_not_configured
 nilai apa pun.
 
 Pengaturan non-rahasia (`amount_source`, `order_*`) diisi lewat `PATCH /api/admin/plugins/xendit/config`
-atau variabel lingkungan (`KANCIL_PLUGIN_XENDIT_AMOUNT_SOURCE`, …); lihat `docs/plugin-authoring.md`.
+atau variabel lingkungan (`KANCIL_PLUGIN_XENDIT_AMOUNT_SOURCE`, …); lihat [plugin-authoring.md](plugin-authoring.md).
 Aplikasi yang memasang plugin dari kode sendiri bisa memakai `Options.Resolve` sebagai pengganti
 `amount_source` (menerima nominal klien, atau 0 bila tidak dikirim).
 

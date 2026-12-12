@@ -3,7 +3,7 @@
 Plugin resmi untuk mengirim kode OTP lewat WhatsApp dan memverifikasinya. Kode di
 `internal/plugins/otpwhatsapp`; dimuat otomatis oleh `serve` (`builtinPlugins()`), **nonaktif**
 sampai admin mengaktifkannya (`PATCH /api/admin/plugins/otp-whatsapp {"enabled": true}`). Log
-permintaan ada di tabel `_otp_logs` (lihat `docs/plugins-schema.md`).
+permintaan ada di tabel `_otp_logs` (lihat [plugins-schema.md](plugins-schema.md)).
 
 Plugin hanya **membuktikan nomor telepon**: hasil verifikasi dicatat di `_otp_logs` dan dikembalikan
 ke pemanggil. Plugin tidak menerbitkan token login, tidak membuat user, dan tidak mengubah sesi.

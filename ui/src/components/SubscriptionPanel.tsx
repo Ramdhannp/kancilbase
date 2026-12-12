@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { limitLevel, planAddMany, planAddTopic } from "@/lib/realtime";
 import { cn } from "@/lib/utils";
 
-/** Batas topik per koneksi di server (docs/realtime-sse.md); server tetap yang memutuskan lewat galat `realtime_topic_limit`. */
+/** Batas topik per koneksi di server (site/id/reference/realtime-sse.md); server tetap yang memutuskan lewat galat `realtime_topic_limit`. */
 export const MAX_TOPICS = 25;
 
 interface SubscriptionPanelProps {

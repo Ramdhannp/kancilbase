@@ -24,7 +24,7 @@ func TestDevPostgresFailuresPointToAWayOut(t *testing.T) {
 		want      []string
 		wantNoAlt bool
 	}{
-		{"platform tidak didukung", fmt.Errorf("%w (plan9/mips)", devpg.ErrUnsupported), []string{"plan9/mips", "DATABASE_URL", "docker compose up", "docs/docker.md"}, false},
+		{"platform tidak didukung", fmt.Errorf("%w (plan9/mips)", devpg.ErrUnsupported), []string{"plan9/mips", "DATABASE_URL", "docker compose up", "site/id/production/docker.md"}, false},
 		{"dijalankan sebagai root", devpg.ErrRoot, []string{"user biasa", "docker compose up"}, false},
 		{"folder data dipakai", fmt.Errorf("%w: Postgres untuk kb_data masih berjalan (PID 42)", devpg.ErrInUse), []string{"PID 42"}, true},
 		{"folder data tidak bisa dipakai", fmt.Errorf("%w: berisi file lain", devpg.ErrDataDir), []string{"berisi file lain"}, true},

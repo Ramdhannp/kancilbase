@@ -14,7 +14,7 @@ import (
 )
 
 // builtinPlugins plugin yang dikompilasi ke binary. Plugin resmi ditambahkan di sini; semuanya
-// nonaktif sampai admin mengaktifkannya (plugin pembayaran juga butuh kunci API; lihat docs/plugin-midtrans.md, docs/plugin-xendit.md, dan docs/plugin-otp-whatsapp.md).
+// nonaktif sampai admin mengaktifkannya (plugin pembayaran juga butuh kunci API; lihat site/id/reference/plugin-midtrans.md, site/id/reference/plugin-xendit.md, dan site/id/reference/plugin-otp-whatsapp.md).
 func builtinPlugins() []plugins.Plugin {
 	return []plugins.Plugin{midtrans.New(midtrans.Options{}), xendit.New(xendit.Options{}), otpwhatsapp.New(otpwhatsapp.Options{})}
 }

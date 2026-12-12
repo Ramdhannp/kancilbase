@@ -61,7 +61,7 @@ the UI is connected to the API, plan 3 phase C):
 docker compose exec kancil kancil superuser create --email admin@example.com
 ```
 
-Details: [docs/docker.md](docs/docker.md).
+Details: [site/id/production/docker.md](site/id/production/docker.md).
 
 ### Path B: `kancil dev`
 
@@ -98,13 +98,13 @@ Run `kancil --help` or `kancil <command> --help` for all commands and flags.
 
 ## Documentation
 
-All documentation is currently in Indonesian; the EN/ID documentation site is planned for `v0.5.0`.
+The documentation site (English and Indonesian, built with VitePress from [`site/`](site)) is published at <https://ramdhannp.github.io/kancilbase/> once GitHub Pages is enabled for the repository. The English pages are still being written (plan 3 phase F); until then most pages are in Indonesian.
 
-- [Docker and deployment](docs/docker.md)
+- [Docker and deployment](site/id/production/docker.md)
 - [Quickstart audit](docs/quickstart-audit.md)
-- [Writing Go plugins](docs/plugin-authoring.md), [plugin hooks](docs/plugin-hooks.md), [`_plugins` schema](docs/plugins-schema.md)
-- Plugins: [Midtrans](docs/plugin-midtrans.md), [Xendit](docs/plugin-xendit.md), [WhatsApp OTP](docs/plugin-otp-whatsapp.md)
-- Realtime: [SSE](docs/realtime-sse.md), [schema](docs/realtime-schema.md)
+- [Writing Go plugins](site/id/reference/plugin-authoring.md), [plugin hooks](site/id/reference/plugin-hooks.md), [`_plugins` schema](site/id/reference/plugins-schema.md)
+- Plugins: [Midtrans](site/id/reference/plugin-midtrans.md), [Xendit](site/id/reference/plugin-xendit.md), [WhatsApp OTP](site/id/reference/plugin-otp-whatsapp.md)
+- Realtime: [SSE](site/id/reference/realtime-sse.md), [schema](site/id/reference/realtime-schema.md)
 - [Admin UI](ui/README.md)
 
 ## Contributing and security

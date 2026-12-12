@@ -41,8 +41,9 @@ Dengan Go 1.27.5 (PR #268) hasilnya: `govulncheck ./...` **No vulnerabilities fo
 **Mengapa govulncheck di CI hijau padahal pemindaian lokal merah:** `govulncheck@v1.10.0` mensyaratkan Go
 ≥ 1.26, jadi di CI dengan Go 1.25.14 perintah `go run` beralih diam-diam ke go1.26.12
 (`requires go >= 1.26.0; switching to go1.26.12`) dan memindai pustaka standar 1.26.12 yang sudah ditambal,
-bukan toolchain proyek. Job itu hijau palsu selama proyek memakai Go 1.25. #268 menjalankan step tersebut dengan
-`GOTOOLCHAIN=local` dan mencetak `go version`, sehingga ketidakcocokan versi menggagalkan job.
+bukan toolchain proyek. Job itu hijau palsu selama proyek memakai Go 1.25. #268 mematok toolchain step tersebut ke
+direktif `toolchain` di `go.mod` dan mencetak `go version`; bila govulncheck suatu saat butuh Go yang lebih
+baru, `go run` gagal keras (diuji) alih-alih beralih diam-diam.
 
 Fuzz baru `internal/filter/fuzz_security_test.go` menjaga tiga invarian untuk filter dari klien
 (`AllowHidden=false`): SQL tidak pernah memuat kolom hidden, tidak memuat `;`, `--`, `/*`, `*/`, dan parser,

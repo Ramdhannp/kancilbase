@@ -2,12 +2,14 @@ name: Release gate
 
 # Gate rilis (P3-D4): hanya untuk PR ke `main` dan tag rilis, bukan setiap PR ke develop.
 # Ambang ada di satu berkas: .github/release-gate.env. Hasil ada di $GITHUB_STEP_SUMMARY.
+# Juga dipanggil (workflow_call) oleh release-gate-selftest.yml pada PR ke develop yang mengubah berkas gate.
 # Benchmark penuh (idle 5 menit, latency, throughput) ada di workflow Benchmark (manual).
 on:
   pull_request:
     branches: [main]
   push:
     tags: ["v*"]
+  workflow_call:
 
 permissions:
   contents: read

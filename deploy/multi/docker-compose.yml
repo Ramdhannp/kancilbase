@@ -9,7 +9,7 @@ x-kancil-env: &kancil-env
   # Alamat yang dilihat klien = load balancer.
   KANCIL_PUBLIC_URL: http://localhost:8080
   # nginx berada di jaringan compose (172.16.0.0/12 mencakup jaringan bridge Docker); hanya dari sana
-  # X-Forwarded-For/-Proto dipercaya (P3-B7, docs/proxy.md).
+  # X-Forwarded-For/-Proto dipercaya (P3-B7, site/id/production/proxy.md).
   KANCIL_TRUSTED_PROXIES: 172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
   # Kredensial S3 hanya dari environment; setelan non-rahasia (endpoint, bucket) disimpan di database oleh skenario uji.
   KANCIL_S3_ACCESS_KEY: kancilminio

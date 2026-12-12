@@ -50,3 +50,29 @@ DATABASE_URL=postgres://… kancil serve
 
 Pastikan proxy **menimpa atau menambahkan** `X-Forwarded-For` (bukan meneruskan header klien apa adanya) dan hanya proxy yang
 benar-benar ada di jalur yang masuk daftar; jangan memasukkan rentang yang juga bisa dipakai klien (mis. `0.0.0.0/0`).
+
+## Contoh blok nginx
+
+KancilBase melayani HTTP polos, jadi TLS berakhir di proxy. Blok ini diturunkan dari yang dipakai
+uji multi-instance otomatis (`deploy/multi/nginx.conf`), dengan HTTPS ditambahkan:
+
+```nginx
+server {
+  listen 443 ssl;
+  server_name api.contoh.id;
+  # ssl_certificate / ssl_certificate_key …
+
+  location / {
+    proxy_pass http://kancil;                       # blok upstream berisi instance-mu
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;  # timpa, jangan menambah header klien
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;                            # SSE (/api/realtime) tidak boleh di-buffer
+    proxy_cache off;
+    proxy_read_timeout 1h;                          # koneksi SSE panjang
+    client_max_body_size 20m;                       # minimal sebesar batas field berkas terbesar
+  }
+}
+```

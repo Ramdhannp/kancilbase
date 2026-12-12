@@ -105,7 +105,7 @@ Pratinjau lokal: `cd site && npm ci && npm run dev`. Halamannya juga bisa dibaca
 di repositori:
 
 - Panduan: [Quickstart](site/id/guide/quickstart.md), [Collections](site/id/guide/collections.md), [Access rules](site/id/guide/rules.md), [Auth](site/id/guide/auth.md), [Berkas](site/id/guide/files.md), [JS hooks](site/id/guide/hooks.md), [Realtime](site/id/guide/realtime.md), [Plugin](site/id/guide/plugins.md), [JS SDK](site/id/guide/sdk.md), [CLI reference](site/id/guide/cli.md)
-- [Docker dan deploy](site/id/production/docker.md)
+- Produksi: [Docker dan deploy](site/id/production/docker.md), [referensi environment](site/id/production/env.md), [migrasi saat deploy](site/id/production/migrations.md), [reverse proxy](site/id/production/proxy.md), [CORS](site/id/production/cors.md), [beberapa instance](site/id/production/multi-instance.md), [observabilitas](site/id/production/observability.md), [log request](site/id/production/logs.md), [pembersihan berkala](site/id/production/housekeeping.md), [backup dan restore](site/id/production/backup.md), [checklist keamanan](site/id/production/security.md)
 - Referensi: [Realtime SSE](site/id/reference/realtime-sse.md), [menulis plugin Go](site/id/reference/plugin-authoring.md), [hook plugin](site/id/reference/plugin-hooks.md), [skema `_plugins`](site/id/reference/plugins-schema.md), [Midtrans](site/id/reference/plugin-midtrans.md), [Xendit](site/id/reference/plugin-xendit.md), [OTP WhatsApp](site/id/reference/plugin-otp-whatsapp.md)
 - [Audit alur mulai cepat](docs/quickstart-audit.md) (internal)
 - [Admin UI](ui/README.md)

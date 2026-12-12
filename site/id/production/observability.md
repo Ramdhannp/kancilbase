@@ -69,7 +69,7 @@ scrape_configs:
 | `kancil_db_pool_connections` | gauge | `state` (`acquired`, `idle`, `constructing`) | Koneksi pool pgx. |
 | `kancil_db_pool_max_connections` | gauge | | Batas pool. |
 | `kancil_db_pool_acquire_total`, `_wait_total`, `_canceled_total`, `_seconds_total` | counter | | Pengambilan koneksi, yang harus menunggu (pool penuh), yang dibatalkan, dan total waktu tunggu. |
-| `kancil_file_uploads_total` | counter | `result` (`ok`, `failed`) | Unggahan `/api/files/upload` yang sampai ke penyimpanan. |
+| `kancil_file_uploads_total` | counter | `result` (`ok`, `failed`) | Unggahan `POST /api/files` yang sampai ke penyimpanan. |
 | `kancil_file_upload_bytes_total` | counter | | Byte unggahan yang berhasil. |
 | `kancil_build_info` | gauge | `version` | Selalu 1. |
 | `kancil_process_start_time_seconds` | gauge | | Waktu proses mulai (unix). |

@@ -182,7 +182,7 @@ not limited.
 Set them with `--realtime-anon-max` / `KANCIL_REALTIME_ANON_MAX` and `--realtime-anon-per-ip` /
 `KANCIL_REALTIME_ANON_PER_IP` (0 = default, negative = unlimited). The address used is the direct
 connection address; `X-Forwarded-For` is only trusted from proxies registered in
-`KANCIL_TRUSTED_PROXIES` (see [proxy.md](https://github.com/Ramdhannp/kancilbase/blob/develop/docs/proxy.md)),
+`KANCIL_TRUSTED_PROXIES` (see [proxy.md](../production/proxy.md)),
 because that header can be filled in by the client. **Behind a proxy/load balancer that is not yet
 registered, all clients appear as one address: register the proxy, or raise the per-address limit
 (or use `-1`) and rely on the total limit.** Limits are counted per instance, not globally. The V03-10

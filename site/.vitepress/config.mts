@@ -30,7 +30,19 @@ const groups: Group[] = [
   {
     en: 'Production',
     id: 'Produksi',
-    pages: [{ path: 'production/docker', en: 'Docker and deployment', id: 'Docker dan deploy' }],
+    pages: [
+      { path: 'production/docker', en: 'Docker and deployment', id: 'Docker dan deploy' },
+      { path: 'production/env', en: 'Environment reference', id: 'Referensi environment' },
+      { path: 'production/migrations', en: 'Migrations on deploy', id: 'Migrasi saat deploy' },
+      { path: 'production/proxy', en: 'Reverse proxy', id: 'Reverse proxy' },
+      { path: 'production/cors', en: 'CORS', id: 'CORS' },
+      { path: 'production/multi-instance', en: 'Multiple instances', id: 'Beberapa instance' },
+      { path: 'production/observability', en: 'Observability', id: 'Observabilitas' },
+      { path: 'production/logs', en: 'Request logs', id: 'Log request' },
+      { path: 'production/housekeeping', en: 'Housekeeping', id: 'Pembersihan berkala' },
+      { path: 'production/backup', en: 'Backup and restore', id: 'Backup dan restore' },
+      { path: 'production/security', en: 'Security checklist', id: 'Checklist keamanan' },
+    ],
   },
   {
     en: 'Reference',

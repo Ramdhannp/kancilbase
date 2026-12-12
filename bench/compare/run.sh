@@ -46,7 +46,7 @@ stop() { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
 dburl() { # nama database → DSN dari PG_ADMIN_URL
   echo "$PG_ADMIN_URL" | sed -E "s#(/)[^/?]+(\?|$)#\1$1\2#"
 }
-PG_PROC='postgres=^(\S*/)?postgres(:| -D)'
+PG_PROC='postgres=^(\S*/)?postgres( |:|$)'
 
 run_kancilbase() { # nomor run
   : "${PG_ADMIN_URL:?PG_ADMIN_URL wajib untuk kancilbase}"
@@ -93,7 +93,8 @@ run_supabase() {
   local dsn="${SB_DSN:-postgres://postgres:bench-postgres-password@127.0.0.1:54322/postgres?sslmode=disable}"
   wait_health "$auth/health"
   "$BENCH" -target supabase -auth-base "$auth" -rest-base "$rest" -pg-dsn "$dsn" \
-    -label "Supabase: ${SUPABASE_AUTH_IMAGE}, ${SUPABASE_REST_IMAGE}, ${SUPABASE_DB_IMAGE}" -out "$OUT/supabase-$1.json" $EXTRA
+    -label "Supabase: ${SUPABASE_AUTH_IMAGE}, ${SUPABASE_REST_IMAGE}, ${SUPABASE_DB_IMAGE}" \
+    -proc 'gotrue=^/usr/local/bin/auth( |$)' -proc 'postgrest=^postgrest( |$)' -proc "$PG_PROC" -out "$OUT/supabase-$1.json" $EXTRA
 }
 
 for t in "${TARGETS[@]}"; do

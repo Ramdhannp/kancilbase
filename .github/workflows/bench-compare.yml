@@ -58,15 +58,26 @@ jobs:
       - name: UI tertanam (binary kancil sama dengan rilis)
         run: cd ui && npm ci --no-audit --no-fund && npm run build:embed
 
-      - name: Supabase minimal (db + auth + rest) lewat Docker Compose
-        run: docker compose --env-file bench/compare/versions.env -f bench/compare/docker/supabase/compose.yml up -d --wait
-
-      - name: Benchmark
+      # Urutan penting: tiap produk diukur sendirian di mesin (Supabase belum dinyalakan saat KancilBase/PocketBase
+      # diukur, dan service Postgres dimatikan sebelum Supabase), supaya CPU dan hitungan memori proses tidak tercampur.
+      - name: Benchmark KancilBase dan PocketBase
         env:
           PG_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
           IN_RUNS: ${{ inputs.runs }}
           OUT: ${{ github.workspace }}/bench/compare/out
-        run: RUNS="${IN_RUNS:-1}" bench/compare/run.sh kancilbase pocketbase supabase
+        run: RUNS="${IN_RUNS:-1}" bench/compare/run.sh kancilbase pocketbase
+
+      - name: Matikan service Postgres milik KancilBase
+        run: docker stop "$(docker ps -q --filter ancestor=postgres:17)"
+
+      - name: Supabase minimal (db + auth + rest) lewat Docker Compose
+        run: docker compose --env-file bench/compare/versions.env -f bench/compare/docker/supabase/compose.yml up -d --wait
+
+      - name: Benchmark Supabase
+        env:
+          IN_RUNS: ${{ inputs.runs }}
+          OUT: ${{ github.workspace }}/bench/compare/out
+        run: RUNS="${IN_RUNS:-1}" bench/compare/run.sh supabase
 
       - name: Lingkungan dan ringkasan
         if: always()

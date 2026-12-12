@@ -168,6 +168,9 @@ func renderMarkdown(globs []string) (string, error) {
 				for _, p := range ps {
 					v = append(v, f(p))
 				}
+				if v[0] < 0 {
+					return "n/d"
+				}
 				lo, hi := v[0], v[0]
 				for _, x := range v {
 					lo, hi = min(lo, x), max(hi, x)

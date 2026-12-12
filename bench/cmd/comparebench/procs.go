@@ -69,7 +69,11 @@ func procReport(specs []string, before map[string]snap) []ProcRes {
 	var res []ProcRes
 	for _, sp := range specs {
 		name, _, _ := strings.Cut(sp, "=")
-		res = append(res, ProcRes{Name: name, Procs: after[name].n, RSSStart: round(before[name].rss, 1), RSSEnd: round(after[name].rss, 1), PSSEnd: round(after[name].pss, 1)})
+		pss := round(after[name].pss, 1)
+		if after[name].n > 0 && after[name].pss == 0 {
+			pss = -1 // smaps_rollup tidak terbaca (proses milik pengguna lain, mis. container tanpa root)
+		}
+		res = append(res, ProcRes{Name: name, Procs: after[name].n, RSSStart: round(before[name].rss, 1), RSSEnd: round(after[name].rss, 1), PSSEnd: pss})
 	}
 	return res
 }

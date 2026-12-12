@@ -54,7 +54,7 @@ Celah yang membuat proyek **belum siap production**:
 |---|---|
 | Versi rilis | Rilis akhir plan 3 = **`v0.5.0`**, dinyatakan siap production. Tidak ada tag v0.2–v0.4 terpisah; CHANGELOG merangkum isi v0.1–v0.5. Label "belum siap production" dihapus. |
 | Rahasia plugin | **Hanya dari environment variable** (`KANCIL_PLUGIN_<NAMA>_<KUNCI>`), sesuai PRD 6.1. `_plugins.config` hanya menyimpan setelan non-rahasia. API menolak menyimpan kunci rahasia; nilai rahasia lama di database dipindahkan oleh migrasi dengan peringatan startup. UI menampilkan status "terisi dari env" dan nama variabelnya, tanpa kolom isian. |
-| Lokasi SDK & docs | **Monorepo**: `sdk/js` (npm `kancilbase`, TypeScript, ESM + CJS) dan `site/` (VitePress, EN + ID, GitHub Pages), satu CI. |
+| Lokasi SDK & docs | **Monorepo**: `sdk/js` (npm `kancilbase`, TypeScript, ESM + CJS) dan `site/` (VitePress, EN + ID; tidak di-hosting, dibaca di repo atau dijalankan lokal), satu CI. |
 | Data tiruan UI | Dihapus dari bundle production. Fixture boleh tetap ada khusus tes. |
 | Nominal pembayaran | Default **ditolak** bila plugin tidak dikonfigurasi dengan sumber harga server (resolver dari collection pesanan). Mode "percayai nominal klien" hanya lewat setelan eksplisit dan hanya di `KANCIL_ENV=dev`. |
 | CORS | Default mati (same-origin). `KANCIL_CORS_ORIGINS` berisi daftar origin yang diizinkan; `*` hanya tanpa kredensial. `/api/admin/*` tidak pernah diberi header CORS. |
@@ -129,7 +129,7 @@ yang ditulis di issue.
 - `P3-E6` Tes integrasi SDK terhadap server sungguhan + workflow publish npm saat tag.
 
 ### Fase F — Dokumentasi & situs (`documentation`)
-- `P3-F1` Kerangka `site/` VitePress EN + ID + deploy GitHub Pages; pindahkan `docs/*.md` yang relevan.
+- `P3-F1` Kerangka `site/` VitePress EN + ID (tanpa deploy GitHub Pages: situs tidak di-hosting); pindahkan `docs/*.md` yang relevan.
 - `P3-F2` Konten panduan: quickstart, collections & rules, auth, berkas, hooks & realtime, plugin, SDK.
 - `P3-F3` Panduan production: referensi env lengkap, Docker, alur migrasi saat deploy, multi-instance, backup/restore, checklist keamanan (V04-05).
 - `P3-F4` Pemeriksa kelengkapan terjemahan EN ↔ ID di CI.
@@ -160,7 +160,7 @@ alat migrasi berkas antar-driver, enkripsi rahasia di database, GraphQL, multi-t
 
 ## 7. Hal yang butuh tindakan maintainer (tidak bisa dikerjakan agent)
 
-- Menambahkan secret repo: `NPM_TOKEN` (publish SDK); izin GitHub Pages dan GHCR untuk Actions.
+- Menambahkan secret repo: `NPM_TOKEN` (publish SDK); izin GHCR untuk Actions.
 - Mengatur branch protection `main`/`develop` dengan status check CI wajib.
 - Menjalankan uji quickstart dengan 3 developer baru (P3-G4 menyiapkan skripnya).
 - Mendorong tag `v0.5.0` setelah PR rilis di-merge.

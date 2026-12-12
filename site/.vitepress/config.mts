@@ -1,8 +1,9 @@
 import { defineConfig, type DefaultTheme } from 'vitepress'
 
 // Situs dokumentasi KancilBase: locale `en` (bawaan, di akar) dan `id` (di /id/).
-// `base` mengikuti alamat GitHub Pages proyek (https://ramdhannp.github.io/kancilbase/);
-// untuk pratinjau lokal di akar, jalankan dengan SITE_BASE=/.
+// Situs tidak di-hosting: dibaca di folder site/ repositori atau dijalankan lokal
+// (`cd site && npm ci && npm run dev`). `base` hanya menentukan awalan alamat pratinjau lokal
+// (/kancilbase/); untuk pratinjau di akar, jalankan dengan SITE_BASE=/.
 const base = process.env.SITE_BASE ?? '/kancilbase/'
 
 // Satu daftar halaman untuk kedua bahasa: path sama persis, hanya judul yang berbeda. Memakai satu

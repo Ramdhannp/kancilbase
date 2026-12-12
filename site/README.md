@@ -1,14 +1,16 @@
 # Situs dokumentasi KancilBase
 
 VitePress dengan dua bahasa: Inggris (`en`, di akar) dan Indonesia (`id`, di `/id/`).
-Hasil build diterbitkan ke GitHub Pages oleh `.github/workflows/site.yml`.
+Situs ini **tidak di-hosting** (keputusan maintainer): baca sebagai Markdown di folder `site/` repositori,
+atau jalankan lokal dengan `npm run dev`. Workflow `.github/workflows/site.yml` hanya memeriksa dan
+mem-build situs di PR (env-docs, terjemahan, tautan rusak); tidak ada langkah deploy.
 
 ```bash
 cd site
 npm ci
 npm run dev        # pratinjau di http://localhost:5173/kancilbase/
-npm run build      # build produksi; gagal bila ada tautan rusak
-SITE_BASE=/ npm run build   # build dengan base '/' (mis. untuk pratinjau lokal)
+npm run build      # build untuk pemeriksaan; gagal bila ada tautan rusak
+SITE_BASE=/ npm run dev     # pratinjau dengan base '/' (http://localhost:5173/)
 ```
 
 ## Struktur

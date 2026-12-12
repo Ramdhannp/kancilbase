@@ -98,10 +98,9 @@ Run `kancil --help` or `kancil <command> --help` for all commands and flags.
 
 ## Documentation
 
-The documentation site (English and Indonesian, built with VitePress from [`site/`](site)) is
-published at <https://ramdhannp.github.io/kancilbase/> once GitHub Pages is enabled for the
-repository. Preview it locally with `cd site && npm ci && npm run dev`. The pages are also readable
-as Markdown in the repository:
+The documentation (English and Indonesian, VitePress sources in [`site/`](site)) is not hosted
+anywhere. Read it as Markdown in the [`site/`](site) folder of this repository, or run it locally
+with `cd site && npm ci && npm run dev`. The main pages:
 
 - Guides: [Quickstart](site/guide/quickstart.md), [Collections](site/guide/collections.md), [Access rules](site/guide/rules.md), [Auth](site/guide/auth.md), [Files](site/guide/files.md), [JS hooks](site/guide/hooks.md), [Realtime](site/guide/realtime.md), [Plugins](site/guide/plugins.md), [JS SDK](site/guide/sdk.md), [CLI reference](site/guide/cli.md)
 - Production: [Docker and deployment](site/production/docker.md), [environment reference](site/production/env.md), [migrations on deploy](site/production/migrations.md), [reverse proxy](site/production/proxy.md), [CORS](site/production/cors.md), [multiple instances](site/production/multi-instance.md), [observability](site/production/observability.md), [request logs](site/production/logs.md), [housekeeping](site/production/housekeeping.md), [backup and restore](site/production/backup.md), [security checklist](site/production/security.md)

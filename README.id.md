@@ -99,10 +99,9 @@ Jalankan `kancil --help` atau `kancil <perintah> --help` untuk semua perintah da
 
 ## Dokumentasi
 
-Situs dokumentasi (Inggris dan Indonesia, VitePress, sumber di [`site/`](site)) terbit di
-<https://ramdhannp.github.io/kancilbase/> setelah GitHub Pages diaktifkan untuk repositori ini.
-Pratinjau lokal: `cd site && npm ci && npm run dev`. Halamannya juga bisa dibaca sebagai Markdown
-di repositori:
+Dokumentasi (Inggris dan Indonesia, sumber VitePress di [`site/`](site)) tidak di-hosting di
+mana pun. Baca sebagai Markdown di folder [`site/`](site) repositori ini, atau jalankan lokal dengan
+`cd site && npm ci && npm run dev`. Halaman utamanya:
 
 - Panduan: [Quickstart](site/id/guide/quickstart.md), [Collections](site/id/guide/collections.md), [Access rules](site/id/guide/rules.md), [Auth](site/id/guide/auth.md), [Berkas](site/id/guide/files.md), [JS hooks](site/id/guide/hooks.md), [Realtime](site/id/guide/realtime.md), [Plugin](site/id/guide/plugins.md), [JS SDK](site/id/guide/sdk.md), [CLI reference](site/id/guide/cli.md)
 - Produksi: [Docker dan deploy](site/id/production/docker.md), [referensi environment](site/id/production/env.md), [migrasi saat deploy](site/id/production/migrations.md), [reverse proxy](site/id/production/proxy.md), [CORS](site/id/production/cors.md), [beberapa instance](site/id/production/multi-instance.md), [observabilitas](site/id/production/observability.md), [log request](site/id/production/logs.md), [pembersihan berkala](site/id/production/housekeeping.md), [backup dan restore](site/id/production/backup.md), [checklist keamanan](site/id/production/security.md)

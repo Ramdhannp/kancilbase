@@ -1,12 +1,29 @@
 name: SDK
 
 on:
+  # Selain sdk/**, perubahan server yang membentuk kontrak API ikut menjalankan tes integrasi SDK.
   push:
     branches: [develop, main]
-    paths: ["sdk/**", ".github/workflows/sdk.yml"]
+    paths:
+      - "sdk/**"
+      - ".github/workflows/sdk.yml"
+      - "internal/api/**"
+      - "internal/realtime/**"
+      - "internal/files/**"
+      - "internal/filter/**"
+      - "internal/auth/**"
+      - "internal/records/**"
   pull_request:
     branches: [develop, main]
-    paths: ["sdk/**", ".github/workflows/sdk.yml"]
+    paths:
+      - "sdk/**"
+      - ".github/workflows/sdk.yml"
+      - "internal/api/**"
+      - "internal/realtime/**"
+      - "internal/files/**"
+      - "internal/filter/**"
+      - "internal/auth/**"
+      - "internal/records/**"
 
 permissions:
   contents: read

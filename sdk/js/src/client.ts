@@ -1,5 +1,6 @@
 import { MemoryAuthStore, type AuthState, type AuthStore } from "./authStore.js";
 import { RecordService } from "./collection.js";
+import { FileService } from "./files.js";
 import { filter, type FilterParams } from "./filter.js";
 import { RealtimeService, type RealtimeOptions } from "./realtime.js";
 import { errorFromResponse, KancilError } from "./errors.js";
@@ -78,6 +79,8 @@ export class KancilBase {
   private refreshing: Promise<AuthState> | null = null;
   /** Langganan realtime (SSE). */
   readonly realtime: RealtimeService;
+  /** Berkas: unggah, URL, hapus. */
+  readonly files: FileService;
 
   /**
    * @param baseUrl alamat server, mis. `https://api.contoh.id`. Kosong = relatif ke origin halaman (SPA yang disajikan server yang sama).
@@ -91,6 +94,7 @@ export class KancilBase {
     this.defaultTimeout = options.timeout ?? 0;
     this.refreshSkewMs = (options.refreshSkew ?? 30) * 1000;
     this.realtime = new RealtimeService(this, options.realtime);
+    this.files = new FileService(this);
   }
 
   /** Sesi saat ini dengan access token yang masih berlaku (di-refresh dulu bila hampir kedaluwarsa); `null` bila belum login. */

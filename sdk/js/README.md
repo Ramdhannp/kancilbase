@@ -2,7 +2,7 @@
 
 SDK JavaScript/TypeScript untuk [KancilBase](https://github.com/Ramdhannp/kancilbase) (Go + PostgreSQL BaaS). Berjalan di peramban dan Node 18+, tanpa dependensi runtime.
 
-> Status: pra-rilis. Transport, error baku, auth, records, dan realtime sudah ada; berkas menyusul (Plan 3 Fase E).
+> Status: pra-rilis. Transport, error baku, auth, records, realtime, dan berkas sudah ada; tes integrasi dan publish menyusul (Plan 3 Fase E).
 
 ```ts
 import { KancilBase, LocalStorageAuthStore } from "kancilbase";
@@ -82,6 +82,30 @@ Satu koneksi SSE (`GET /api/realtime?topics=…`) melayani semua topik; beberapa
 - **`reset`.** Bila server tak bisa memutar ulang semua event yang terlewat, `onReset` dipanggil; muat ulang datamu dengan REST. Aplikasi yang tidak boleh melewatkan satu event pun sebaiknya memuat ulang datanya setelah tiap sambung ulang (lihat `docs/realtime-sse.md`).
 - **Galat fatal** (400 `realtime_topic_limit`, 401, 403 `realtime_hidden_rule`, 404, sesi dicabut) tidak disambung ulang: `onError` dipanggil dan status menjadi `error` sampai ada langganan baru, login/logout, atau `pb.realtime.reconnect()`. 429 dan 5xx dicoba lagi.
 - Record yang dihapus: setelah event `delete`, langganan record itu dilepas (sama seperti server).
+
+## Berkas
+
+```ts
+// 1) unggah (status `pending`), 2) pasang id-nya ke field `file` record
+const info = await pb.files.upload("posts", "cover", fileInput.files[0], { onProgress: ({ loaded, total }) => bar(loaded / total!) });
+const post = await pb.collection("posts").create({ title: "Halo", cover: info.id });
+
+// field maxFiles > 1: array id, urutan = urutan tersimpan
+const fotos = await pb.files.uploadMany("posts", "fotos", fileList);
+await pb.collection("posts").update(post.id, { fotos: fotos.map((f) => f.id) });
+
+const src = await pb.files.getUrl(info.id);   // URL bertanda tangan berumur pendek (publik: URL polos); di-cache sampai mendekati kedaluwarsa
+await pb.files.delete(info.id);               // berkas terpasang: field record dikosongkan / berkas keluar dari daftar
+```
+
+`upload()` menerima `File`/`Blob`, `Buffer`/`Uint8Array`/`ArrayBuffer`, string, `ReadableStream`, atau stream Node (`fs.createReadStream(...)`, apa pun yang `AsyncIterable`). Di Node, stream dikirim sebagai multipart yang disusun SDK (tidak dimuat utuh di memori); beri `size` bila ukurannya diketahui supaya server bisa menolak berkas terlalu besar sebelum membaca body. Di peramban, `onProgress` memakai `XMLHttpRequest` (fetch belum punya progres unggah) dan stream dikumpulkan jadi `Blob` dulu.
+
+Galat unggah berupa `FileUploadError` (turunan `KancilError`) dengan `kind`: `too_large` (413; `maxBytes`, `limit`), `mime_not_allowed` (415; `detected`, `allowed`), `rate_limited` / `pending_quota` (429; `retryAfter`), `empty`, `interrupted`, `storage_unavailable`:
+
+```ts
+try { await pb.files.upload("posts", "cover", file); }
+catch (e) { if (isFileUploadError(e) && e.kind === "too_large") alert(`Maksimal ${e.maxBytes! / 1048576} MB`); else throw e; }
+```
 
 ## Error
 

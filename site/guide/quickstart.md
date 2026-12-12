@@ -3,9 +3,11 @@
 From zero to your first record over the API in a few minutes. Every command on this page was run
 against a binary built from the current code.
 
-::: warning Pre-release
-Release binaries and images ship with `v0.5.0`. Until then, run from source (Path B) or build
-the image yourself with `docker compose up` (Path A).
+::: tip Release binaries and image
+Each [GitHub Release](https://github.com/Ramdhannp/kancilbase/releases) has `kancil_<version>_<os>_<arch>`
+archives (Linux, macOS, Windows) with `checksums.txt`, and the image is
+`ghcr.io/ramdhannp/kancilbase:v0.5.0`. You can skip the build below: unpack the archive and run
+`./kancil dev` (Path B), or use the image (Path A).
 :::
 
 ## Path A: Docker Compose

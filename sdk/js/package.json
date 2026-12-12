@@ -1,6 +1,6 @@
 {
   "name": "kancilbase",
-  "version": "0.5.0-alpha.0",
+  "version": "0.5.0",
   "description": "SDK JavaScript/TypeScript untuk KancilBase: auth, records, realtime, dan berkas. Browser dan Node 18+.",
   "license": "MIT",
   "type": "module",

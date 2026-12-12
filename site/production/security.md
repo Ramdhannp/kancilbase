@@ -76,7 +76,7 @@ that configuration cannot remove.
 ## Trade-offs you should know about
 
 Some limits are known design decisions, not configuration mistakes.
-The full pre-release review is in [`docs/security-audit-v0.5.md`](https://github.com/Ramdhannp/kancilbase/blob/develop/docs/security-audit-v0.5.md).
+The full pre-release security review is in [`docs/security-audit-v0.5.md`](https://github.com/Ramdhannp/kancilbase/blob/develop/docs/security-audit-v0.5.md).
 
 - **Refresh tokens are kept in `localStorage`.** The admin UI keeps the superuser's refresh token in
   `localStorage`, and the JS SDK's `LocalStorageAuthStore` does the same for app users. A script that
@@ -107,4 +107,3 @@ The full pre-release review is in [`docs/security-audit-v0.5.md`](https://github
   [`bench/RESULTS.md`](https://github.com/Ramdhannp/kancilbase/blob/develop/bench/RESULTS.md#analisis-overhead-outbox-247)
   (issue #247).
 - **No TLS and no full set of security headers in the server.** See the list above.
-- **Pre-release status.** Until `v0.5.0` ships, do not run critical production workloads.

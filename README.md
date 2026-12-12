@@ -12,9 +12,9 @@
 follows that spirit: one static Go binary (no CGO), an embedded admin UI, and PostgreSQL as the
 only dependency. No extra services to run.
 
-> **Status:** pre-release. The road to `v0.5.0` (production-ready) is tracked in
-> [`docs/plans/plan-3.md`](docs/plans/plan-3.md) and the issues labelled `plan-3`. Until that
-> release, do not rely on KancilBase for production workloads.
+> **Status:** `v0.5.0` is the first release and is production-ready. What it contains and what
+> changed (including breaking changes) is in [CHANGELOG.md](CHANGELOG.md); the security review is in
+> [`docs/security-audit-v0.5.md`](docs/security-audit-v0.5.md).
 >
 > The admin UI at `/_/` is connected to the real API: a fresh install shows the setup page, and
 > every change reaches the database.
@@ -61,11 +61,16 @@ and use its setup page:
 docker compose exec kancil kancil superuser create --email admin@example.com
 ```
 
-Details: [site/id/production/docker.md](site/id/production/docker.md).
+To run the released image instead of building it, use `ghcr.io/ramdhannp/kancilbase:v0.5.0`
+(multi-arch: amd64 and arm64). Details: [site/production/docker.md](site/production/docker.md).
 
 ### Path B: `kancil dev`
 
-Requires Go 1.27+ and Node.js 22+ to build from source (prebuilt binaries arrive with `v0.5.0`).
+Prebuilt binaries for Linux and macOS (amd64, arm64) and Windows (amd64) are attached to each
+[GitHub Release](https://github.com/Ramdhannp/kancilbase/releases) as `kancil_<version>_<os>_<arch>`
+archives with `checksums.txt` and an SBOM. Unpack one and run `./kancil dev`.
+
+To build from source you need Go 1.27+ and Node.js 22+:
 
 ```bash
 git clone https://github.com/Ramdhannp/kancilbase.git
@@ -99,7 +104,7 @@ Run `kancil --help` or `kancil <command> --help` for all commands and flags.
 ## Documentation
 
 The documentation (English and Indonesian, VitePress sources in [`site/`](site)) is not hosted
-anywhere. Read it as Markdown in the [`site/`](site) folder of this repository, or run it locally
+anywhere: the `site/` folder is the documentation. Read it as Markdown in the [`site/`](site) folder of this repository, or run it locally
 with `cd site && npm ci && npm run dev`. The main pages:
 
 - Guides: [Quickstart](site/guide/quickstart.md), [Collections](site/guide/collections.md), [Access rules](site/guide/rules.md), [Auth](site/guide/auth.md), [Files](site/guide/files.md), [JS hooks](site/guide/hooks.md), [Realtime](site/guide/realtime.md), [Plugins](site/guide/plugins.md), [JS SDK](site/guide/sdk.md), [CLI reference](site/guide/cli.md)

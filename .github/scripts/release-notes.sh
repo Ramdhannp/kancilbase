@@ -3,7 +3,7 @@
 #
 # Pemakaian: .github/scripts/release-notes.sh <tag-atau-bagian> [CHANGELOG.md]
 #   v0.5.0       -> isi bagian "## [0.5.0]" (tanpa judulnya)
-#   Unreleased   -> isi bagian "## [Unreleased]" (untuk uji skrip di job snapshot)
+#   Unreleased   -> isi bagian "## [Unreleased]" (gagal bila kosong, itu normal setelah rilis)
 # Gagal (kode 1) bila bagian tidak ada atau kosong: rilis tanpa catatan tidak boleh terbit.
 # Bagian rilis dibuat saat PR rilis (P3-G5), sebelum tag dibuat.
 set -euo pipefail

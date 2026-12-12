@@ -4,17 +4,13 @@
 with no runtime dependencies. It runs in browsers and Node 18+ (and Deno and Bun for streaming
 realtime). The bundle is about 8.8 KB gzipped.
 
-::: warning Pre-release
-The current version is `0.5.0-alpha.0` and it is **not published to npm yet**; the package ships
-with the `v0.5.0` release (it needs an `NPM_TOKEN` from the maintainer). Until then, build it from
-source:
+Install it from npm (published with each `v*` release, same version as the server):
 
 ```bash
-cd sdk/js && npm ci && npm run build      # output in sdk/js/dist
+npm install kancilbase
 ```
 
-After the release: `npm install kancilbase`.
-:::
+To build it from source instead: `cd sdk/js && npm ci && npm run build` (output in `sdk/js/dist`).
 
 ```ts
 import { KancilBase, LocalStorageAuthStore } from "kancilbase";

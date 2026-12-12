@@ -9,7 +9,7 @@ export { filter, filterLiteral, quoteString } from "./filter.js";
 export type { FilterParams, FilterValue } from "./filter.js";
 export type { AuthChangeListener, AuthState, AuthStore } from "./authStore.js";
 
-export const VERSION = "0.5.0-alpha.0";
+export const VERSION = "0.5.0";
 export { RealtimeService } from "./realtime.js";
 export type { EventSourceLike, RealtimeAction, RealtimeEvent, RealtimeOptions, RealtimeStatus, SubscribeOptions, Unsubscribe } from "./realtime.js";
 export { SSEParser } from "./sse.js";

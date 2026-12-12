@@ -3,9 +3,11 @@
 Dari nol sampai record pertama lewat API dalam beberapa menit. Semua perintah di halaman ini
 dijalankan terhadap binary `kancil` hasil build dari kode terkini.
 
-::: warning Status pra-rilis
-Binary dan image rilis baru tersedia bersama `v0.5.0`. Sampai itu, jalankan dari kode sumber
-(Jalur B) atau bangun image sendiri dengan `docker compose up` (Jalur A).
+::: tip Binary dan image rilis
+Setiap [GitHub Release](https://github.com/Ramdhannp/kancilbase/releases) memuat arsip
+`kancil_<versi>_<os>_<arch>` (Linux, macOS, Windows) beserta `checksums.txt`, dan imagenya
+`ghcr.io/ramdhannp/kancilbase:v0.5.0`. Anda bisa melewati langkah build di bawah: ekstrak arsipnya
+lalu jalankan `./kancil dev` (Jalur B), atau pakai image (Jalur A).
 :::
 
 ## Jalur A: Docker Compose

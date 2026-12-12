@@ -2,7 +2,7 @@
 
 SDK JavaScript/TypeScript untuk [KancilBase](https://github.com/Ramdhannp/kancilbase) (Go + PostgreSQL BaaS). Berjalan di peramban dan Node 18+, tanpa dependensi runtime.
 
-> Status: pra-rilis (`0.5.0-alpha.0`). Auth, records, realtime, berkas, dan error baku sudah ada, diuji terhadap server `kancil` sungguhan (Plan 3 Fase E).
+> Versi `0.5.0`. Auth, records, realtime, berkas, dan error baku sudah ada, diuji terhadap server `kancil` sungguhan (Plan 3 Fase E).
 
 ```ts
 import { KancilBase, LocalStorageAuthStore } from "kancilbase";

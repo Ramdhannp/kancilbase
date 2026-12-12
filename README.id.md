@@ -12,9 +12,9 @@
 mengikuti semangat itu: satu binary Go statis (tanpa CGO), admin UI tertanam, dan PostgreSQL
 sebagai satu-satunya dependensi. Tidak ada layanan tambahan yang harus dijalankan.
 
-> **Status:** pra-rilis. Jalan menuju `v0.5.0` (siap production) dilacak di
-> [`docs/plans/plan-3.md`](docs/plans/plan-3.md) dan issue berlabel `plan-3`. Sebelum rilis itu,
-> jangan andalkan KancilBase untuk beban kerja production.
+> **Status:** `v0.5.0` adalah rilis pertama dan siap production. Isinya dan perubahan di dalamnya
+> (termasuk perubahan yang tidak kompatibel) ada di [CHANGELOG.md](CHANGELOG.md); tinjauan keamanannya di
+> [`docs/security-audit-v0.5.md`](docs/security-audit-v0.5.md).
 >
 > Admin UI di `/_/` sudah tersambung ke API sungguhan: instalasi baru menampilkan halaman setup,
 > dan setiap perubahan sampai ke database.
@@ -61,11 +61,16 @@ dan pakai halaman setupnya:
 docker compose exec kancil kancil superuser create --email admin@contoh.id
 ```
 
-Rincian: [site/id/production/docker.md](site/id/production/docker.md).
+Untuk menjalankan image rilis tanpa membangunnya, pakai `ghcr.io/ramdhannp/kancilbase:v0.5.0`
+(multi-arch: amd64 dan arm64). Rincian: [site/id/production/docker.md](site/id/production/docker.md).
 
 ### Jalur B: `kancil dev`
 
-Butuh Go 1.27+ dan Node.js 22+ untuk membangun dari sumber (binary siap pakai hadir bersama `v0.5.0`).
+Binary siap pakai untuk Linux dan macOS (amd64, arm64) serta Windows (amd64) dilampirkan di setiap
+[GitHub Release](https://github.com/Ramdhannp/kancilbase/releases) sebagai arsip `kancil_<versi>_<os>_<arch>`
+beserta `checksums.txt` dan SBOM. Ekstrak satu arsip lalu jalankan `./kancil dev`.
+
+Untuk membangun dari sumber, Anda butuh Go 1.27+ dan Node.js 22+:
 
 ```bash
 git clone https://github.com/Ramdhannp/kancilbase.git
@@ -100,7 +105,7 @@ Jalankan `kancil --help` atau `kancil <perintah> --help` untuk semua perintah da
 ## Dokumentasi
 
 Dokumentasi (Inggris dan Indonesia, sumber VitePress di [`site/`](site)) tidak di-hosting di
-mana pun. Baca sebagai Markdown di folder [`site/`](site) repositori ini, atau jalankan lokal dengan
+mana pun: folder `site/` adalah dokumentasinya. Baca sebagai Markdown di folder [`site/`](site) repositori ini, atau jalankan lokal dengan
 `cd site && npm ci && npm run dev`. Halaman utamanya:
 
 - Panduan: [Quickstart](site/id/guide/quickstart.md), [Collections](site/id/guide/collections.md), [Access rules](site/id/guide/rules.md), [Auth](site/id/guide/auth.md), [Berkas](site/id/guide/files.md), [JS hooks](site/id/guide/hooks.md), [Realtime](site/id/guide/realtime.md), [Plugin](site/id/guide/plugins.md), [JS SDK](site/id/guide/sdk.md), [CLI reference](site/id/guide/cli.md)

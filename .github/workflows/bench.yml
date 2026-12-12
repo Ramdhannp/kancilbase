@@ -1,0 +1,76 @@
+name: Benchmark
+
+# Benchmark berat: hanya manual (workflow_dispatch). Tidak berjalan di setiap PR.
+# Hasil (results.json, results.md, log server) diunggah sebagai artefak dan diringkas di $GITHUB_STEP_SUMMARY.
+# Salin angka yang dipercaya ke bench/RESULTS.md lewat PR.
+on:
+  workflow_dispatch:
+    inputs:
+      idle:
+        description: "Jeda sebelum RSS idle dibaca (angka resmi: 5m)"
+        default: "5m"
+      uploads:
+        description: "Jumlah unggahan 5 MB berulang"
+        default: "20"
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.25"
+  NODE_VERSION: "22"
+
+jobs:
+  bench:
+    name: Benchmark (Postgres 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kbbench
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build (UI tertanam, scripts/build.sh)
+        run: make -C bench build
+
+      - name: Benchmark
+        env:
+          BENCH_DATABASE_URL: postgres://postgres:postgres@localhost:5432/kbbench?sslmode=disable
+          # Lewat env, bukan interpolasi ke skrip shell.
+          IN_IDLE: ${{ inputs.idle }}
+          IN_UPLOADS: ${{ inputs.uploads }}
+        run: make -C bench run IDLE="$IN_IDLE" UPLOADS="$IN_UPLOADS"
+
+      - name: Ringkasan
+        if: always()
+        run: |
+          if [ -f bench/out/results.md ]; then
+            { echo "## Hasil benchmark"; echo; cat bench/out/results.md; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-results
+          path: bench/out
+          retention-days: 30

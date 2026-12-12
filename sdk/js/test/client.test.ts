@@ -1,17 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { callOf, json, mockFetch } from "./helpers.js";
 import { KancilBase, MemoryAuthStore, buildQuery, isKancilError, type AuthState, type KancilError } from "../src/index.js";
-
-const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...headers } });
-
-function mockFetch(handler: (url: string, init: RequestInit) => Response | Promise<Response>) {
-  return vi.fn(async (url: string, init?: RequestInit) => handler(url, init ?? {}));
-}
-
-const callOf = (f: ReturnType<typeof mockFetch>, i: number): [string, RequestInit] => {
-  const c = f.mock.calls[i]!;
-  return [c[0], c[1] ?? {}];
-};
 
 const state = (token: string): AuthState => ({
   token, refreshToken: "r", collection: "users", record: { id: "u1" },

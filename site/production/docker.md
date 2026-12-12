@@ -34,10 +34,16 @@ docker compose run --rm migrate up --yes
 ```
 
 Variables you can change through a `.env` file next to `docker-compose.yml`:
-`POSTGRES_PASSWORD` (default `kancil-dev`), `KANCIL_ENV`, `KANCIL_PUBLIC_URL`.
+`POSTGRES_PASSWORD` (default `kancil-dev`), `KANCIL_ENV`, `KANCIL_PUBLIC_URL`, `KANCIL_UID` and
+`KANCIL_GID` (default 1000, see below).
 
 The container runs as uid 1000. On Linux, the `./migrations` and `./kb_hooks` folders must be
 writable by that uid (usually they already are, as they belong to the first user on the machine).
+If your user has another uid, the server logs `permission denied` when it writes a migration file,
+so run it as your own uid: `KANCIL_UID=$(id -u) KANCIL_GID=$(id -g) docker compose up`.
+
+The service also has a readiness healthcheck (`/api/health?ready=1`): `docker compose ps` shows
+`healthy` and `docker compose up --wait` returns once it is.
 
 ## Production
 

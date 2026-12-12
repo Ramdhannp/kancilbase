@@ -15,6 +15,10 @@ backend, admin UI tersambung ke API, benchmark, JS SDK, situs dokumentasi, dan p
 
 ### Ditambahkan
 
+#### Uji compose di CI (P3-G2)
+- `compose.yml` + `scripts/compose-smoke.sh`: `docker compose up -d --build`, tunggu `/api/health`, superuser lewat CLI di container, collection + record lewat API, `docker compose down -v` (tanpa MinIO; image dasar ditarik dengan ulang karena Docker Hub kadang 5xx).
+- `docker-compose.yml`: healthcheck readiness untuk service `kancil`, dan `KANCIL_UID`/`KANCIL_GID` supaya folder `./migrations` milik uid selain 1000 tetap bisa ditulis container (sebelumnya penulisan migrasi gagal "permission denied" tanpa error di API).
+
 #### Pipeline rilis (P3-G1)
 - `.goreleaser.yaml` + `release.yml`: pada tag `v*`, setelah gate rilis lulus, GoReleaser membangun binary 5 platform tanpa CGO dengan UI tertanam (flag sama dengan `scripts/build.sh`), arsip + `checksums.txt` + SBOM, GitHub Release dengan catatan dari CHANGELOG, dan image multi-arch (amd64 + arm64) `ghcr.io/ramdhannp/kancilbase` (tag versi + `latest`). PR yang menyentuh berkas rilis menjalankan snapshot tanpa publish dan memeriksa bahwa binary-nya identik dengan `scripts/build.sh`.
 - `kancil version` kini menampilkan versi, commit, dan tanggal build (`-ldflags` dari `scripts/build.sh` dan GoReleaser; tanpa ldflags memakai info VCS Go).

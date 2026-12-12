@@ -111,7 +111,7 @@ jobs:
           retention-days: 7
 
   # Dockerfile adalah jalur quickstart A (README): bangun image (tanpa push) untuk build bawaan dan
-  # minimal, lalu jalankan `kancil version` di dalam container. Uji compose lengkap ada di #191.
+  # minimal, lalu jalankan `kancil version` di dalam container. Uji compose lengkap ada di compose.yml (#191).
   docker:
     name: Docker build (${{ matrix.variant }})
     runs-on: ubuntu-latest

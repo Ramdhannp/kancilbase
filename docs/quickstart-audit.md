@@ -44,7 +44,7 @@ terbanyak dipakai membaca dan mengetik.
 
 ## Temuan terbuka
 
-- `docker compose up` perlu diuji di mesin dengan Docker (build image tiga tahap + compose).
+- ~~`docker compose up` perlu diuji di mesin dengan Docker~~ — selesai di P3-G2 (lihat Pembaruan di bawah).
 
 ## Pembaruan (P3-G4)
 
@@ -55,4 +55,8 @@ terbanyak dipakai membaca dan mengetik.
   (job CI `Quickstart`, anggaran total < 5 menit di luar unduhan Postgres pertama). Panduan
   EN dan ID memuat jalur admin UI di samping contoh curl.
 - Uji dengan 3 developer baru: formulir di [`quickstart-trial.md`](quickstart-trial.md), diisi maintainer.
-- Yang masih terbuka: `docker compose up` (Jalur A) belum diuji di CI oleh skrip ini; itu tugas P3-G2.
+- `docker compose up` (Jalur A) diuji di CI oleh `scripts/compose-smoke.sh` (workflow `compose.yml`, P3-G2): build image,
+  `/api/health`, superuser lewat CLI di container, collection + record lewat API, `down -v`. Temuan yang diperbaiki:
+  folder `./migrations` milik uid selain 1000 (runner CI = 1001) membuat penulisan file migrasi gagal
+  "permission denied" (hanya dicatat di log, API tetap 200); compose kini menerima `KANCIL_UID`/`KANCIL_GID`.
+  Service `kancil` mendapat healthcheck readiness.

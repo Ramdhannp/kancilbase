@@ -13,7 +13,8 @@
     "check:embed": "node scripts/check-embed.mjs",
     "test": "vitest run",
     "check:nomock": "node scripts/check-no-mock.mjs",
-    "e2e": "playwright test --trace off"
+    "e2e": "playwright test --trace off",
+    "e2e:quickstart": "playwright test --trace off -c playwright.quickstart.config.ts"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",

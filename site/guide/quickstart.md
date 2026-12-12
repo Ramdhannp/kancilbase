@@ -63,7 +63,8 @@ Pick one. Each works **once**: after a superuser exists the setup endpoint answe
 **In the admin UI.** Open `http://localhost:8090/_/` and fill in the setup page. If the server
 uses `KANCIL_SETUP_TOKEN`, the page also asks for that token.
 
-**From the terminal** (needs `DATABASE_URL`; the password is prompted, or read from stdin):
+**From the terminal** (needs `DATABASE_URL`, and `kancil dev` does not print the address of its built-in
+PostgreSQL, so on Path B use the admin UI or the API instead; the password is prompted, or read from stdin):
 
 ```bash
 echo 'choose-a-strong-password' | kancil superuser create --email admin@example.com --password-stdin
@@ -93,6 +94,14 @@ token (see [Auth](/guide/auth)).
 A new collection is **always locked**: all rules are empty, so only superusers can read and write.
 That is deliberate; you open access explicitly with rules.
 
+The admin UI is currently in Indonesian; button and tab names below are written as they appear.
+
+**In the admin UI.** Open **Collections**, press **Collection baru**, type `posts`, and press
+**Buat collection**. On the **Fields** tab press **Field baru**, type `title`, keep the type
+`text`, tick **Wajib diisi** (required), and press **Tambah field**.
+
+**Over the API.**
+
 ```bash
 B=http://localhost:8090
 H1="Authorization: Bearer $TOKEN"; H2='Content-Type: application/json'
@@ -102,11 +111,18 @@ curl -s -X POST $B/api/admin/collections/posts/fields -H "$H1" -H "$H2" \
   -d '{"name":"title","type":"text","required":true}'
 ```
 
-Each call returns the updated collection, the `sql` that ran, and the migration file it wrote
-(in `dev` mode), for example `./migrations/1797057650_create_posts.sql`. Add `?dryRun=true` to see
-the SQL without changing anything.
+Either way, `kancil dev` writes the change as **migration files** in `./migrations` (three files for
+the steps on this page, for example `./migrations/1797057650_create_posts.sql`). Over the API each
+call returns the updated collection, the `sql` that ran, and the migration file it wrote. Add
+`?dryRun=true` to see the SQL without changing anything.
 
 ## 3. Open access with rules
+
+**In the admin UI.** Open the **Rules** tab of `posts`. In the **Ringkas** view, set **Baca**
+(read: `list` and `view`) to **Publik**, press **Simpan rule**, and confirm with **Simpan** in the
+dialog.
+
+**Over the API.**
 
 ```bash
 curl -s -X PATCH $B/api/admin/collections/posts/rules -H "$H1" -H "$H2" \
@@ -118,10 +134,21 @@ Anyone can now read `posts`, while writing stays superuser-only. The full rule s
 
 ## 4. Write and read records
 
+**In the admin UI.** Open the **Records** tab of `posts`, press **Record baru**, type
+`Hello KancilBase` as the title, and press **Buat record**.
+
+**Over the API,** as a superuser, then as an anonymous caller:
+
 ```bash
 # A superuser creates a record
 curl -s -X POST $B/api/collections/posts/records -H "$H1" -H "$H2" -d '{"title":"Hello KancilBase"}'
 # {"created_at":"…","id":"528086a8-…","title":"Hello KancilBase","updated_at":"…"}
+```
+
+Either way, an anonymous caller (no token) can now list the record, but cannot write:
+
+```bash
+B=http://localhost:8090; H2='Content-Type: application/json'   # skip if still set from step 2
 
 # An anonymous caller lists records
 curl -s $B/api/collections/posts/records
@@ -135,6 +162,12 @@ curl -s -X POST $B/api/collections/posts/records -H "$H2" -d '{"title":"x"}'
 ::: info Error messages are in Indonesian
 The `message` text of API errors is currently Indonesian. Rely on `code` (the HTTP status) and the
 machine-readable fields in `data`, such as `data.code`, in your application.
+:::
+
+::: tip This page is tested
+`scripts/quickstart-smoke.sh` runs steps 1 to 4 through the admin UI on a clean machine in CI and
+fails when the total passes five minutes (the first PostgreSQL download is timed separately).
+Keep the two in sync when you change this page.
 :::
 
 ## 5. Next steps

@@ -62,7 +62,8 @@ menjawab `403`.
 **Lewat admin UI.** Buka `http://localhost:8090/_/` dan isi halaman setup. Bila server memakai
 `KANCIL_SETUP_TOKEN`, halaman itu juga meminta token tersebut.
 
-**Lewat terminal** (butuh `DATABASE_URL`; password diminta interaktif atau dari stdin):
+**Lewat terminal** (butuh `DATABASE_URL`, sedangkan `kancil dev` tidak mencetak alamat PostgreSQL
+tertanamnya, jadi di Jalur B pakai admin UI atau API; password diminta interaktif atau dari stdin):
 
 ```bash
 echo 'ganti-dengan-password-kuat' | kancil superuser create --email admin@contoh.id --password-stdin
@@ -92,6 +93,12 @@ Access token berlaku 15 menit. Untuk sesi yang lebih lama, login ulang atau paka
 Collection baru **selalu terkunci**: semua rule kosong, artinya hanya superuser yang boleh
 membaca dan menulis. Ini sengaja; kamu membuka akses secara eksplisit lewat rule.
 
+**Lewat admin UI.** Buka **Collections**, tekan **Collection baru**, ketik `posts`, lalu tekan
+**Buat collection**. Di tab **Fields** tekan **Field baru**, ketik `title`, biarkan tipenya
+`text`, centang **Wajib diisi**, lalu tekan **Tambah field**.
+
+**Lewat API.**
+
 ```bash
 B=http://localhost:8090
 H1="Authorization: Bearer $TOKEN"; H2='Content-Type: application/json'
@@ -101,11 +108,18 @@ curl -s -X POST $B/api/admin/collections/posts/fields -H "$H1" -H "$H2" \
   -d '{"name":"title","type":"text","required":true}'
 ```
 
-Setiap panggilan menjawab collection terbaru, `sql` yang dijalankan, dan path file migrasi yang
-ditulis (mode `dev`), mis. `./migrations/1797057650_create_posts.sql`. Tambahkan `?dryRun=true`
-untuk melihat SQL tanpa mengubah apa pun.
+Dengan cara mana pun, `kancil dev` menulis perubahan itu sebagai **file migrasi** di `./migrations`
+(tiga file untuk langkah di halaman ini, mis. `./migrations/1797057650_create_posts.sql`). Lewat API
+setiap panggilan menjawab collection terbaru, `sql` yang dijalankan, dan path file migrasi yang
+ditulis. Tambahkan `?dryRun=true` untuk melihat SQL tanpa mengubah apa pun.
 
 ## 3. Buka akses dengan rule
+
+**Lewat admin UI.** Buka tab **Rules** pada `posts`. Di tampilan **Ringkas**, atur **Baca**
+(`list` dan `view`) ke **Publik**, tekan **Simpan rule**, lalu konfirmasi dengan **Simpan** di
+dialog.
+
+**Lewat API.**
 
 ```bash
 curl -s -X PATCH $B/api/admin/collections/posts/rules -H "$H1" -H "$H2" \
@@ -117,10 +131,22 @@ Sintaks rule lengkap ada di [Access rules](/id/guide/rules).
 
 ## 4. Tulis dan baca record
 
+**Lewat admin UI.** Buka tab **Records** pada `posts`, tekan **Record baru**, ketik
+`Halo KancilBase` sebagai title, lalu tekan **Buat record**.
+
+**Lewat API,** sebagai superuser, lalu sebagai pemanggil anonim:
+
 ```bash
 # Superuser membuat record
 curl -s -X POST $B/api/collections/posts/records -H "$H1" -H "$H2" -d '{"title":"Halo KancilBase"}'
 # {"created_at":"…","id":"528086a8-…","title":"Halo KancilBase","updated_at":"…"}
+```
+
+Dengan cara mana pun, pemanggil anonim (tanpa token) sekarang bisa membaca daftar record, tetapi
+tidak bisa menulis:
+
+```bash
+B=http://localhost:8090; H2='Content-Type: application/json'   # lewati bila masih terisi dari langkah 2
 
 # Anonim membaca daftar
 curl -s $B/api/collections/posts/records
@@ -130,6 +156,12 @@ curl -s $B/api/collections/posts/records
 curl -s -X POST $B/api/collections/posts/records -H "$H2" -d '{"title":"x"}'
 # 403 {"code":403,"message":"Rule menolak akses.","data":{}}
 ```
+
+::: tip Halaman ini diuji
+`scripts/quickstart-smoke.sh` menjalankan langkah 1 sampai 4 lewat admin UI di mesin bersih di CI
+dan gagal bila total melewati lima menit (unduhan PostgreSQL pertama dicatat terpisah). Jaga
+keduanya tetap sama saat halaman ini diubah.
+:::
 
 ## 5. Langkah berikutnya
 

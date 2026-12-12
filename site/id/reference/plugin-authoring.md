@@ -201,7 +201,7 @@ func (p *plug) report(ctx context.Context, job *plugins.JobContext) error {
   ([tiga lapis anti-dobel](plugin-hooks.md#anti-dobel-tiga-lapis)). Untuk efek ke luar database gunakan
   `job.Key()` sebagai idempotency key, karena eksekusi yang di-ROLLBACK bisa diulang.
 - Batas waktu bawaan 1 menit; teruskan `ctx` ke semua query dan panggilan HTTP.
-- Admin dapat menjalankan job lewat "Jalankan sekarang" (`Scheduler.RunNow`).
+- Dari kode, `Scheduler.RunNow` menjalankan job di luar jadwal (admin UI belum punya tombol "Jalankan sekarang" untuk job plugin).
 
 ## 6. Transaksi dan kunci
 

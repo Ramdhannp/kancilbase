@@ -10,18 +10,43 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
-      "require": { "types": "./dist/index.d.cts", "default": "./dist/index.cjs" }
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     },
     "./package.json": "./package.json"
   },
-  "files": ["dist", "README.md", "LICENSE"],
-  "engines": { "node": ">=18" },
-  "repository": { "type": "git", "url": "git+https://github.com/Ramdhannp/kancilbase.git", "directory": "sdk/js" },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ramdhannp/kancilbase.git",
+    "directory": "sdk/js"
+  },
   "homepage": "https://github.com/Ramdhannp/kancilbase/tree/main/sdk/js#readme",
   "bugs": "https://github.com/Ramdhannp/kancilbase/issues",
-  "keywords": ["kancilbase", "baas", "postgres", "sdk", "realtime"],
-  "publishConfig": { "access": "public", "provenance": true },
+  "keywords": [
+    "kancilbase",
+    "baas",
+    "postgres",
+    "sdk",
+    "realtime"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit",
@@ -30,7 +55,9 @@
     "check:size": "node scripts/check-size.mjs",
     "check:pack": "node scripts/check-pack.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "test:integration": "vitest run -c vitest.integration.config.ts",
+    "typecheck:integration": "tsc -p tsconfig.integration.json"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.0",

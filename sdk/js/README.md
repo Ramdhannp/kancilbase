@@ -2,7 +2,7 @@
 
 SDK JavaScript/TypeScript untuk [KancilBase](https://github.com/Ramdhannp/kancilbase) (Go + PostgreSQL BaaS). Berjalan di peramban dan Node 18+, tanpa dependensi runtime.
 
-> Status: pra-rilis. Transport, error baku, auth, records, realtime, dan berkas sudah ada; tes integrasi dan publish menyusul (Plan 3 Fase E).
+> Status: pra-rilis (`0.5.0-alpha.0`). Auth, records, realtime, berkas, dan error baku sudah ada, diuji terhadap server `kancil` sungguhan (Plan 3 Fase E).
 
 ```ts
 import { KancilBase, LocalStorageAuthStore } from "kancilbase";
@@ -115,7 +115,23 @@ Semua kegagalan melempar `KancilError { status, code, message, data }` (bentuk s
 ## Pengembangan
 
 ```bash
+cd sdk/js
 npm ci
-npm run typecheck && npm run lint && npm test
-npm run build && npm run check:size && npm run check:pack
+npm run typecheck && npm run lint && npm test          # tes unit (server tiruan), tanpa jaringan
+npm run build && npm run check:size && npm run check:pack && npm run smoke
 ```
+
+**Tes integrasi** menjalankan binary `kancil` sungguhan dengan Postgres kosong (CORS aktif) lalu menguji paket hasil build (`dist/`): auth + refresh berotasi, CRUD + pembangun filter, realtime (replay setelah koneksi diputus), unggah berkas dari Node, dan header CORS.
+
+```bash
+go build -o /tmp/kancil ./cmd/kancil            # dari root repo
+createdb kancil_sdk                             # database KOSONG: tes mengisinya
+cd sdk/js && npm run build
+KANCIL_BIN=/tmp/kancil KANCIL_TEST_DATABASE_URL='postgres://postgres:kancil@localhost:5432/kancil_sdk?sslmode=disable' npm run test:integration
+```
+
+Setiap run butuh database kosong (tes membuat superuser pertama). Di CI (`.github/workflows/sdk.yml`) variabel yang hilang membuat tes gagal, bukan dilewati.
+
+## Rilis
+
+Workflow `sdk-publish.yml`: di PR yang menyentuh `sdk/` ia menjalankan verifikasi penuh + `npm publish --dry-run` (tidak pernah memublikasikan). Saat tag `sdk-v<versi>` atau `v<versi>` didorong dan `<versi>` sama dengan `sdk/js/package.json`, ia menjalankan `npm publish --provenance` memakai secret repo `NPM_TOKEN` (ditambahkan maintainer; tanpa secret, job gagal dengan pesan yang jelas). Versi prarilis (`-alpha`, `-rc`) terbit di dist-tag `next`. Tag `v*` yang tidak sama dengan versi SDK hanya memberi peringatan; `sdk-v*` yang tidak sama menggagalkan workflow.

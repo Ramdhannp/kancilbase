@@ -1,0 +1,122 @@
+name: SDK publish
+
+# PR yang menyentuh sdk/: verifikasi penuh + `npm publish --dry-run` (tidak pernah memublikasikan).
+# Tag `sdk-v*` atau `v*`: verifikasi ulang lalu `npm publish --provenance` memakai secret NPM_TOKEN
+# (ditambahkan maintainer di Settings → Secrets → Actions; workflow ini tidak membuatnya).
+on:
+  pull_request:
+    branches: [develop, main]
+    paths: ["sdk/**", ".github/workflows/sdk-publish.yml"]
+  push:
+    tags: ["sdk-v*", "v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verifikasi + publish --dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sdk/js
+    outputs:
+      publish: ${{ steps.version.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: npm
+          cache-dependency-path: sdk/js/package-lock.json
+
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck, lint, tes unit
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+
+      - name: Build, ukuran, paket ESM/CJS
+        run: |
+          npm run build
+          npm run check:size
+          npm run check:pack
+
+      - name: Versi paket cocok dengan tag
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          pkg="$(node -p "require('./package.json').version")"
+          echo "version=$pkg" >> "$GITHUB_OUTPUT"
+          # Versi prarilis (mis. 0.5.0-alpha.0) naik ke dist-tag "next", bukan "latest".
+          case "$pkg" in *-*) echo "tag=next" >> "$GITHUB_OUTPUT" ;; *) echo "tag=latest" >> "$GITHUB_OUTPUT" ;; esac
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "Bukan tag: hanya --dry-run."
+            exit 0
+          fi
+          want="${REF_NAME#sdk-v}"; want="${want#v}"
+          if [ "$want" = "$pkg" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$REF_NAME" == sdk-v* ]]; then
+            echo "::error::Tag $REF_NAME tidak cocok dengan versi paket $pkg (sdk/js/package.json). Naikkan versi lalu buat tag lagi."
+            exit 1
+          else
+            # Tag rilis server (v*) tanpa kenaikan versi SDK: bukan galat, SDK tidak dipublikasikan.
+            echo "::warning::Tag $REF_NAME ≠ versi SDK $pkg: SDK tidak dipublikasikan. Samakan versi di sdk/js/package.json untuk ikut terbit, atau pakai tag sdk-v$pkg."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: npm publish --dry-run
+        run: npm publish --dry-run --access public --tag "${{ steps.version.outputs.tag }}"
+
+  publish:
+    name: npm publish --provenance
+    needs: verify
+    if: needs.verify.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # provenance (sigstore)
+    defaults:
+      run:
+        working-directory: sdk/js
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: npm
+          cache-dependency-path: sdk/js/package-lock.json
+
+      - name: npm ci + build
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::Secret NPM_TOKEN belum ada. Maintainer menambahkannya di Settings → Secrets and variables → Actions, lalu jalankan ulang workflow ini."
+            exit 1
+          fi
+          npm publish --provenance --access public --tag "${{ needs.verify.outputs.tag }}"

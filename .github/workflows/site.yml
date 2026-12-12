@@ -1,13 +1,8 @@
 name: Site
 
-# Situs dokumentasi (VitePress, EN + ID). Build di PR; deploy ke GitHub Pages dari main.
-# Deploy butuh maintainer mengaktifkan Pages: Settings → Pages → Source: GitHub Actions.
+# Situs dokumentasi (VitePress, EN + ID). Hanya diperiksa dan di-build di PR; situs TIDAK di-hosting
+# (keputusan maintainer). Dokumentasi dibaca di folder site/ repositori atau dijalankan lokal.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "site/**"
-      - ".github/workflows/site.yml"
   pull_request:
     branches: [develop, main]
     paths:
@@ -77,26 +72,3 @@ jobs:
 
       - name: Build
         run: npm run build
-
-      - name: Unggah artefak Pages
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: site/.vitepress/dist
-
-  deploy:
-    name: Deploy ke GitHub Pages
-    # Hanya dari main (push atau dijalankan manual di main).
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4

@@ -53,6 +53,7 @@ backend, admin UI tersambung ke API, benchmark, JS SDK, situs dokumentasi, dan p
 - Berkas open source: `LICENSE` (MIT), `README.md` dan `README.id.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, serta template issue dan PR (P3-A1).
 
 ### Diubah
+- Situs dokumentasi (`site/`) tidak di-hosting di GitHub Pages (keputusan maintainer): workflow `site.yml` tidak lagi punya langkah deploy dan hanya memeriksa env-docs, terjemahan EN ↔ ID, dan build tanpa tautan rusak. Dokumentasi dibaca di folder `site/` atau dijalankan lokal dengan `cd site && npm ci && npm run dev`.
 - Format respons error diseragamkan untuk 404/405, 413, body ganda, dan panic; respons membuang rahasia internal dan menambahkan header keamanan.
 
 - **Breaking:** panjang minimal password naik dari 8 menjadi 10 karakter, berlaku sama untuk pengguna dan superuser (pendaftaran, setup, ganti, dan reset). Password yang sudah tersimpan tetap bisa masuk; yang baru ditolak bila kurang dari 10 karakter, mengandung email, atau ada di daftar password umum (P3-B11).

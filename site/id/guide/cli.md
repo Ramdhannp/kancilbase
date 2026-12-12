@@ -132,5 +132,11 @@ echo 'ganti-dengan-password-kuat' | kancil superuser create --email admin@contoh
 
 ## `kancil version`
 
-Menampilkan versi binary (`dev` pada build tanpa `VERSION`; image dan binary rilis membawa nomor
-versinya).
+Menampilkan versi, commit, dan tanggal build binary dalam satu baris:
+
+```text
+kancil v0.5.0 (commit 3600f8a1b754, dibangun 2026-12-12T07:20:20Z)
+```
+
+Binary dan image rilis membawa ketiganya. Build tanpa `VERSION` menampilkan `dev`, sedangkan commit
+dan tanggalnya diambil dari info VCS yang ditanam Go (atau `tidak diketahui` bila tidak ada).

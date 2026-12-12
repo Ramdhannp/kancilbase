@@ -133,5 +133,11 @@ echo 'choose-a-strong-password' | kancil superuser create --email admin@example.
 
 ## `kancil version`
 
-Prints the binary version (`dev` on a build without `VERSION`; release binaries and images carry
-their version number).
+Prints the version, commit and build date of the binary on one line:
+
+```text
+kancil v0.5.0 (commit 3600f8a1b754, built 2026-12-12T07:20:20Z)
+```
+
+Release binaries and images carry all three. A build without `VERSION` prints `dev`, and the commit
+and date then come from the VCS information Go embeds (or `unknown` when there is none).

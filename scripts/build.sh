@@ -7,6 +7,8 @@
 # Variabel (semua opsional):
 #   OUT          path binary hasil (bawaan: ./kancil)
 #   VERSION      versi yang ditanam lewat -ldflags (bawaan: tidak ditanam, binary melapor "dev")
+#   COMMIT/DATE  hash commit dan waktu build (RFC 3339 UTC) yang ditanam bersama VERSION; bila kosong
+#                `kancil version` memakai info VCS bawaan Go (lihat internal/cli/version.go)
 #   GOOS/GOARCH  platform target (bawaan: platform mesin ini)
 #   MINIMAL=1    build minimal tanpa esbuild (-tags noesbuild): file .ts di kb_hooks/ ditolak
 #
@@ -30,6 +32,12 @@ fi
 ldflags="-s -w"
 if [ -n "${VERSION:-}" ]; then
   ldflags="$ldflags -X github.com/Ramdhannp/kancilbase/internal/cli.Version=${VERSION}"
+fi
+if [ -n "${COMMIT:-}" ]; then
+  ldflags="$ldflags -X github.com/Ramdhannp/kancilbase/internal/cli.Commit=${COMMIT}"
+fi
+if [ -n "${DATE:-}" ]; then
+  ldflags="$ldflags -X github.com/Ramdhannp/kancilbase/internal/cli.Date=${DATE}"
 fi
 
 # Dependensi jalur dingin atau terikat I/O. pgx/puddle SENGAJA tidak ada di sini: jalur panas,

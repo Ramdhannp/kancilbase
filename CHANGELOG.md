@@ -15,6 +15,11 @@ backend, admin UI tersambung ke API, benchmark, JS SDK, situs dokumentasi, dan p
 
 ### Ditambahkan
 
+#### Pipeline rilis (P3-G1)
+- `.goreleaser.yaml` + `release.yml`: pada tag `v*`, setelah gate rilis lulus, GoReleaser membangun binary 5 platform tanpa CGO dengan UI tertanam (flag sama dengan `scripts/build.sh`), arsip + `checksums.txt` + SBOM, GitHub Release dengan catatan dari CHANGELOG, dan image multi-arch (amd64 + arm64) `ghcr.io/ramdhannp/kancilbase` (tag versi + `latest`). PR yang menyentuh berkas rilis menjalankan snapshot tanpa publish dan memeriksa bahwa binary-nya identik dengan `scripts/build.sh`.
+- `kancil version` kini menampilkan versi, commit, dan tanggal build (`-ldflags` dari `scripts/build.sh` dan GoReleaser; tanpa ldflags memakai info VCS Go).
+- `release-gate.yml` tidak lagi punya trigger tag sendiri; pada tag ia dipanggil dari `release.yml`.
+
 #### Contoh aplikasi (P3-F5)
 - `examples/notes`: aplikasi Vite + SDK `kancilbase` (login, catatan milik sendiri dengan rule `owner = @request.auth.id`, realtime, lampiran berkas), migrasi contoh, uji e2e Playwright, workflow `examples.yml`, dan GIF demo di README.
 

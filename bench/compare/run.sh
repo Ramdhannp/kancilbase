@@ -94,7 +94,7 @@ run_supabase() {
   wait_health "$auth/health"
   "$BENCH" -target supabase -auth-base "$auth" -rest-base "$rest" -pg-dsn "$dsn" \
     -label "Supabase: ${SUPABASE_AUTH_IMAGE}, ${SUPABASE_REST_IMAGE}, ${SUPABASE_DB_IMAGE}" \
-    -proc 'gotrue=^/usr/local/bin/auth( |$)' -proc 'postgrest=^postgrest( |$)' -proc "$PG_PROC" -out "$OUT/supabase-$1.json" $EXTRA
+    -proc 'gotrue=^(\S*/)?auth( |$)' -proc 'postgrest=^postgrest( |$)' -proc "$PG_PROC" -out "$OUT/supabase-$1.json" $EXTRA
 }
 
 for t in "${TARGETS[@]}"; do

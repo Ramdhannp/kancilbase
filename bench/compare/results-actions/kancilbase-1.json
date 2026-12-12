@@ -1,0 +1,118 @@
+{
+  "target": "kancilbase",
+  "label": "KancilBase 5af6182",
+  "time": "2026-12-12T07:09:45Z",
+  "machine": {
+    "CPU": "AMD EPYC 9V74 80-Core Processor",
+    "OS": "linux/amd64",
+    "Kernel": "7.0.0-1020-azure",
+    "Go": "go1.25.0",
+    "Cores": 4,
+    "RAMMB": 15983
+  },
+  "seed_records": 1000,
+  "params": "seq=300 conc=32 dur=10s auth=100\u00d7/conc 4 rt=50 subs, 100 events @ 20/s, warmup=20",
+  "results": [
+    {
+      "name": "list",
+      "sequential": {
+        "n": 300,
+        "errors": 0,
+        "p50_ms": 1.35,
+        "p95_ms": 1.47,
+        "p99_ms": 1.72,
+        "max_ms": 2.27
+      },
+      "concurrent": {
+        "connections": 32,
+        "seconds": 10.02,
+        "requests": 15542,
+        "errors": 0,
+        "rps": 1551.6,
+        "p50_ms": 20.49,
+        "p95_ms": 22.12,
+        "p99_ms": 25.68
+      },
+      "notes": "GET 30 record (halaman pertama, perPage/limit=30), terotentikasi",
+      "scenario_seconds": 10.455115464
+    },
+    {
+      "name": "create",
+      "sequential": {
+        "n": 300,
+        "errors": 0,
+        "p50_ms": 1.35,
+        "p95_ms": 1.66,
+        "p99_ms": 2.03,
+        "max_ms": 16.81
+      },
+      "concurrent": {
+        "connections": 32,
+        "seconds": 10.01,
+        "requests": 17198,
+        "errors": 0,
+        "rps": 1717.3,
+        "p50_ms": 17.42,
+        "p95_ms": 25.01,
+        "p99_ms": 34.12
+      },
+      "notes": "POST 1 record (4 field), terotentikasi, respons memuat record",
+      "scenario_seconds": 10.477371706
+    },
+    {
+      "name": "auth",
+      "sequential": {
+        "n": 100,
+        "errors": 0,
+        "p50_ms": 22.45,
+        "p95_ms": 24.57,
+        "p99_ms": 28.19,
+        "max_ms": 37.05
+      },
+      "concurrent": {
+        "connections": 4,
+        "seconds": 10.02,
+        "requests": 1196,
+        "errors": 0,
+        "rps": 119.3,
+        "p50_ms": 32.42,
+        "p95_ms": 39.35,
+        "p99_ms": 56.46
+      },
+      "notes": "login email+password (hash password: lihat catatan metodologi)",
+      "scenario_seconds": 12.775454802
+    },
+    {
+      "name": "realtime",
+      "realtime": {
+        "subscribers": 50,
+        "published": 100,
+        "expected_deliveries": 5000,
+        "delivered": 5000,
+        "missing": 0,
+        "p50_ms": 2.44,
+        "p95_ms": 3.25,
+        "p99_ms": 18.57,
+        "max_ms": 32.66,
+        "writes_per_sec": 20
+      },
+      "notes": "50 pelanggan SSE pada koleksi items; 100 record ditulis 20/dtk; latensi = terima \u2212 kirim"
+    }
+  ],
+  "processes": [
+    {
+      "name": "kancil",
+      "processes": 1,
+      "rss_mb_before": 44.5,
+      "rss_mb_after": 175.6,
+      "pss_mb_after": 175.6
+    },
+    {
+      "name": "postgres",
+      "processes": 10,
+      "rss_mb_before": 133,
+      "rss_mb_after": 268.6,
+      "pss_mb_after": -1
+    }
+  ]
+}

@@ -6,9 +6,11 @@ Tidak ada angka yang diisi tangan, dan klaim tanpa angka tidak dibuat.
 
 **Baca dulu, ini penting:**
 
-- Yang terukur di sini: **KancilBase dan PocketBase**, masing-masing 3 run. **Supabase belum terukur**: lingkungan tempat
-  angka ini diambil tidak punya Docker daemon, jadi komposisi Supabase (compose, adaptor penggerak beban) sudah
-  disiapkan tetapi belum pernah dijalankan terhadap layanan sungguhan. Lihat [Supabase: belum terukur](#supabase-belum-terukur).
+- Ada dua kumpulan angka, dan keduanya kecil: (1) **KancilBase vs PocketBase, 3 run di satu mesin** (bagian [Hasil](#hasil)),
+  dan (2) **ketiga produk, 1 run di runner GitHub Actions** (bagian [Ketiga produk di runner GitHub](#ketiga-produk-di-runner-github-actions)),
+  yang satu-satunya tempat angka Supabase ada. Satu run di runner berbagi-pakai adalah angka yang berisik; jangan dibaca sebagai peringkat.
+- Supabase **tidak** punya angka realtime (belum ada klien WebSocket di penggerak), dan dijalankan sebagai komponen minimal
+  (db + GoTrue + PostgREST) tanpa gateway; lihat [Supabase: batasan](#supabase-batasan).
 - Ini **satu mesin, satu hari, satu skenario kecil**. Hasilnya menunjukkan perilaku pada beban ini, bukan peringkat umum.
   Pada beban ini **KancilBase lebih lambat daripada PocketBase untuk list dan create**; lihat [Hasil](#hasil).
 - Arsitekturnya berbeda (KancilBase: proses Go + PostgreSQL terpisah; PocketBase: satu proses Go + SQLite tertanam),
@@ -24,7 +26,7 @@ Tidak ada angka yang diisi tangan, dan klaim tanpa angka tidak dibuat.
 | PostgreSQL (untuk KancilBase) | 16.9 (build tertanam yang dipakai `kancil dev`), konfigurasi bawaan kecuali `wal_level=logical` dan `max_connections=200` (`shared_buffers` 128 MB), satu klaster khusus benchmark di mesin yang sama |
 | PocketBase | v0.40.6, dibangun dari sumber di `bench/compare/pocketbase` (Go 1.27, `CGO_ENABLED=0`, `-X Version=v0.40.6`, tanpa modifikasi), SQLite tertanam bawaan |
 | Penggerak beban | `bench/cmd/comparebench` (Go 1.25.0), di mesin yang sama dengan server |
-| Supabase | tidak diukur (lihat bawah). Versi yang dikunci untuk run berikutnya: `supabase/postgres:17.6.1.136`, `supabase/gotrue:v2.199.0`, `postgrest/postgrest:v14.18` (disalin dari compose resmi per 2026-12-12) |
+| Supabase | hanya di runner GitHub (lihat bagian itu): `supabase/postgres:17.6.1.136`, `supabase/gotrue:v2.199.0`, `postgrest/postgrest:v14.18` (tag disalin dari compose resmi per 2026-12-12) |
 
 ## Skenario
 
@@ -128,33 +130,99 @@ penggerak beban, Postgres, dan server berebut 4 core yang sama.
    lingkungan ini); kodenya sama dan flag versi sama, tetapi byte-nya tidak identik. KancilBase diukur di mode `production`
    setelah skema dibuat di mode `dev`.
 
-## Supabase: belum terukur
+## Ketiga produk di runner GitHub Actions
 
-Tidak ada satu pun angka Supabase di dokumen ini. Yang sudah ada:
+**1 run, runner GitHub berbagi-pakai: angka berisik.** Dihasilkan job **Benchmark pembanding**
+(`.github/workflows/bench-compare.yml`, run [48945341539](https://github.com/Ramdhannp/kancilbase/actions/runs/48945341539)
+pada PR #254), parameter sama dengan di atas tetapi `RUNS=1`. Data mentah: [`compare/results-actions/`](compare/results-actions/).
 
-- `compare/docker/supabase/compose.yml`: db + GoTrue + PostgREST, konfigurasi disalin dari `docker-compose.yml` resmi
-  Supabase, tag image dikunci di `compare/versions.env`. **Belum pernah dijalankan** (tidak ada Docker daemon di
-  lingkungan pengukuran).
-- Adaptor Supabase di penggerak beban (login GoTrue `POST /auth/v1/token?grant_type=password`, PostgREST `GET/POST
-  /rest/v1/items`, tabel + RLS dibuat lewat SQL). Hanya diuji terhadap server palsu yang meniru API yang terdokumentasi
-  (`comparebench_test.go`), yang memeriksa bentuk permintaan, **bukan** perilaku Supabase sungguhan.
-- Skenario realtime Supabase **tidak diimplementasikan**: Supabase Realtime memakai WebSocket (protokol Phoenix) dan
-  butuh layanan Realtime (Elixir) yang tidak ada di compose minimal; penggerak melaporkan "tidak diukur" untuk itu.
+| | |
+|---|---|
+| Runner | `ubuntu-latest`: AMD EPYC 9V74 80-Core, 4 vCPU, 15.983 MB RAM, kernel 7.0.0-1020-azure, Docker 29.4.2. Runner yang berbeda per run: run sebelumnya pada PR yang sama jatuh di AMD EPYC 7763, jadi angka antar-run Actions tidak sebanding satu sama lain. |
+| KancilBase | commit `5af6182` (commit merge sementara PR #254 dengan `develop` yang dibuat GitHub untuk run `pull_request`, sehingga tidak ada di riwayat cabang), mode `production`, memakai service container `postgres:17` (Postgres 17, konfigurasi bawaan image) |
+| PocketBase | v0.40.6, dibangun dari sumber |
+| Supabase | `supabase/postgres:17.6.1.136`, `supabase/gotrue:v2.199.0`, `postgrest/postgrest:v14.18` lewat Docker Compose (`compare/docker/supabase/compose.yml`), tanpa gateway |
+| Urutan | KancilBase → PocketBase → (service Postgres dimatikan) → Supabase dinyalakan → Supabase; tiap produk diukur sendirian |
 
-Percobaan menjalankan komponen Supabase secara native (tanpa Docker) dengan mengekstrak image dari registry dihentikan
-karena pemeriksa izin sesi menolak menjalankan binary pihak ketiga hasil ekstraksi itu; tidak ada angka dari percobaan
-itu. Untuk mengukur Supabase: jalankan `bench/compare/run.sh supabase` di mesin ber-Docker (atau workflow **Benchmark
-pembanding**), lalu tambahkan tabelnya ke dokumen ini lewat PR.
+Run: KancilBase ×1, PocketBase ×1, Supabase (PostgREST + GoTrue) ×1. Angka = median antar-run; rentang min–maks di kurung untuk throughput. Satuan ms kecuali disebut lain.
 
-Bila nanti diukur, ada bias yang harus ditulis di samping angkanya: compose minimal ini **tanpa gateway** (Envoy di stack
-resmi), sehingga latensi Supabase akan tampak lebih baik daripada instalasi self-host penuh, dan GoTrue/PostgREST/Postgres
-berjalan sebagai proses terpisah seperti KancilBase + Postgres.
+#### List: `GET` 30 record, terotentikasi (tabel/collection 1.000 record)
+
+| Produk | p50, 1 koneksi | p95, 1 koneksi | req/dtk, 32 koneksi | p50, 32 koneksi | p95, 32 koneksi | galat |
+|---|---|---|---|---|---|---|
+| KancilBase | 1.35 | 1.47 | 1552 | 20.5 | 22.1 | 0 |
+| PocketBase | 0.66 | 1.20 | 2889 | 9.6 | 24.8 | 0 |
+| Supabase (PostgREST + GoTrue) | 0.90 | 1.00 | 1993 | 12.9 | 37.9 | 0 |
+
+#### Create: `POST` 1 record, terotentikasi, respons memuat record
+
+| Produk | p50, 1 koneksi | p95, 1 koneksi | req/dtk, 32 koneksi | p50, 32 koneksi | p95, 32 koneksi | galat |
+|---|---|---|---|---|---|---|
+| KancilBase | 1.35 | 1.66 | 1717 | 17.4 | 25.0 | 0 |
+| PocketBase | 0.58 | 0.92 | 3335 | 6.3 | 28.4 | 0 |
+| Supabase (PostgREST + GoTrue) | 0.76 | 0.92 | 3180 | 8.6 | 20.9 | 0 |
+
+#### Auth: login email + password (hash password sengaja mahal; lihat metodologi)
+
+| Produk | p50, 1 koneksi | p95, 1 koneksi | login/dtk, 4 koneksi | p95, 4 koneksi | galat |
+|---|---|---|---|---|---|
+| KancilBase | 22.45 | 24.57 | 119 | 39.4 | 0 |
+| PocketBase | 57.92 | 58.52 | 61 | 70.4 | 0 |
+| Supabase (PostgREST + GoTrue) | 60.44 | 61.36 | 55 | 94.1 | 0 |
+
+#### Realtime ringan: 50 pelanggan SSE, 100 record @ 20/dtk (latensi = terima − kirim)
+
+| Produk | event diharapkan | terkirim | hilang | p50 | p95 | p99 | maks |
+|---|---|---|---|---|---|---|---|
+| KancilBase | 5000 | 5000 | 0 | 2.44 | 3.25 | 18.57 | 32.66 |
+| PocketBase | 5000 | 5000 | 0 | 4.05 | 6.63 | 7.26 | 8.36 |
+| Supabase (PostgREST + GoTrue) | _tidak diukur: pelanggan 1 gagal: tidak didukung oleh adapter ini: Supabase Realtime memakai WebSocket (Phoenix) dan butuh layanan Realtime; belum diukur_ | | | | | | |
+
+#### Memori proses server (MB)
+
+| Produk | Proses | RSS sebelum | RSS sesudah | PSS sesudah |
+|---|---|---|---|---|
+| KancilBase | kancil (1 proses) | 44.5 (44.5–44.5) | 175.6 (175.6–175.6) | 175.6 (175.6–175.6) |
+| KancilBase | postgres (10 proses) | 133.0 (133.0–133.0) | 268.6 (268.6–268.6) | n/d |
+| PocketBase | pocketbase (1 proses) | 32.6 (32.6–32.6) | 115.2 (115.2–115.2) | 115.2 (115.2–115.2) |
+| Supabase (PostgREST + GoTrue) | gotrue (1 proses) | 37.1 (37.1–37.1) | 41.0 (41.0–41.0) | n/d |
+| Supabase (PostgREST + GoTrue) | postgrest (1 proses) | 43.0 (43.0–43.0) | 56.5 (56.5–56.5) | n/d |
+| Supabase (PostgREST + GoTrue) | postgres (23 proses) | 389.5 (389.5–389.5) | 627.9 (627.9–627.9) | n/d |
+
+
+Pembacaan (satu run, jadi hanya arah kasar):
+
+- **list**: PocketBase tertinggi (2.889 req/dtk), lalu Supabase (1.993), lalu KancilBase (1.552). Pada p95 32 koneksi KancilBase terbaik (22,1 ms) dan Supabase terburuk (37,9 ms).
+- **create**: PocketBase 3.335, Supabase 3.180, KancilBase 1.717 req/dtk. Pada p95 32 koneksi Supabase terbaik (20,9 ms).
+- **auth**: KancilBase 119 login/dtk vs PocketBase 61 vs Supabase 55. Seperti di atas, ini hampir seluruhnya biaya hash (argon2id
+  vs bcrypt; GoTrue memakai bcrypt), bukan kecepatan kode. GoTrue dijalankan dengan batas laju `/token` dilonggarkan
+  (bawaannya 150 per 5 menit per IP, tidak cukup untuk benchmark), jadi angka ini bukan perilaku bawaan produksi Supabase.
+- **realtime**: KancilBase dan PocketBase mengirim 5.000/5.000. KancilBase p50 2,44 ms vs 4,05 ms, tetapi ekornya lebih panjang
+  (p99 18,57 vs 7,26 ms; maks 32,66 vs 8,36 ms), konsisten dengan run lokal. **Supabase tidak diukur.**
+- **memori**: PSS tidak terbaca di runner (proses container milik pengguna lain), jadi hanya RSS. RSS Postgres menghitung
+  memori bersama berkali-kali (10 proses untuk KancilBase, 23 untuk Supabase) dan melebih-lebihkan pemakaian nyata; jangan
+  menjumlahkan antar-produk. Proses `kancil` 175,6 MB setelah beban, PocketBase 115,2 MB.
+
+## Supabase: batasan
+
+Apa yang diukur untuk Supabase adalah **komponen yang diperlukan skenario**, bukan instalasi self-host penuh:
+
+- Compose minimal: db + GoTrue + PostgREST. Tanpa Envoy (gateway di stack resmi), Realtime, Studio, Storage, Supavisor.
+  Tanpa gateway, latensi Supabase tampak **lebih baik** daripada instalasi penuh karena satu hop proxy hilang.
+- Sebaliknya, trafik ke container lewat port yang dipublikasikan Docker (docker-proxy/NAT), sedangkan KancilBase dan
+  PocketBase dipukul langsung lewat loopback host. Ini menambah overhead hanya pada Supabase. Kedua bias ini ada dan arahnya
+  berlawanan; besar masing-masing tidak diukur.
+- Tabel `items` dan RLS dibuat lewat SQL; aturan "hanya `authenticated`" setara dengan aturan produk lain, tetapi cara
+  PostgREST mengevaluasi RLS per request bukan hal yang sama dengan rule engine KancilBase/PocketBase.
+- **Realtime tidak diukur**: Supabase Realtime memakai WebSocket (protokol Phoenix) dan butuh layanan Realtime (Elixir)
+  yang tidak ada di compose minimal; penggerak melaporkan "tidak diukur". Menambahkannya butuh klien WebSocket dan layanan itu.
+- Hanya 1 run; belum ada angka Supabase di mesin lokal yang sama dengan run 3-kali KancilBase/PocketBase.
 
 ## Menjalankan ulang
 
 ```bash
 PG_ADMIN_URL='postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable' \
-  OUT=bench/compare/results bench/compare/run.sh kancilbase pocketbase     # + supabase bila ada Docker
+  OUT=bench/compare/results bench/compare/run.sh kancilbase pocketbase     # + supabase bila ada Docker (compose Supabase dinyalakan setelah dua produk lain)
 ```
 
 Atau workflow GitHub **Benchmark pembanding** (`workflow_dispatch`). Rincian dan variabel di

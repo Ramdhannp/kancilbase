@@ -44,6 +44,7 @@ const groups: Group[] = [
       { path: 'reference/plugin-midtrans', en: 'Midtrans plugin', id: 'Plugin Midtrans' },
       { path: 'reference/plugin-xendit', en: 'Xendit plugin', id: 'Plugin Xendit' },
       { path: 'reference/plugin-otp-whatsapp', en: 'WhatsApp OTP plugin', id: 'Plugin OTP WhatsApp' },
+      { path: 'reference/benchmarks', en: 'Benchmarks vs PocketBase and Supabase', id: 'Benchmark vs PocketBase dan Supabase' },
     ],
   },
 ]

@@ -32,7 +32,8 @@ tertanam di binary kancil), `psql`, `curl`, dan sebuah Postgres yang **boleh dip
 PG_ADMIN_URL='postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable' \
   OUT=bench/compare/results bench/compare/run.sh kancilbase pocketbase
 
-# Supabase (butuh Docker): compose minimal db + auth + rest, lalu target supabase
+# Supabase (butuh Docker). Nyalakan SETELAH dua produk di atas selesai dan matikan Postgres lain yang berjalan,
+# supaya CPU dan hitungan memori proses tidak tercampur.
 docker compose --env-file bench/compare/versions.env -f bench/compare/docker/supabase/compose.yml up -d --wait
 bench/compare/run.sh supabase
 docker compose -f bench/compare/docker/supabase/compose.yml down -v
@@ -41,7 +42,7 @@ docker compose -f bench/compare/docker/supabase/compose.yml down -v
 Hasil: `OUT/<produk>-<run>.json` dan `OUT/tables.md` (tabel Markdown dari semua berkas di `OUT`). Variabel lain (`RUNS`,
 `KANCIL_BIN`, `PB_BIN`, `EXTRA` untuk percobaan cepat) dijelaskan di kepala `run.sh`. Percobaan cepat
 (`EXTRA='-dur 2s -seq 30'`) JANGAN dicatat sebagai hasil. Di GitHub: workflow **Benchmark pembanding**
-(`workflow_dispatch`) menjalankan semuanya di runner dan mengunggah hasilnya sebagai artefak.
+menjalankan ketiga produk berurutan di runner dan mengunggah hasilnya sebagai artefak: manual (`workflow_dispatch`, 3 run) dan pada PR yang menyentuh skrip ini (1 run, hanya untuk membuktikan skrip jalan).
 
 Versi yang dibandingkan dikunci di [`versions.env`](versions.env). PocketBase dibangun dari sumber
 ([`pocketbase/`](pocketbase), modul Go terpisah dengan versi dikunci di `go.mod`/`go.sum`, flag `-X Version` seperti
@@ -56,4 +57,5 @@ rilis resmi). Mode Docker PocketBase ([`docker/pocketbase`](docker/pocketbase)) 
 | `pocketbase/` | `main.go` + `go.mod` untuk membangun PocketBase dari sumber. |
 | `docker/pocketbase/` | Dockerfile + compose PocketBase (binary rilis resmi). |
 | `docker/supabase/` | Compose Supabase minimal: db + GoTrue + PostgREST, konfigurasi disalin dari compose resmi. |
-| `results/` | Data mentah run yang dilaporkan di `COMPARE.md`. |
+| `results/` | Data mentah 3 run lokal (KancilBase, PocketBase) yang dilaporkan di `COMPARE.md`. |
+| `results-actions/` | Data mentah 1 run di runner GitHub Actions (ketiga produk). |

@@ -312,7 +312,7 @@ func collectMachine() Machine {
 	}
 	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
 		var kb int
-		fmt.Sscanf(string(b), "MemTotal: %d kB", &kb)
+		_, _ = fmt.Sscanf(string(b), "MemTotal: %d kB", &kb)
 		m.RAMMB = kb / 1024
 	}
 	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {

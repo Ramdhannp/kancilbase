@@ -57,7 +57,7 @@ func kbField(path, key string) float64 {
 	for _, l := range strings.Split(string(b), "\n") {
 		if strings.HasPrefix(l, key) {
 			var kb float64
-			fmt.Sscanf(strings.TrimSpace(l[len(key):]), "%f", &kb)
+			_, _ = fmt.Sscanf(strings.TrimSpace(l[len(key):]), "%f", &kb)
 			return kb
 		}
 	}

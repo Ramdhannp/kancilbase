@@ -243,7 +243,7 @@ Opsi untuk maintainer (tidak dikerjakan di sini):
 
 ## Multi-instance (P3-D3)
 
-Skenario: [`docs/multi-instance.md`](../docs/multi-instance.md); kode: `deploy/multi/` (compose: Postgres + server S3 (adobe/s3mock) + 2 instance +
+Skenario: [`site/id/production/multi-instance.md`](../site/id/production/multi-instance.md); kode: `deploy/multi/` (compose: Postgres + server S3 (adobe/s3mock) + 2 instance +
 nginx; driver Go `deploy/multi/e2e`). Dijalankan di CI oleh workflow **Multi-instance** (nightly, manual, dan PR yang
 menyentuh `deploy/multi/**`).
 
@@ -284,4 +284,4 @@ melaporkan "Tidak ada migrasi baru").
 
 Catatan: cron dijalankan tiap menit; skenario menunggu dua jadwal berbeda (±108 detik) dan memeriksa tabel penanda
 `mi_ticks`: tiap jadwal tepat satu baris. Rate limit login terbukti per instance (A membalas 429 setelah 5 percobaan
-gagal; B tetap melayani identitas yang sama), didokumentasikan di `docs/multi-instance.md`.
+gagal; B tetap melayani identitas yang sama), didokumentasikan di `site/id/production/multi-instance.md`.

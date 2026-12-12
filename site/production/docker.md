@@ -1,4 +1,4 @@
-# KancilBase with Docker
+# Docker and deployment
 
 ## Development: `docker compose up`
 
@@ -56,6 +56,75 @@ Run it against an external Postgres 14+:
 docker run -e DATABASE_URL=postgres://user:pass@host:5432/db -e KANCIL_ENV=production -p 8090:8090 my-project
 ```
 
+### Facts about the image
+
+- **A non-root user** (`kancil`, uid 1000). The folders this process must be able to write:
+  `KANCIL_STORAGE_DIR` when using the `local` driver (mount a persistent volume writable by uid
+  1000) and the migrations folder in dev mode.
+- **The default command** is `kancil serve` (`ENTRYPOINT ["kancil"]`), so arguments such as
+  `migrate up` or `superuser create …` go straight to the binary as in the examples above.
+- **Default variables**: `KANCIL_HTTP=:8090`, `KANCIL_MIGRATIONS_DIR=/app/migrations`,
+  `KANCIL_HOOKS_DIR=/app/kb_hooks`. **`KANCIL_ENV` is not set**, so without `-e KANCIL_ENV=production`
+  the server runs as `dev`.
+- **A healthcheck** against `/api/health` (liveness) every 10 seconds. For orchestrators use
+  `/api/health?ready=1` as readiness ([Observability](/production/observability)).
+- **A clean shutdown**: `SIGTERM`/`SIGINT` give running connections up to 10 seconds to finish. Set
+  `stop_grace_period` / `terminationGracePeriodSeconds` to ≥ 15 seconds.
+- **No TLS**: put a reverse proxy in front ([Reverse proxy](/production/proxy)).
+
+### A Compose example for production
+
+This example uses a managed Postgres (`DATABASE_URL` from an uncommitted `.env`), your project image,
+one migration step before the server, and a volume for files when using the `local` driver. This
+shape is not run automatically in this project's CI (what is tested automatically is the dev
+`docker-compose.yml` and `deploy/multi/`), so adapt it and test it in your environment.
+
+```yaml
+services:
+  migrate:
+    image: my-project:${TAG}
+    command: ["migrate", "up"]
+    env_file: .env            # DATABASE_URL, KANCIL_ENV=production, …
+  kancil:
+    image: my-project:${TAG}
+    env_file: .env
+    ports: ["127.0.0.1:8090:8090"]   # only the proxy on the host can reach it
+    volumes:
+      - kb_storage:/app/kb_storage   # only for the `local` driver (the default KANCIL_STORAGE_DIR=./kb_storage in /app)
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+    stop_grace_period: 20s
+volumes:
+  kb_storage:
+```
+
+A new volume is usually owned by root while the process runs as uid 1000: make sure the volume is
+writable by uid 1000 (for example `chown 1000:1000` on the volume's contents, or use a bind mount to
+a folder owned by uid 1000) before uploading files.
+
+The contents of `.env` (not committed; see the [Environment reference](/production/env) for all of them):
+
+```bash
+DATABASE_URL=postgres://kancil:…@db.internal:5432/kancil?sslmode=require
+KANCIL_ENV=production
+KANCIL_PUBLIC_URL=https://api.example.com
+KANCIL_TRUSTED_PROXIES=172.16.0.0/12
+KANCIL_SETUP_TOKEN=…
+KANCIL_FILE_SECRET=…
+```
+
+### S3 file storage
+
+For several instances or large files, use the `s3` driver with any common S3 service (AWS S3,
+Cloudflare R2, and so on). Credentials come only from the environment; the rest is set in the admin
+UI (Settings → Storage) or the API ([Files and storage](/guide/files#storage-drivers)):
+
+```bash
+KANCIL_S3_ACCESS_KEY=…
+KANCIL_S3_SECRET_KEY=…
+```
+
 ### Securing the first superuser setup
 
 Until a superuser exists, anyone who opens the admin UI first can create one. In production choose
@@ -83,6 +152,9 @@ clashes if several instances run them at the same time):
 docker run --rm -e DATABASE_URL=postgres://user:pass@host:5432/db my-project migrate up
 ```
 
+The full flow, including destructive migrations and rollback: [Migrations on deploy](/production/migrations).
+The checklist before going live: [Security checklist](/production/security).
+
 ## Building the base image
 
 ```bash
@@ -93,4 +165,5 @@ Three stages: build the admin UI (Node 22), a static Go binary (`CGO_ENABLED=0`)
 runtime with CA certificates and a healthcheck against `/api/health` (liveness). For
 orchestrators, `GET /api/health?ready=1` is readiness (database, migrations, realtime) and
 `GET /api/metrics` serves Prometheus metrics, enabled only when `KANCIL_METRICS_TOKEN` is set; see
-[observability.md](https://github.com/Ramdhannp/kancilbase/blob/develop/docs/observability.md).
+[Observability](/production/observability). `--build-arg MINIMAL=1` builds without esbuild (`.ts`
+files in `kb_hooks/` are refused; smaller).

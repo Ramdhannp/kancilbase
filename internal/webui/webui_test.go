@@ -216,3 +216,23 @@ func TestAcceptsGzip(t *testing.T) {
 		}
 	}
 }
+
+// Audit #192: admin UI tidak boleh dibingkai situs lain, termasuk pada respons 404/405/503.
+func TestHandlerForbidsFraming(t *testing.T) {
+	for name, fsys := range map[string]fstest.MapFS{
+		"ada build":   {"index.html": {Data: []byte("halo")}, "assets/a.js": {Data: []byte("x")}},
+		"tanpa build": {".gitkeep": {}},
+	} {
+		h := handler(fsys)
+		for _, tc := range []struct{ method, path string }{{"GET", "/_/"}, {"GET", "/_/assets/a.js"}, {"GET", "/_/assets/hilang.js"}, {"POST", "/_/"}} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+			if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+				t.Errorf("%s %s %s: X-Frame-Options = %q", name, tc.method, tc.path, got)
+			}
+			if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors 'none'") {
+				t.Errorf("%s %s %s: CSP = %q", name, tc.method, tc.path, got)
+			}
+		}
+	}
+}

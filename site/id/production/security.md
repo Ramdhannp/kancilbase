@@ -12,8 +12,8 @@ batasan desain yang tidak bisa dihilangkan oleh konfigurasi.
   sertifikat valid, arahkan HTTP ke HTTPS, dan aktifkan HSTS di proxy.
 - [ ] **Header keamanan tambahan dipasang di proxy.** KancilBase mengirim `X-Content-Type-Options:
   nosniff` dan `Referrer-Policy: no-referrer` pada respons API, serta CSP `sandbox` untuk berkas.
-  HSTS, CSP untuk admin UI, dan `X-Frame-Options` tidak dikirim server; tambahkan di proxy dan uji
-  admin UI-mu.
+  Admin UI juga mengirim `X-Frame-Options: DENY` dan `frame-ancestors 'none'`. HSTS dan CSP penuh untuk
+  admin UI tidak dikirim server; tambahkan di proxy dan uji admin UI-mu.
 - [ ] **`KANCIL_TRUSTED_PROXIES`** berisi hanya CIDR proxy/load balancer yang benar-benar ada di jalur,
   dan proxy **menimpa** `X-Forwarded-For` ([Reverse proxy](/id/production/proxy)). Tanpa ini semua
   klien tampak satu alamat dan semua pembatas laju salah.
@@ -75,6 +75,7 @@ batasan desain yang tidak bisa dihilangkan oleh konfigurasi.
 ## Trade-off yang perlu kamu ketahui
 
 Beberapa batasan adalah keputusan desain yang diketahui, bukan kekeliruan konfigurasi.
+Tinjauan lengkap pra-rilis ada di [`docs/security-audit-v0.5.md`](https://github.com/Ramdhannp/kancilbase/blob/develop/docs/security-audit-v0.5.md).
 
 - **Refresh token disimpan di `localStorage`.** Admin UI menyimpan refresh token superuser di
   `localStorage`, dan `LocalStorageAuthStore` di JS SDK melakukan hal yang sama untuk pengguna aplikasi.

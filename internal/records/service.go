@@ -982,6 +982,9 @@ func (s *Service) update(ctx context.Context, c *schema.Collection, id string, b
 			}
 			values = v
 		}
+		if err := resetVerifiedOnEmailChange(ctx, tx, c, id, values); err != nil {
+			return err
+		}
 		var oldFiles map[string]string
 		if s.Files != nil {
 			o, err := fileColumns(ctx, tx, c, id, values)
@@ -1013,6 +1016,35 @@ func (s *Service) update(ctx context.Context, c *schema.Collection, id string, b
 	}
 	s.runAfter(ctx, c, HookUpdate, rec, original)
 	return rec, nil
+}
+
+// resetVerifiedOnEmailChange menurunkan `verified` bila email record auth diganti ke alamat lain:
+// status terverifikasi milik alamat lama tidak boleh menempel pada alamat yang belum dibuktikan
+// (rule `@request.auth.verified = true` bisa dilewati). Tidak berlaku untuk perubahan sistem
+// (konfirmasi verifikasi) dan bila body mengisi `verified` secara eksplisit (hanya superuser yang
+// boleh, lihat writable). Perbedaan huruf besar-kecil saja tidak dianggap penggantian.
+func resetVerifiedOnEmailChange(ctx context.Context, tx pgx.Tx, c *schema.Collection, id string, values map[string]any) error {
+	if c.Type != schema.TypeAuth || systemFrom(ctx) {
+		return nil
+	}
+	next, ok := values["email"].(string)
+	if !ok {
+		return nil
+	}
+	if _, explicit := values["verified"]; explicit {
+		return nil
+	}
+	var current string
+	if err := tx.QueryRow(ctx, `SELECT email FROM `+schema.Ident(c.Name)+` WHERE id = $1`, id).Scan(&current); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // dibiarkan jatuh ke ErrNotFound di UPDATE
+		}
+		return err
+	}
+	if !strings.EqualFold(strings.TrimSpace(current), strings.TrimSpace(next)) {
+		values["verified"] = false
+	}
+	return nil
 }
 
 func updateRow(ctx context.Context, tx pgx.Tx, c *schema.Collection, id string, values map[string]any, check Cond) (Record, error) {

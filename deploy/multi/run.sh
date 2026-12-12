@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Uji multi-instance end-to-end dengan Docker Compose (P3-D3): Postgres + MinIO + 2 instance + nginx.
+# Uji multi-instance end-to-end dengan Docker Compose (P3-D3): Postgres + server S3 + 2 instance + nginx.
 #
 #   deploy/multi/run.sh            # bangun image, naikkan stack, jalankan semua skenario, turunkan stack
 #   KEEP=1 deploy/multi/run.sh     # biarkan stack menyala setelah selesai (debug)
@@ -24,11 +24,11 @@ trap cleanup EXIT
 
 dc --profile tools down -v --remove-orphans >/dev/null 2>&1 || true
 dc build kancil-a
-# Postgres + MinIO dulu; instance dinaikkan SETELAH migrate bersamaan agar skenario itu murni dua proses migrate.
+# Postgres + server S3 dulu; instance dinaikkan SETELAH migrate bersamaan agar skenario itu murni dua proses migrate.
 dc up -d --wait postgres
-dc up -d minio
-for _ in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:9000/minio/health/live 2>/dev/null && break; sleep 1; done
-curl -fsS -o /dev/null http://127.0.0.1:9000/minio/health/live || { echo "MinIO tidak siap"; exit 1; }
+dc up -d s3
+for _ in $(seq 1 90); do curl -fsS -o /dev/null http://127.0.0.1:9090/ 2>/dev/null && break; sleep 1; done
+curl -fsS -o /dev/null http://127.0.0.1:9090/ || { echo "server S3 tidak siap"; exit 1; }
 
 # 1. migrate up bersamaan dari dua container: keduanya sukses, file proyek dijalankan tepat sekali.
 echo "== migrate up bersamaan"
@@ -50,11 +50,11 @@ cd "$root"
 set +e
 go run ./deploy/multi/e2e -a http://127.0.0.1:8091 -b http://127.0.0.1:8092 -lb http://127.0.0.1:8080 \
   -db 'postgres://kancil:kancil-multi@127.0.0.1:55432/kancil?sslmode=disable' \
-  -mock-listen 0.0.0.0:9999 -mock-host host.docker.internal -s3 -s3-admin 127.0.0.1:9000 -out "$out/e2e.md"
+  -mock-listen 0.0.0.0:9999 -mock-host host.docker.internal -s3 -s3-admin 127.0.0.1:9090 -s3-endpoint http://s3:9090 -out "$out/e2e.md"
 rc=$?
 set -e
 {
-  echo "## Uji multi-instance (2 instance + nginx + Postgres + MinIO)"
+  echo "## Uji multi-instance (2 instance + nginx + Postgres + S3)"
   echo
   echo "- $msg"
   echo

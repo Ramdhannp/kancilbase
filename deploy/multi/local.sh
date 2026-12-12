@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Uji multi-instance TANPA Docker: dua proses `kancil serve` (A, B) berbagi satu Postgres kosong dan folder proyek yang sama
-# (deploy/multi/project). Tanpa nginx dan MinIO, jadi skenario LB dan S3 dilewati; sisanya identik dengan CI (run.sh).
+# (deploy/multi/project). Tanpa nginx dan server S3, jadi skenario LB dan S3 dilewati; sisanya identik dengan CI (run.sh).
 #
 #   MULTI_DATABASE_URL='postgres://user:pass@localhost:5432/kbmulti?sslmode=disable' deploy/multi/local.sh ./kancil
 #

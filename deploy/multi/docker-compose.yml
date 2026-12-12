@@ -1,4 +1,4 @@
-# Uji multi-instance (P3-D3): Postgres + MinIO + dua instance KancilBase di belakang nginx (round-robin).
+# Uji multi-instance (P3-D3): Postgres + server S3 + dua instance KancilBase di belakang nginx (round-robin).
 # Dijalankan oleh deploy/multi/run.sh (CI: .github/workflows/multi-instance.yml). Hanya untuk uji, bukan contoh production:
 # kredensial di sini sengaja dummy.
 name: kancil-multi
@@ -32,7 +32,7 @@ x-kancil: &kancil
   depends_on:
     postgres:
       condition: service_healthy
-    minio:
+    s3:
       condition: service_started
 
 services:
@@ -50,16 +50,15 @@ services:
       timeout: 3s
       retries: 30
 
-  # Image MinIO dari quay.io (Docker Hub minio/minio sudah tidak tersedia). Bucket dibuat oleh driver uji (deploy/multi/e2e,
-  # minio-go) sebelum skenario berkas; kesiapan MinIO ditunggu run.sh lewat /minio/health/live.
-  minio:
-    image: quay.io/minio/minio:latest
-    command: ["server", "/data"]
+  # Server S3 untuk driver S3. Awalnya MinIO, tetapi image MinIO sudah tidak bisa diambil (Docker Hub minio/minio dihapus,
+  # quay.io/minio/minio menjawab 401), jadi dipakai adobe/s3mock (API S3, path-style, bucket dibuat otomatis, tanpa verifikasi
+  # tanda tangan). Yang diuji adalah driver S3 KancilBase lintas instance, bukan MinIO.
+  s3:
+    image: adobe/s3mock:latest
     environment:
-      MINIO_ROOT_USER: kancilminio
-      MINIO_ROOT_PASSWORD: kancilminio-secret
+      initialBuckets: kancil
     ports:
-      - "9000:9000"
+      - "9090:9090"
 
   # Sekali jalan, dipanggil dua kali bersamaan oleh run.sh: `docker compose run --rm migrate` (profil tools).
   migrate:

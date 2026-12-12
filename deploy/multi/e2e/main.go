@@ -1,5 +1,5 @@
 // Command e2e menjalankan skenario multi-instance KancilBase (P3-D3) terhadap dua instance sungguhan di belakang
-// load balancer, berbagi satu Postgres (dan, bila -s3, satu bucket MinIO).
+// load balancer, berbagi satu Postgres (dan, bila -s3, satu bucket S3).
 //
 // Instance A dan B dialamatkan langsung (-a, -b) untuk operasi yang harus terjadi di instance tertentu; -lb adalah alamat
 // load balancer (nginx round-robin di compose; boleh sama dengan -a untuk percobaan lokal tanpa Docker).
@@ -49,6 +49,7 @@ type cfg struct {
 	dbURL      string
 	s3         bool
 	s3Admin    string
+	s3Endpoint string
 	mockListen string
 	mockHost   string
 	skip       map[string]bool
@@ -79,8 +80,9 @@ func main() {
 	flag.StringVar(&c.b, "b", "http://127.0.0.1:8092", "alamat instance B")
 	flag.StringVar(&c.lb, "lb", "", "alamat load balancer (bawaan: sama dengan -a)")
 	flag.StringVar(&c.dbURL, "db", os.Getenv("MULTI_DATABASE_URL"), "DATABASE_URL Postgres bersama (untuk cron, setelan OAuth2 tiruan)")
-	flag.BoolVar(&c.s3, "s3", false, "uji juga driver S3 (butuh MinIO yang sudah dikonfigurasi di kedua instance)")
-	flag.StringVar(&c.s3Admin, "s3-admin", "127.0.0.1:9000", "alamat MinIO dari host uji (untuk membuat bucket) bila -s3")
+	flag.BoolVar(&c.s3, "s3", false, "uji juga driver S3 (butuh server S3 yang sudah dikonfigurasi di kedua instance)")
+	flag.StringVar(&c.s3Admin, "s3-admin", "127.0.0.1:9090", "alamat server S3 dari host uji (untuk memastikan bucket ada) bila -s3")
+	flag.StringVar(&c.s3Endpoint, "s3-endpoint", "http://s3:9090", "endpoint S3 yang dilihat instance (disimpan di setelan penyimpanan)")
 	flag.StringVar(&c.mockListen, "mock-listen", "127.0.0.1:9999", "alamat server OAuth2 tiruan")
 	flag.StringVar(&c.mockHost, "mock-host", "127.0.0.1", "host server OAuth2 tiruan yang terlihat dari instance (di Docker: host.docker.internal)")
 	flag.StringVar(&skip, "skip", "", "lewati skenario, dipisah koma: lb,session,rules,realtime,files,cron,oauth,ratelimit")
@@ -543,14 +545,14 @@ func (r *runner) files(ctx context.Context) (string, error) {
 	if r.c.s3 {
 		drivers = []string{"s3", "postgres"} // bergantian
 		if err := r.ensureBucket(ctx); err != nil {
-			return "", fmt.Errorf("buat bucket MinIO: %w", err)
+			return "", fmt.Errorf("buat bucket S3: %w", err)
 		}
 	}
 	var parts []string
 	for _, drv := range drivers {
 		patch := map[string]any{"driver": drv}
 		if drv == "s3" {
-			patch["s3"] = map[string]any{"endpoint": "http://minio:9000", "region": "us-east-1", "bucket": "kancil", "pathStyle": true}
+			patch["s3"] = map[string]any{"endpoint": r.c.s3Endpoint, "region": "us-east-1", "bucket": "kancil", "pathStyle": true}
 		}
 		if _, err := r.want(ctx, 200, "PATCH", r.c.a, "/api/admin/settings/storage", r.admin, patch); err != nil {
 			return "", err
@@ -603,7 +605,7 @@ func (r *runner) files(ctx context.Context) (string, error) {
 	return strings.Join(parts, "; "), nil
 }
 
-// ensureBucket membuat bucket "kancil" di MinIO lewat minio-go (kredensial sama dengan docker-compose.yml).
+// ensureBucket memastikan bucket "kancil" ada di server S3 lewat minio-go (klien S3 generik; s3mock mengabaikan kredensial).
 func (r *runner) ensureBucket(ctx context.Context) error {
 	cl, err := minio.New(r.c.s3Admin, &minio.Options{Creds: credentials.NewStaticV4("kancilminio", "kancilminio-secret", ""), Secure: false})
 	if err != nil {

@@ -2,7 +2,7 @@
 
 KancilBase tidak menyimpan state di proses: sesi, token, state OAuth2, outbox realtime, klaim cron, dan setelan ada di
 Postgres, sehingga beberapa instance bisa melayani database yang sama di belakang load balancer. Dua instance + nginx +
-Postgres + MinIO diuji otomatis oleh `deploy/multi/` (workflow **Multi-instance**: nightly, manual, dan PR yang menyentuh
+Postgres + server S3 (adobe/s3mock) diuji otomatis oleh `deploy/multi/` (workflow **Multi-instance**: nightly, manual, dan PR yang menyentuh
 berkas ujinya). Cara menjalankan lokal: `deploy/multi/run.sh` (Docker) atau `deploy/multi/local.sh <binary>` (dua proses,
 tanpa Docker; LB dan S3 dilewati).
 

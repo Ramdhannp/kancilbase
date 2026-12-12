@@ -1,6 +1,6 @@
 name: Multi-instance
 
-# Uji ujung ke ujung dua instance KancilBase di belakang nginx dengan Postgres dan MinIO bersama (P3-D3).
+# Uji ujung ke ujung dua instance KancilBase di belakang nginx dengan Postgres dan server S3 bersama (P3-D3).
 # Berat, jadi bukan di setiap PR: nightly, manual, dan PR yang menyentuh berkas ujinya sendiri.
 on:
   schedule:
@@ -24,7 +24,7 @@ env:
 
 jobs:
   multi:
-    name: 2 instance + nginx + Postgres + MinIO
+    name: 2 instance + nginx + Postgres + S3
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

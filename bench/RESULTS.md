@@ -97,7 +97,7 @@ Belum diukur; diisi oleh P3-D2 (#175).
 
 ## Multi-instance (P3-D3)
 
-Skenario: [`docs/multi-instance.md`](../docs/multi-instance.md); kode: `deploy/multi/` (compose: Postgres + MinIO + 2 instance +
+Skenario: [`docs/multi-instance.md`](../docs/multi-instance.md); kode: `deploy/multi/` (compose: Postgres + server S3 (adobe/s3mock) + 2 instance +
 nginx; driver Go `deploy/multi/e2e`). Dijalankan di CI oleh workflow **Multi-instance** (nightly, manual, dan PR yang
 menyentuh `deploy/multi/**`).
 
@@ -109,7 +109,7 @@ artefak `multi-instance` run CI pertama yang hijau (lihat PR P3-D3).
 ### Run lokal tanpa Docker (2026-12-12)
 
 `deploy/multi/local.sh`: dua proses `kancil serve` (A, B; production) berbagi satu Postgres 16.15 dan folder proyek yang
-sama, 4 core. Tanpa nginx dan MinIO: skenario load balancer dan S3 dilewati; sisanya identik dengan CI. `migrate up`
+sama, 4 core. Tanpa nginx dan server S3: skenario load balancer dan S3 dilewati; sisanya identik dengan CI. `migrate up`
 bersamaan dari dua proses: keduanya exit 0, `multi_probe` tercatat 1 kali, dijalankan oleh tepat 1 proses (proses lain
 melaporkan "Tidak ada migrasi baru").
 

@@ -93,7 +93,94 @@ yang sama. Satuan MB di seluruh dokumen ini DESIMAL (1 MB = 1.000.000 byte), sam
 
 ## Realtime (P3-D2)
 
-Belum diukur; diisi oleh P3-D2 (#175).
+Skenario dan cara menjalankan ulang: [`realtime/README.md`](realtime/README.md) (`make -C bench realtime`). Server: binary
+`scripts/build.sh` **tanpa UI tertanam** (tidak memengaruhi realtime), mode production, batas koneksi anonim dinaikkan ke 5.000.
+Data mentah: `results/2026-12-12-realtime-a9b3d8d.json`. Penggerak beban (1.000 klien SSE yang menguraikan JSON), server, dan
+Postgres berbagi 4 core yang sama, jadi latency dan CPU adalah batas atas.
+
+### Ringkasan terhadap target
+
+| Metrik | Hasil | Target | Status |
+|---|---|---|---|
+| RSS server dengan 1.000 koneksi SSE @ 50 event/detik (puncak, 5 menit) | 101,7 MB | < 150 MB | lulus |
+| Event hilang / duplikat (1.000 klien × 15.000 event) | 0 / 0 | 0 / 0 | lulus |
+| Overhead outbox pada throughput write | **22,5%** | ≤ 10% | **GAGAL** → issue #247 |
+
+Overhead outbox melewati ambang 10%, jadi sesuai risiko di PRD keputusan "outbox hanya untuk `delete`" harus dipertimbangkan.
+Penerapannya mengubah semantik replay `Last-Event-ID`, sehingga tidak dikerjakan di PR pengukuran ini; keputusan dan
+alternatif ada di issue #247. Latency event tidak punya target numerik di repo; dilaporkan sebagai angka dasar.
+
+| | |
+|---|---|
+| Commit | `a9b3d8d+dirty` |
+| Go | go1.25.0 |
+| Postgres | 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) |
+| CPU | Intel(R) Xeon(R) Processor @ 2.30GHz (4 core) |
+| RAM mesin | 16087 MB |
+| OS | linux/amd64, kernel Linux 6.18.44-fc-v1607 |
+| Waktu | 2026-12-12T01:59:17Z |
+
+#### Beban berkelanjutan: 1000 koneksi SSE anonim, 50 event/detik, 300 detik
+
+| | |
+|---|---|
+| Koneksi tersambung / gagal | 1000 / 0 (dalam 1.0 detik) |
+| Event dipublikasikan | 15000 (50.0/detik; POST gagal: 0; POST p50/p95 1.3 / 1.8 ms) |
+| Pengiriman diharapkan / diterima | 15000000 / 15000000 |
+| Event hilang / duplikat | 0 (klien terdampak: 0) / 0 |
+| Koneksi putus tak terduga | 0 map[] |
+| Latency event sampai klien p50 / p95 / p99 / maks | 4.6 / 7.0 / 13.5 / 165.4 ms |
+| RSS server sebelum koneksi / tersambung / puncak / akhir | 44.0 / 80.7 / 101.7 / 101.7 MB |
+| Heap Go in-use puncak | 55.9 MB |
+| CPU server rata-rata / puncak (% satu core) | 49% / 68% (154 sampel) |
+| RSS puncak vs target < 150 MB | 101.7 MB: lulus |
+
+#### Sapuan laju dengan 1000 subscriber (mencari batas fan-out; tiap langkah 15 detik)
+
+| Event/detik (target → tercapai) | POST gagal | diterima / diharapkan | hilang | duplikat | putus | latency p50 / p95 / p99 | RSS puncak | CPU rata-rata |
+|---|---|---|---|---|---|---|---|---|
+| 100 → 100 | 0 | 1500000 / 1500000 | 0 | 0 | 0 map[] | 3.9 / 5.9 / 10.4 ms | 100.3 MB | 51% |
+| 200 → 200 | 0 | 3000000 / 3000000 | 0 | 0 | 0 map[] | 4.9 / 13.2 / 19.7 ms | 100.6 MB | 95% |
+| 400 → 400 | 0 | 5914420 / 6000000 | 85580 | 0 | 290 map[slow:290] | 44.4 / 162.8 / 197.8 ms | 110.6 MB | 119% |
+
+#### Throughput write (16 penulis bersamaan, 20 detik per fase, 3 putaran bergantian)
+
+| Varian | median req/detik | semua putaran |
+|---|---|---|
+| tanpa outbox (emit dimatikan) | 3532 | 3516, 3532, 3751 |
+| dengan outbox, tanpa subscriber | 2737 | 2944, 2523, 2737 |
+| dengan outbox, 1000 subscriber | 1161 | 1144, 1161, 1275 |
+
+Overhead outbox (tanpa outbox → dengan outbox, tanpa subscriber): **22.5%** (**> 10%: terapkan keputusan PRD (outbox hanya untuk delete)**).
+
+Biaya subscriber (tanpa subscriber → 1000 subscriber, penulis closed-loop): **57.6%** throughput write. Pada laju jenuh ini subscriber yang tertinggal diputus server (`slow`, lihat kolom terakhir tabel di bawah); angka ini menunjukkan batas fan-out, bukan laju kerja normal (lihat sapuan laju di atas).
+
+| Varian | putaran | req/detik | p50 | p95 | error | RSS server | terkirim/diharapkan | putus `slow` |
+|---|---|---|---|---|---|---|---|---|
+| tanpa outbox (emit dimatikan) | 1 | 3516 | 4.4 ms | 5.9 ms | 0 | 30.4 MB | - | 0 |
+| dengan outbox, tanpa subscriber | 1 | 2944 | 5.3 ms | 6.8 ms | 0 | 33.1 MB | - | 0 |
+| dengan outbox, 1000 subscriber | 1 | 1144 | 13.2 ms | 22.5 ms | 0 | 101.5 MB | 5529422/22895000 | 994 |
+| tanpa outbox (emit dimatikan) | 2 | 3532 | 4.4 ms | 5.9 ms | 0 | 30.5 MB | - | 0 |
+| dengan outbox, tanpa subscriber | 2 | 2523 | 6.3 ms | 8.3 ms | 0 | 33.2 MB | - | 0 |
+| dengan outbox, 1000 subscriber | 2 | 1161 | 13.1 ms | 22.2 ms | 0 | 102.7 MB | 5184019/23236000 | 1000 |
+| tanpa outbox (emit dimatikan) | 3 | 3751 | 4.2 ms | 5.5 ms | 0 | 30.3 MB | - | 0 |
+| dengan outbox, tanpa subscriber | 3 | 2737 | 5.7 ms | 7.5 ms | 0 | 33.3 MB | - | 0 |
+| dengan outbox, 1000 subscriber | 3 | 1275 | 11.9 ms | 20.3 ms | 0 | 97.9 MB | 6397780/25513000 | 49 |
+
+### Catatan membaca angka
+
+- **Overhead outbox** = (tanpa outbox − dengan outbox) / tanpa outbox, median 3 putaran bergantian. "Tanpa outbox" memakai binary
+  yang `emit()`-nya dimatikan (`realtime/noutbox.patch`, hanya untuk pengukuran), jadi biayanya mencakup pembuatan snapshot,
+  INSERT `_realtime_outbox` (dua indeks), dan trigger NOTIFY. Beban sintetis (create kecil tanpa pekerjaan lain), jadi pada
+  write nyata persentasenya cenderung lebih kecil. Antar putaran ada noise (dengan outbox: 2.523–2.944 req/detik), tetapi
+  putaran terbaik dengan outbox tetap di bawah putaran terburuk tanpa outbox.
+- **Throughput write dengan 1.000 subscriber** (closed-loop, jenuh) turun ±58% dan server memutus subscriber yang tertinggal
+  (`slow`): angka itu menunjukkan batas fan-out, bukan laju kerja normal. Gunakan sapuan laju: 1.000 subscriber bersih sampai
+  200 event/detik; pada 400 event/detik 290 subscriber diputus `slow` dan 85.580 dari 6.000.000 pengiriman tidak sampai.
+- **Latency** diukur dari sesaat sebelum POST dikirim sampai klien selesai membaca event (termasuk commit write).
+- RSS "sebelum koneksi" (44 MB) sudah di atas RSS idle (±26 MB di bagian atas) karena satu kali `login` superuser: diukur terpisah,
+  RSS naik dari 25,1 MB (setelah start) menjadi 45,7 MB setelah satu login (hash password memakai memori sementara yang tidak
+  langsung dikembalikan ke OS). Pertambahan akibat 1.000 koneksi ±37 MB (±37 KB per koneksi); puncak 101,7 MB.
 
 ## Multi-instance (P3-D3)
 

@@ -1,0 +1,15 @@
+diff --git a/internal/records/realtime.go b/internal/records/realtime.go
+index 5930ace..52b84f2 100644
+--- a/internal/records/realtime.go
++++ b/internal/records/realtime.go
+@@ -31,6 +31,10 @@ func Snapshot(c *schema.Collection, rec Record) map[string]any {
+ // emit menulis event ke _realtime_outbox di transaksi perubahan record. Trigger di tabel itu
+ // mengirim NOTIFY kancil_events berisi id outbox, yang hanya terkirim bila transaksi COMMIT.
+ func emit(ctx context.Context, tx pgx.Tx, c *schema.Collection, action string, rec Record) error {
++	// BENCHMARK ONLY (bench/realtime/noutbox.patch): outbox dimatikan untuk mengukur overhead-nya.
++	if true {
++		return nil
++	}
+ 	_, err := tx.Exec(ctx,
+ 		`INSERT INTO _realtime_outbox (collection, record_id, action, data) VALUES ($1, $2, $3, $4)`,
+ 		c.Name, rec["id"], action, Snapshot(c, rec))

@@ -59,6 +59,8 @@ type config struct {
 	uploads     int
 	uploadMB    int
 	skip        string
+	scenario    string
+	rt          rtConfig
 }
 
 func main() {
@@ -75,8 +77,17 @@ func main() {
 	flag.DurationVar(&c.readDur, "read-duration", 15*time.Second, "lama tiap skenario throughput baca")
 	flag.IntVar(&c.uploads, "uploads", 20, "jumlah unggahan berulang (batas laju upload: 30/menit per pengguna)")
 	flag.IntVar(&c.uploadMB, "upload-mb", 5, "ukuran tiap berkas unggahan (MB)")
-	flag.StringVar(&c.skip, "skip", "", "lewati bagian, dipisah koma: idle,startup,list,read,upload")
+	flag.StringVar(&c.skip, "skip", "", "lewati bagian, dipisah koma. baseline: idle,startup,list,read,upload; realtime: write,load")
+	flag.StringVar(&c.scenario, "scenario", "baseline", "baseline (ukuran, startup, RAM idle, list, baca, unggah) atau realtime (P3-D2)")
+	registerRealtimeFlags(&c)
 	flag.Parse()
+	run := run
+	if c.scenario == "realtime" {
+		run = runRealtime
+	} else if c.scenario != "baseline" {
+		fmt.Fprintln(os.Stderr, "kancilbench: -scenario harus baseline atau realtime")
+		os.Exit(2)
+	}
 	if err := run(c); err != nil {
 		fmt.Fprintln(os.Stderr, "kancilbench:", err)
 		os.Exit(1)
@@ -293,7 +304,10 @@ func freePort() (int, error) {
 }
 
 // spawn menjalankan "kancil serve" dan mengembalikan tanpa menunggu siap.
-func (b *bench) spawn(env, label string) (*server, error) {
+func (b *bench) spawn(env, label string) (*server, error) { return b.spawnBin(b.bin, env, label) }
+
+// spawnBin seperti spawn dengan binary tertentu dan variabel lingkungan tambahan ("KEY=value").
+func (b *bench) spawnBin(bin, env, label string, extra ...string) (*server, error) {
 	port, err := freePort()
 	if err != nil {
 		return nil, err
@@ -305,7 +319,7 @@ func (b *bench) spawn(env, label string) (*server, error) {
 	}
 	dir := filepath.Join(b.work, "run")
 	_ = os.MkdirAll(dir, 0o755)
-	cmd := exec.Command(b.bin, "serve", "--http", "127.0.0.1:"+strconv.Itoa(port))
+	cmd := exec.Command(bin, "serve", "--http", "127.0.0.1:"+strconv.Itoa(port))
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"DATABASE_URL="+b.c.databaseURL,
@@ -315,6 +329,7 @@ func (b *bench) spawn(env, label string) (*server, error) {
 		"KANCIL_STORAGE_DIR="+filepath.Join(b.work, "storage"),
 		"KANCIL_PUBLIC_URL=http://127.0.0.1:"+strconv.Itoa(port),
 	)
+	cmd.Env = append(cmd.Env, extra...)
 	cmd.Stdout, cmd.Stderr = logf, logf
 	s := &server{cmd: cmd, base: "http://127.0.0.1:" + strconv.Itoa(port), done: make(chan struct{}), logf: logf}
 	s.started = time.Now()
@@ -366,7 +381,11 @@ func (s *server) stop() {
 }
 
 func (b *bench) start(ctx context.Context, env, label string) (*server, error) {
-	s, err := b.spawn(env, label)
+	return b.startBin(ctx, b.bin, env, label)
+}
+
+func (b *bench) startBin(ctx context.Context, bin, env, label string, extra ...string) (*server, error) {
+	s, err := b.spawnBin(bin, env, label, extra...)
 	if err != nil {
 		return nil, err
 	}

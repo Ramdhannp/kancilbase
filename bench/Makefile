@@ -20,7 +20,7 @@ ITEMS ?= 1000
 UPLOADS ?= 20
 OUT ?= $(ROOT)/bench/out
 
-.PHONY: all build ui run size clean
+.PHONY: all build ui run size clean realtime
 
 all: build run
 
@@ -41,3 +41,25 @@ size:
 
 clean:
 	rm -rf $(OUT)
+
+# Uji beban realtime (P3-D2). NOUTBOX=0 melewatkan pengukuran overhead outbox (tanpa binary tambahan).
+RT_DURATION ?= 5m
+RT_SUBSCRIBERS ?= 1000
+RT_RATE ?= 50
+NOUTBOX ?= 1
+RT_TMP ?= $(OUT)/rt-bin
+
+realtime:
+	@test -n "$(BENCH_DATABASE_URL)" || { echo "Isi BENCH_DATABASE_URL dengan Postgres KOSONG milik benchmark (isinya dihapus)."; exit 2; }
+	mkdir -p $(RT_TMP)
+	cd $(ROOT) && OUT=$(RT_TMP)/kancil scripts/build.sh
+	@if [ "$(NOUTBOX)" = "1" ]; then \
+		rm -rf $(RT_TMP)/src && git -C $(ROOT) worktree add --detach $(RT_TMP)/src HEAD >/dev/null && \
+		cp -r $(ROOT)/internal/webui/dist/. $(RT_TMP)/src/internal/webui/dist/ 2>/dev/null; \
+		cd $(RT_TMP)/src && git apply $(ROOT)/bench/realtime/noutbox.patch && OUT=$(RT_TMP)/kancil-noutbox scripts/build.sh; \
+		rc=$$?; git -C $(ROOT) worktree remove --force $(RT_TMP)/src; exit $$rc; \
+	fi
+	cd $(ROOT) && go run ./bench/cmd/kancilbench -scenario realtime -binary $(RT_TMP)/kancil \
+		$(if $(filter 1,$(NOUTBOX)),-binary-noutbox $(RT_TMP)/kancil-noutbox,) \
+		-database-url '$(BENCH_DATABASE_URL)' -reset -out $(OUT) \
+		-rt-duration $(RT_DURATION) -rt-subscribers $(RT_SUBSCRIBERS) -rt-rate $(RT_RATE) $(ARGS)

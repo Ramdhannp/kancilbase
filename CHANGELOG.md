@@ -15,6 +15,9 @@ backend, admin UI tersambung ke API, benchmark, JS SDK, situs dokumentasi, dan p
 
 ### Ditambahkan
 
+#### Benchmark pembanding (P3-F6)
+- `bench/compare/` + `bench/cmd/comparebench`: benchmark pembanding KancilBase vs PocketBase vs Supabase (list, create, login, realtime ringan, memori) yang bisa direproduksi, workflow manual `bench-compare.yml`, dan hasil apa adanya di `bench/COMPARE.md` (KancilBase dan PocketBase terukur; Supabase belum terukur, skrip dan compose siap).
+
 #### Cakupan v0.1: inti backend
 - CLI `kancil`: `serve`, `dev`, `migrate` (`up`, `down`, `status`, `snapshot`), `superuser create`, `version`, dengan bantuan `--help` per perintah.
 - `kancil dev` menyalakan Postgres 16 lokal otomatis (diunduh sekali ke `~/.kancilbase`, data proyek di `kb_data`) bila `DATABASE_URL` kosong, menerapkan migrasi tertunda, dan mencetak alamat admin UI dan API.

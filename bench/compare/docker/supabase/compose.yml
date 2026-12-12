@@ -1,0 +1,72 @@
+# Supabase self-host MINIMAL untuk benchmark: hanya db + auth (GoTrue) + rest (PostgREST), dengan konfigurasi
+# yang disalin dari docker-compose.yml resmi supabase/supabase. TIDAK ada Envoy/Kong (gateway), Realtime,
+# Studio, Storage, Supavisor, dll. Konsekuensinya ada di bench/COMPARE.md (hasil Supabase tanpa overhead gateway,
+# dan realtime tidak diukur). Kunci di bawah hanya untuk benchmark lokal; jangan dipakai di tempat lain.
+#
+#   docker compose --env-file bench/compare/versions.env -f bench/compare/docker/supabase/compose.yml up -d --wait
+# Port di host: db 54322, auth 9999, rest 3000.
+name: kb-compare-supabase
+services:
+  db:
+    image: ${SUPABASE_DB_IMAGE:-supabase/postgres:17.6.1.136}
+    ports: ["127.0.0.1:54322:5432"]
+    volumes:
+      - ./roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:Z
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: 5432
+      POSTGRES_PORT: 5432
+      PGPASSWORD: bench-postgres-password
+      POSTGRES_PASSWORD: bench-postgres-password
+      PGDATABASE: postgres
+      POSTGRES_DB: postgres
+      JWT_EXP: 3600
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf", "-c", "log_min_messages=fatal"]
+
+  auth:
+    image: ${SUPABASE_AUTH_IMAGE:-supabase/gotrue:v2.199.0}
+    ports: ["127.0.0.1:9999:9999"]
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: http://localhost:9999
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:bench-postgres-password@db:5432/postgres
+      GOTRUE_DB_MAX_POOL_SIZE: 10
+      GOTRUE_DB_MAX_IDLE_POOL_SIZE: 10
+      GOTRUE_SITE_URL: http://localhost:3000
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_JWT_SECRET: bench-super-secret-jwt-token-with-at-least-32-characters
+      GOTRUE_JWT_ISSUER: http://localhost:9999
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+
+  rest:
+    image: ${SUPABASE_REST_IMAGE:-postgrest/postgrest:v14.18}
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      PGRST_DB_URI: postgres://authenticator:bench-postgres-password@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_MAX_ROWS: 1000
+      PGRST_DB_EXTRA_SEARCH_PATH: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: bench-super-secret-jwt-token-with-at-least-32-characters
+    command: ["postgrest"]

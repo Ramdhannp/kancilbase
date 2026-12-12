@@ -3,6 +3,8 @@
 Skrip yang bisa direproduksi untuk mengukur metrik teknis PRD 1.3. Hasil terbaru dan interpretasinya ada di
 [`RESULTS.md`](RESULTS.md).
 
+Perbandingan dengan PocketBase dan Supabase (skrip terpisah di [`compare/`](compare/README.md)): [`COMPARE.md`](COMPARE.md).
+
 ## Menjalankan
 
 Butuh Go, Node 22 (untuk membangun UI yang tertanam di binary), dan Postgres 14+ yang **kosong** dan khusus

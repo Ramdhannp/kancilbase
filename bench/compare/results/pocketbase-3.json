@@ -1,0 +1,111 @@
+{
+  "target": "pocketbase",
+  "label": "PocketBase pocketbase version v0.40.6",
+  "time": "2026-12-12T06:58:23Z",
+  "machine": {
+    "CPU": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "OS": "linux/amd64",
+    "Kernel": "6.18.44-fc-v1607",
+    "Go": "go1.25.0",
+    "Cores": 4,
+    "RAMMB": 16087
+  },
+  "seed_records": 1000,
+  "params": "seq=300 conc=32 dur=10s auth=100×/conc 4 rt=50 subs, 100 events @ 20/s, warmup=100",
+  "results": [
+    {
+      "name": "list",
+      "sequential": {
+        "n": 300,
+        "errors": 0,
+        "p50_ms": 0.93,
+        "p95_ms": 1.74,
+        "p99_ms": 2.19,
+        "max_ms": 3.13
+      },
+      "concurrent": {
+        "connections": 32,
+        "seconds": 10.01,
+        "requests": 24889,
+        "errors": 0,
+        "rps": 2487.6,
+        "p50_ms": 11.13,
+        "p95_ms": 29.62,
+        "p99_ms": 42.32
+      },
+      "notes": "GET 30 record (halaman pertama, perPage/limit=30), terotentikasi",
+      "scenario_seconds": 10.344627344
+    },
+    {
+      "name": "create",
+      "sequential": {
+        "n": 300,
+        "errors": 0,
+        "p50_ms": 0.92,
+        "p95_ms": 1.5,
+        "p99_ms": 2.09,
+        "max_ms": 2.42
+      },
+      "concurrent": {
+        "connections": 32,
+        "seconds": 10.01,
+        "requests": 29933,
+        "errors": 0,
+        "rps": 2991.3,
+        "p50_ms": 8.28,
+        "p95_ms": 27.49,
+        "p99_ms": 41.24
+      },
+      "notes": "POST 1 record (4 field), terotentikasi, respons memuat record",
+      "scenario_seconds": 10.325228258
+    },
+    {
+      "name": "auth",
+      "sequential": {
+        "n": 100,
+        "errors": 0,
+        "p50_ms": 67.88,
+        "p95_ms": 74.1,
+        "p99_ms": 74.62,
+        "max_ms": 75.51
+      },
+      "concurrent": {
+        "connections": 4,
+        "seconds": 10.06,
+        "requests": 602,
+        "errors": 0,
+        "rps": 59.9,
+        "p50_ms": 66.71,
+        "p95_ms": 71.77,
+        "p99_ms": 76.6
+      },
+      "notes": "login email+password (hash password: lihat catatan metodologi)",
+      "scenario_seconds": 18.1534422
+    },
+    {
+      "name": "realtime",
+      "realtime": {
+        "subscribers": 50,
+        "published": 100,
+        "expected_deliveries": 5000,
+        "delivered": 5000,
+        "missing": 0,
+        "p50_ms": 3.97,
+        "p95_ms": 7.5,
+        "p99_ms": 9.04,
+        "max_ms": 10.97,
+        "writes_per_sec": 20
+      },
+      "notes": "50 pelanggan SSE pada koleksi items; 100 record ditulis 20/dtk; latensi = terima − kirim"
+    }
+  ],
+  "processes": [
+    {
+      "name": "pocketbase",
+      "processes": 1,
+      "rss_mb_before": 32.1,
+      "rss_mb_after": 106.4,
+      "pss_mb_after": 106.4
+    }
+  ]
+}

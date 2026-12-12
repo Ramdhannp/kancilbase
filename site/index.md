@@ -7,21 +7,25 @@ hero:
   tagline: One static Go binary, an embedded admin UI, and PostgreSQL as the only dependency.
   actions:
     - theme: brand
-      text: View on GitHub
-      link: https://github.com/Ramdhannp/kancilbase
+      text: Quickstart
+      link: /guide/quickstart
     - theme: alt
-      text: Dokumentasi Bahasa Indonesia
-      link: /id/
+      text: Docker and deployment
+      link: /production/docker
+    - theme: alt
+      text: GitHub
+      link: https://github.com/Ramdhannp/kancilbase
 features:
   - title: Collections and access rules
     details: Typed collections, REST CRUD with filter, sort, expand and fields, and per-operation rules compiled to parameterised SQL.
+    link: /guide/collections
+    linkText: Collections and fields
   - title: Auth, files, realtime
     details: Email/password and OAuth2, local, PostgreSQL and S3-compatible file storage, and Server-Sent Events with replay.
+    link: /guide/auth
+    linkText: Auth
   - title: Extensible
     details: JS hooks in kb_hooks/, compiled-in Go plugins, and the kancilbase JavaScript SDK.
+    link: /guide/hooks
+    linkText: JS hooks
 ---
-
-::: info Work in progress
-The English guides are being written as part of plan 3 phase F. The Indonesian
-documentation under [/id/](/id/) is available now.
-:::

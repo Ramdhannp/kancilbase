@@ -388,6 +388,6 @@ dimulai lewat `Registry.Load`:
 
 ## Batas saat ini
 
-- Belum ada plugin bawaan (`builtinPlugins()` kosong) dan belum ada endpoint admin untuk
-  "Jalankan sekarang" job plugin.
+- Plugin bawaan: Midtrans, Xendit, dan OTP WhatsApp (`builtinPlugins()`). Belum ada endpoint admin untuk
+  "Jalankan sekarang" job plugin (endpoint `POST /api/admin/hooks/cron/{name}/run` hanya untuk job JS).
 - Jadwal selalu UTC dan resolusi satu menit; job yang terlewat saat semua instance mati tidak dikejar.

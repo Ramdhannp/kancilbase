@@ -5,33 +5,56 @@ import { defineConfig, type DefaultTheme } from 'vitepress'
 // untuk pratinjau lokal di akar, jalankan dengan SITE_BASE=/.
 const base = process.env.SITE_BASE ?? '/kancilbase/'
 
-const sidebarId = (): DefaultTheme.Sidebar => [
+// Satu daftar halaman untuk kedua bahasa: path sama persis, hanya judul yang berbeda. Memakai satu
+// sumber menjaga struktur EN dan ID tidak menyimpang (pemeriksa terjemahan di CI melengkapinya).
+type Page = { path: string; en: string; id: string }
+type Group = { en: string; id: string; pages: Page[] }
+
+const groups: Group[] = [
   {
-    text: 'Produksi',
-    items: [{ text: 'Docker dan deploy', link: '/id/production/docker' }],
-  },
-  {
-    text: 'Realtime',
-    items: [
-      { text: 'Realtime lewat SSE', link: '/id/reference/realtime-sse' },
-      { text: 'Skema outbox realtime', link: '/id/reference/realtime-schema' },
+    en: 'Guides',
+    id: 'Panduan',
+    pages: [
+      { path: 'guide/quickstart', en: 'Quickstart', id: 'Quickstart' },
+      { path: 'guide/collections', en: 'Collections and fields', id: 'Collections dan field' },
+      { path: 'guide/rules', en: 'Access rules', id: 'Access rules' },
+      { path: 'guide/auth', en: 'Auth', id: 'Auth' },
+      { path: 'guide/files', en: 'Files and storage', id: 'Berkas dan storage' },
+      { path: 'guide/hooks', en: 'JS hooks', id: 'JS hooks' },
+      { path: 'guide/realtime', en: 'Realtime', id: 'Realtime' },
+      { path: 'guide/plugins', en: 'Plugins', id: 'Plugin' },
+      { path: 'guide/sdk', en: 'JS SDK', id: 'JS SDK' },
+      { path: 'guide/cli', en: 'CLI reference', id: 'CLI reference' },
     ],
   },
   {
-    text: 'Plugin',
-    items: [
-      { text: 'Menulis plugin Go', link: '/id/reference/plugin-authoring' },
-      { text: 'Hook plugin', link: '/id/reference/plugin-hooks' },
-      { text: 'Skema _plugins', link: '/id/reference/plugins-schema' },
-      { text: 'Plugin Midtrans', link: '/id/reference/plugin-midtrans' },
-      { text: 'Plugin Xendit', link: '/id/reference/plugin-xendit' },
-      { text: 'Plugin OTP WhatsApp', link: '/id/reference/plugin-otp-whatsapp' },
+    en: 'Production',
+    id: 'Produksi',
+    pages: [{ path: 'production/docker', en: 'Docker and deployment', id: 'Docker dan deploy' }],
+  },
+  {
+    en: 'Reference',
+    id: 'Referensi',
+    pages: [
+      { path: 'reference/realtime-sse', en: 'Realtime SSE channel', id: 'Kanal realtime SSE' },
+      { path: 'reference/realtime-schema', en: 'Realtime outbox schema', id: 'Skema outbox realtime' },
+      { path: 'reference/plugin-authoring', en: 'Writing Go plugins', id: 'Menulis plugin Go' },
+      { path: 'reference/plugin-hooks', en: 'Plugin hooks', id: 'Hook plugin' },
+      { path: 'reference/plugins-schema', en: '_plugins schema', id: 'Skema _plugins' },
+      { path: 'reference/plugin-midtrans', en: 'Midtrans plugin', id: 'Plugin Midtrans' },
+      { path: 'reference/plugin-xendit', en: 'Xendit plugin', id: 'Plugin Xendit' },
+      { path: 'reference/plugin-otp-whatsapp', en: 'WhatsApp OTP plugin', id: 'Plugin OTP WhatsApp' },
     ],
   },
 ]
 
-// Halaman EN menyusul di P3-F2 dan P3-F3; sampai itu sidebar EN kosong.
-const sidebarEn = (): DefaultTheme.Sidebar => []
+function sidebar(lang: 'en' | 'id'): DefaultTheme.SidebarItem[] {
+  const prefix = lang === 'id' ? '/id' : ''
+  return groups.map((g) => ({
+    text: g[lang],
+    items: g.pages.map((p) => ({ text: p[lang], link: `${prefix}/${p.path}` })),
+  }))
+}
 
 export default defineConfig({
   title: 'KancilBase',
@@ -48,8 +71,12 @@ export default defineConfig({
       lang: 'en',
       description: 'The lightest open-source BaaS built on PostgreSQL.',
       themeConfig: {
-        nav: [{ text: 'Home', link: '/' }],
-        sidebar: sidebarEn(),
+        nav: [
+          { text: 'Guides', link: '/guide/quickstart' },
+          { text: 'Production', link: '/production/docker' },
+          { text: 'Reference', link: '/reference/realtime-sse' },
+        ],
+        sidebar: { '/': sidebar('en') },
         outline: { label: 'On this page' },
         docFooter: { prev: 'Previous page', next: 'Next page' },
         darkModeSwitchLabel: 'Appearance',
@@ -64,8 +91,12 @@ export default defineConfig({
       link: '/id/',
       description: 'BaaS open-source teringan di atas PostgreSQL.',
       themeConfig: {
-        nav: [{ text: 'Beranda', link: '/id/' }],
-        sidebar: { '/id/': sidebarId() },
+        nav: [
+          { text: 'Panduan', link: '/id/guide/quickstart' },
+          { text: 'Produksi', link: '/id/production/docker' },
+          { text: 'Referensi', link: '/id/reference/realtime-sse' },
+        ],
+        sidebar: { '/id/': sidebar('id') },
         outline: { label: 'Di halaman ini' },
         docFooter: { prev: 'Halaman sebelumnya', next: 'Halaman berikutnya' },
         darkModeSwitchLabel: 'Tampilan',

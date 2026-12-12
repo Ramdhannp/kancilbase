@@ -19,8 +19,10 @@ only dependency. No extra services to run.
 > The admin UI at `/_/` is connected to the real API: a fresh install shows the setup page, and
 > every change reaches the database.
 
-<!-- TODO(P3-F5): add the demo GIF here once examples/notes exists. -->
-<p align="center"><em>Demo GIF coming soon.</em></p>
+<p align="center">
+  <img src="docs/assets/notes-demo.gif" alt="Demo: kancil dev with the example migrations, then the notes app (sign up, own notes, file attachment, realtime across tabs)" width="720">
+  <br><em>From <code>kancil dev</code> to a running app: <a href="examples/notes">examples/notes</a> (SDK, owner rules, realtime, attachments).</em>
+</p>
 
 ## Features
 

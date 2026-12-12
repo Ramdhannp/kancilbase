@@ -19,8 +19,10 @@ sebagai satu-satunya dependensi. Tidak ada layanan tambahan yang harus dijalanka
 > Admin UI di `/_/` sudah tersambung ke API sungguhan: instalasi baru menampilkan halaman setup,
 > dan setiap perubahan sampai ke database.
 
-<!-- TODO(P3-F5): pasang GIF demo di sini setelah examples/notes tersedia. -->
-<p align="center"><em>GIF demo menyusul.</em></p>
+<p align="center">
+  <img src="docs/assets/notes-demo.gif" alt="Demo: kancil dev dengan migrasi contoh, lalu aplikasi catatan (daftar, catatan milik sendiri, lampiran berkas, realtime antartab)" width="720">
+  <br><em>Dari <code>kancil dev</code> sampai aplikasi berjalan: <a href="examples/notes">examples/notes</a> (SDK, rule pemilik, realtime, lampiran).</em>
+</p>
 
 ## Fitur
 

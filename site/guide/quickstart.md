@@ -40,8 +40,7 @@ applies pending migrations, and prints the server addresses:
   REST API   http://localhost:8090/api/
   Health     http://localhost:8090/api/health (ready: http://localhost:8090/api/health?ready=1)
 
-  No superuser yet. Open http://localhost:8090/_/ to create one,
-  or run: kancil superuser create --email admin@example.com
+  No superuser yet. Open http://localhost:8090/_/ to create one.
 ```
 
 (The banner is printed in Indonesian; the text above is translated.)

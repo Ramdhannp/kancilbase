@@ -54,6 +54,13 @@ func (s startupInfo) setupUnprotected() bool {
 	return s.NeedsSetup && s.Env == config.EnvProduction && !s.SetupToken
 }
 
+// cliSuperuserUsable: `kancil superuser create` hanya bisa dijalankan langsung bila pemakai
+// memegang DATABASE_URL. Pada Postgres tertanam milik `kancil dev` DSN-nya tidak dicetak (port
+// dan akses lokal itu urusan internal dev), jadi banner hanya menyarankan halaman setup di admin UI.
+func (s startupInfo) cliSuperuserUsable() bool {
+	return s.Postgres == ""
+}
+
 func printStartup(w io.Writer, s startupInfo) {
 	name := "KancilBase " + s.Version
 	if s.Version == "" || s.Version == "dev" {
@@ -73,6 +80,10 @@ func printStartup(w io.Writer, s startupInfo) {
 		fmt.Fprintln(w, "    Buat superuser lewat CLI sebelum instance ini bisa diakses dari jaringan:")
 		fmt.Fprintln(w, "      kancil superuser create --email admin@contoh.id")
 		fmt.Fprintf(w, "    atau setel %s (minimal %d karakter acak) agar halaman setup meminta token itu.\n", EnvSetupToken, MinSetupTokenLen)
+	case s.NeedsSetup && s.SetupToken && !s.cliSuperuserUsable():
+		fmt.Fprintf(w, "\n  Belum ada superuser. Buka %s/_/ dan isi token setup (%s) untuk membuatnya.\n", s.BaseURL, EnvSetupToken)
+	case s.NeedsSetup && !s.cliSuperuserUsable():
+		fmt.Fprintf(w, "\n  Belum ada superuser. Buka %s/_/ untuk membuatnya.\n", s.BaseURL)
 	case s.NeedsSetup && s.SetupToken:
 		fmt.Fprintf(w, "\n  Belum ada superuser. Buka %s/_/ dan isi token setup (%s),\n", s.BaseURL, EnvSetupToken)
 		fmt.Fprintln(w, "  atau jalankan: kancil superuser create --email admin@contoh.id")

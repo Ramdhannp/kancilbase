@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export function CopyButton({ text, label = "Salin", className }: { text: string; label?: string; className?: string }) {
+export function CopyButton({ text, label = "Salin", className, checkClass = "text-primary-soft" }: { text: string; label?: string; className?: string; checkClass?: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
 
   useEffect(() => {
@@ -29,7 +29,7 @@ export function CopyButton({ text, label = "Salin", className }: { text: string;
         className,
       )}
     >
-      {state === "copied" ? <Check className="size-3.5 text-primary-soft" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+      {state === "copied" ? <Check className={cn("size-3.5", checkClass)} aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
       <span aria-live="polite">{state === "copied" ? "Tersalin" : state === "failed" ? "Gagal menyalin" : label}</span>
     </button>
   );

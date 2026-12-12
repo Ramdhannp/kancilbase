@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -17,10 +18,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/auth"
+	"github.com/Ramdhannp/kancilbase/internal/clientip"
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/config"
+	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
+	"github.com/Ramdhannp/kancilbase/internal/housekeeping"
+	"github.com/Ramdhannp/kancilbase/internal/mailer"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
+	"github.com/Ramdhannp/kancilbase/internal/plugins"
 	"github.com/Ramdhannp/kancilbase/internal/realtime"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 	"github.com/Ramdhannp/kancilbase/internal/rules"
@@ -59,8 +65,22 @@ type Server struct {
 	startup   *collections.StartupReport
 	// PublicURL dipakai sebagai base URL di contoh API (kosong = dari host request).
 	PublicURL string
+	// TrustedProxies daftar proxy yang boleh menentukan alamat dan skema klien lewat X-Forwarded-For/-Proto
+	// (nil = tidak ada: alamat koneksi langsung). Dipakai semua pembatas laju, log, realtime, dan pembangun URL.
+	TrustedProxies *clientip.Resolver
+	// CORS kebijakan lintas-origin dari KANCIL_CORS_ORIGINS (nil = nonaktif, tanpa header CORS). Tidak berlaku
+	// untuk /api/admin/* dan /_/.
+	CORS *CORS
+	// RequestLog mencatat request penting (tulis ke collections/berkas/admin, login, OAuth, 5xx) ke _logs lewat
+	// antrean asinkron (nil = tidak mencatat). Jalankan RequestLog.Run di goroutine.
+	RequestLog *RequestLogger
+	// Housekeeping (opsional) menampung hasil putaran housekeeping untuk /api/metrics; berbagi
+	// penunjuk yang sama dengan housekeeping.Housekeeper.Stats (nil = metrik bernilai 0).
+	Housekeeping *housekeeping.Stats
 	// Hooks memegang registry JS hooks dari folder kb_hooks/ (nil = hooks tidak aktif).
 	Hooks *hooks.Store
+	// Plugins memegang endpoint milik plugin di /api/plugins/<plugin>/… (nil = tidak ada plugin).
+	Plugins *plugins.Registry
 	// HookTimeout batas waktu handler endpoint kustom (0 = hooks.DefaultTimeout).
 	HookTimeout time.Duration
 	// Realtime broker SSE (nil = /api/realtime tidak aktif). Buat dengan NewRealtimeBroker.
@@ -76,6 +96,39 @@ type Server struct {
 	// 5 menit), menahan percobaan massal dengan banyak email dari satu alamat.
 	IPLimiter   *auth.LoginLimiter
 	limiterOnce sync.Once
+	// Files layanan berkas (nil = POST /api/files dibalas 503).
+	Files *files.Service
+	// UploadLimiter pembatas laju upload per pengguna (nil = bawaan 30 per menit, per instance).
+	UploadLimiter     *auth.LoginLimiter
+	uploadLimiterOnce sync.Once
+	// Mailer pengirim email (nil = SMTP dengan SMTPCredentials). Setelan SMTP dibaca dari _settings.
+	Mailer mailer.Sender
+	// SMTPCredentials dari environment (KANCIL_SMTP_USERNAME/PASSWORD); tidak pernah dikirim ke klien.
+	SMTPCredentials mailer.Credentials
+	// MailLimiter dan MailIPLimiter pembatas permintaan email per alamat dan per IP (nil = bawaan:
+	// 3 dan 10 per 15 menit, per instance).
+	MailLimiter, MailIPLimiter *auth.LoginLimiter
+	mailLimiterOnce            sync.Once
+	mailWG                     sync.WaitGroup
+	// TestMailLimiter pembatas tombol "kirim email tes" (nil = 1 per 10 detik per IP).
+	TestMailLimiter *auth.LoginLimiter
+	testLimiterOnce sync.Once
+	// Version versi build yang ditampilkan di overview admin (kosong = "dev").
+	Version string
+	// StartedAt waktu server mulai (nol = saat pertama dibutuhkan).
+	StartedAt   time.Time
+	startedOnce sync.Once
+	// SetupToken (KANCIL_SETUP_TOKEN): bila diisi, POST /api/admin/setup wajib membawanya di header
+	// X-Kancil-Setup-Token (atau field setupToken di body). Kosong = setup terbuka selama belum
+	// ada superuser. Tidak pernah dikirim ke klien; GET /api/admin/setup hanya melaporkan apakah wajib.
+	SetupToken string
+	// MetricsToken mengaktifkan GET /api/metrics (format Prometheus) dan melindunginya dengan
+	// "Authorization: Bearer <token>". Kosong = metrik mati dan endpoint tidak ada (404).
+	MetricsToken   string
+	metricsOnce    sync.Once
+	mtr            *serverMetrics
+	metricsLimOnce sync.Once
+	metricsLim     *auth.LoginLimiter
 	// HTTPClient untuk memanggil provider OAuth2 (nil = klien bawaan, timeout 10 detik).
 	HTTPClient *http.Client
 }
@@ -136,10 +189,15 @@ func (s *Server) anonymous(r *http.Request) bool {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/health/ready", s.ready)
+	if s.metricsOn() {
+		mux.HandleFunc("GET "+MetricsPath, s.metricsHandler)
+	}
 	mux.HandleFunc("GET /api/realtime", s.realtimeStream)
 
 	admin := http.NewServeMux()
 	admin.HandleFunc("GET /api/admin/collections", s.listCollections)
+	admin.HandleFunc("GET /api/admin/registry", s.registry)
 	admin.HandleFunc("POST /api/admin/collections", s.createCollection)
 	admin.HandleFunc("GET /api/admin/collections/{id}", s.getCollection)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}", s.updateCollection)
@@ -150,11 +208,17 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /api/admin/collections/{id}/rules/history", s.ruleHistory)
 	admin.HandleFunc("GET /api/admin/rules/history", s.ruleAudit)
 	admin.HandleFunc("POST /api/admin/collections/{id}/rules/simulate", s.simulateAccess)
+	admin.HandleFunc("GET /api/admin/migrations", s.listMigrations)
 	admin.HandleFunc("GET /api/admin/migrations/preview", s.previewMigrations)
 	admin.HandleFunc("POST /api/admin/migrations/run", s.runMigrations)
 	admin.HandleFunc("GET /api/admin/settings/schema", s.getSchemaSettings)
 	admin.HandleFunc("GET /api/admin/settings/oauth2", s.getOAuthSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/oauth2", s.updateOAuthSettings)
+	admin.HandleFunc("GET /api/admin/settings/storage", s.getStorageSettings)
+	admin.HandleFunc("PATCH /api/admin/settings/storage", s.updateStorageSettings)
+	admin.HandleFunc("GET /api/admin/logs", s.listLogs)
+	admin.HandleFunc("GET /api/admin/settings/logs", s.getLogSettings)
+	admin.HandleFunc("PATCH /api/admin/settings/logs", s.updateLogSettings)
 	admin.HandleFunc("PATCH /api/admin/settings/schema", s.updateSchemaSettings)
 	admin.HandleFunc("GET /api/admin/migrations/lock", s.migrationLock)
 	admin.HandleFunc("POST /api/admin/migrations/snapshot", s.snapshotMigration)
@@ -165,21 +229,47 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /api/admin/collections/{id}/fields", s.addField)
 	admin.HandleFunc("PATCH /api/admin/collections/{id}/fields/{field}", s.updateField)
 	admin.HandleFunc("DELETE /api/admin/collections/{id}/fields/{field}", s.deleteField)
+	admin.HandleFunc("GET /api/admin/collections/{id}/fields/{field}/options", s.fieldOptions)
+	admin.HandleFunc("GET /api/admin/settings/email", s.getEmailSettings)
+	admin.HandleFunc("PATCH /api/admin/settings/email", s.updateEmailSettings)
+	admin.HandleFunc("POST /api/admin/settings/email/test", s.sendTestEmail)
+	admin.HandleFunc("PATCH /api/admin/me", s.updateMe)
+	admin.HandleFunc("GET /api/admin/superusers", s.listSuperusers)
+	admin.HandleFunc("POST /api/admin/superusers", s.createSuperuser)
+	admin.HandleFunc("DELETE /api/admin/superusers/{id}", s.deleteSuperuser)
+	admin.HandleFunc("GET /api/admin/sessions", s.adminListSessions)
+	admin.HandleFunc("DELETE /api/admin/sessions/{id}", s.adminRevokeSession)
+	admin.HandleFunc("GET /api/admin/files", s.adminListFiles)
+	admin.HandleFunc("GET /api/admin/overview", s.overview)
 	admin.HandleFunc("GET /api/admin/hooks", s.listHooks)
+	admin.HandleFunc("GET /api/admin/plugins", s.listPlugins)
+	admin.HandleFunc("PATCH /api/admin/plugins/{name}", s.updatePlugin)
+	admin.HandleFunc("GET /api/admin/plugins/logs/payments", s.paymentLogs)
+	admin.HandleFunc("GET /api/admin/plugins/logs/otp", s.otpLogs)
+	admin.HandleFunc("PATCH /api/admin/plugins/{name}/config", s.updatePluginConfig)
 	admin.HandleFunc("POST /api/admin/hooks/reload", s.reloadHooks)
 	admin.HandleFunc("GET /api/admin/hooks/logs", s.hookLogs)
 	admin.HandleFunc("GET /api/admin/hooks/cron/{name}/runs", s.cronRuns)
 	admin.HandleFunc("POST /api/admin/hooks/cron/{name}/run", s.runCronNow)
-	mux.Handle("/api/admin/", s.adminGuard(withConfirmation(admin)))
+	mux.Handle("/api/admin/", s.adminGuard(withConfirmation(withJSONFallback(admin))))
 	// Setup superuser pertama: terbuka tanpa sesi, hanya selama belum ada superuser.
 	mux.HandleFunc("GET /api/admin/setup", s.setupStatus)
 	mux.HandleFunc("POST /api/admin/setup", s.setupSuperuser)
 
 	s.registerCollectionRoutes(mux)
+	s.registerFileRoutes(mux)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-with-password", s.authWithPassword)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-refresh", s.authRefresh)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-logout", s.authLogout)
 	mux.HandleFunc("GET "+collectionPrefix+"/auth-methods", s.authMethods)
+	mux.HandleFunc("POST "+collectionPrefix+"/request-verification", s.requestVerification)
+	mux.HandleFunc("POST "+collectionPrefix+"/confirm-verification", s.confirmVerification)
+	mux.HandleFunc("POST "+collectionPrefix+"/request-password-reset", s.requestPasswordReset)
+	mux.HandleFunc("POST "+collectionPrefix+"/confirm-password-reset", s.confirmPasswordReset)
+	mux.HandleFunc("POST "+collectionPrefix+"/inspect-token", s.inspectToken)
+	mux.HandleFunc("GET "+collectionPrefix+"/sessions", s.listOwnSessions)
+	mux.HandleFunc("DELETE "+collectionPrefix+"/sessions", s.revokeOtherSessions)
+	mux.HandleFunc("DELETE "+collectionPrefix+"/sessions/{id}", s.revokeOwnSession)
 	mux.HandleFunc("GET "+collectionPrefix+"/auth-with-oauth2/{provider}", s.oauthStart)
 	mux.HandleFunc("POST "+collectionPrefix+"/auth-with-oauth2-code", s.oauthExchangeCode)
 	mux.HandleFunc("GET "+oauthCallbackPath, s.oauthCallback)
@@ -190,8 +280,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /_", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, webui.Prefix, http.StatusMovedPermanently)
 	})
-	mux.HandleFunc("/", s.customRoutes)
-	return withSecurityHeaders(withRequestID(withIdentityCache(mux)))
+	// Namespace plugin: bukan milik route kustom JS (prefix ini dicadangkan di hooks.ReservedPrefixes).
+	mux.HandleFunc("/api/plugins", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
+	})
+	mux.HandleFunc(plugins.PathPrefix, s.pluginRoutes)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { s.customRoutes(w, r, mux) })
+	chain := func(inner http.Handler) http.Handler {
+		return withSecurityHeaders(withRequestID(s.CORS.Middleware(s.TrustedProxies.Middleware(s.withRecover(withIdentityCache(s.requestLog(inner)))))))
+	}
+	if m := s.appMetrics(); m != nil {
+		return s.withMetrics(m, chain(recordRoute(mux)))
+	}
+	return chain(mux)
 }
 
 type requestIDKey struct{}
@@ -238,6 +339,24 @@ func (s *Server) adminGuard(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) version() string {
+	if s.Version == "" {
+		return "dev"
+	}
+	return s.Version
+}
+
+// env mode lingkungan server ("dev" bila tidak diketahui).
+func (s *Server) env() string {
+	if s.Config != nil && s.Config.Env != "" {
+		return s.Config.Env
+	}
+	if s.Collections != nil {
+		return s.Collections.Mode()
+	}
+	return "dev"
+}
+
 func (s *Server) logger() *slog.Logger {
 	if s.Logger != nil {
 		return s.Logger
@@ -246,6 +365,10 @@ func (s *Server) logger() *slog.Logger {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("ready") != "" && r.URL.Query().Get("ready") != "0" {
+		s.ready(w, r)
+		return
+	}
 	if err := s.Pool.Ping(r.Context()); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "Database tidak bisa dihubungi.", nil)
 		return
@@ -283,8 +406,10 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 	var ferrs records.FieldErrors
 	var needConfirm *collections.ConfirmationRequiredError
 	var needMigConfirm *migrate.ConfirmationRequired
+	var unlockConfirm *collections.UnlockConfirmationError
 	var locked *migrate.LockedError
 	var hookErr *records.HookError
+	var rate *records.RateLimitedError
 	switch {
 	case errors.As(err, &hookErr):
 		if hookErr.Status >= 500 || hookErr.Status < 400 {
@@ -310,6 +435,9 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		})
 	case errors.Is(err, migrate.ErrChecksumMismatch), errors.Is(err, migrate.ErrWouldFail):
 		writeError(w, http.StatusConflict, err.Error(), nil)
+	case errors.As(err, &rate):
+		w.Header().Set("Retry-After", strconv.Itoa(rate.RetryAfter))
+		writeError(w, http.StatusTooManyRequests, rate.Error(), map[string]any{"retryAfter": rate.RetryAfter})
 	case errors.As(err, &ferrs):
 		data := map[string]any{}
 		for k, msg := range ferrs {
@@ -317,7 +445,11 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		}
 		writeError(w, http.StatusBadRequest, "Data tidak valid: "+ferrs.Error(), data)
 	case errors.As(err, &verr):
-		writeError(w, http.StatusBadRequest, verr.Message, map[string]any{verr.Field: map[string]string{"message": verr.Message}})
+		detail := map[string]any{"message": verr.Message}
+		for k, v := range verr.Detail {
+			detail[k] = v
+		}
+		writeError(w, http.StatusBadRequest, verr.Message, map[string]any{verr.Field: detail})
 	case errors.As(err, &conflict):
 		writeError(w, http.StatusConflict, conflict.Message, nil)
 	case errors.Is(err, collections.ErrNotFound), errors.Is(err, collections.ErrFieldNotFound), errors.Is(err, records.ErrNotFound):
@@ -330,10 +462,16 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 			reason = s.identity(r).reason
 		}
 		writeUnauthorized(w, err.Error(), reason)
+	case errors.Is(err, errBodyTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, err.Error(), map[string]any{"maxBytes": maxBodyBytes})
 	case errors.Is(err, errRuleDenied):
 		writeError(w, http.StatusForbidden, err.Error(), nil)
-	case errors.Is(err, collections.ErrSchemaLocked), errors.Is(err, collections.ErrMigrationFilesDisabled):
-		writeError(w, http.StatusForbidden, err.Error(), nil)
+	case errors.As(err, &unlockConfirm):
+		writeError(w, http.StatusConflict, unlockConfirm.Error(), map[string]any{"code": "confirmation_required", "warnings": unlockConfirm.Warnings})
+	case errors.Is(err, collections.ErrSchemaLocked):
+		writeError(w, http.StatusForbidden, err.Error(), map[string]any{"code": "schema_locked"})
+	case errors.Is(err, collections.ErrMigrationFilesDisabled):
+		writeError(w, http.StatusForbidden, err.Error(), map[string]any{"code": "migration_files_disabled"})
 	default:
 		s.logger().Error("request gagal", "method", r.Method, "path", r.URL.Path, "err", err)
 		writeError(w, http.StatusInternalServerError, "Terjadi kesalahan di server.", nil)
@@ -342,9 +480,26 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 
 const maxBodyBytes = 1 << 20
 
+var (
+	errBodyTooLarge = errors.New("Body terlalu besar (maksimal 1 MB).")
+	errTrailingJSON = errors.New("body berisi lebih dari satu nilai JSON")
+)
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+	dec := json.NewDecoder(r.Body)
+	err := dec.Decode(dst)
+	if err == nil {
+		// Satu body = satu nilai JSON; sisa data setelahnya (mis. dua objek berurutan) ditolak.
+		if _, extra := dec.Token(); extra != io.EOF {
+			err = errTrailingJSON
+		}
+	}
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return errBodyTooLarge
+		}
 		return &schema.ValidationError{Field: "body", Message: "Body harus JSON yang valid."}
 	}
 	return nil

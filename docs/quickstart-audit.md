@@ -35,13 +35,28 @@ terbanyak dipakai membaca dan mengetik.
    `users = @public`), dan list publik tidak butuh token.
 4. **"Admin UI terbuka sendiri"** tidak sesuai (browser tidak dibuka otomatis). Diganti menjadi
    "Buka admin UI" dengan alamat yang dicetak saat start.
+5. **Admin UI memakai data tiruan.** Sebelumnya halaman dibangun di atas `ui/src/data/*` dan
+   `ui/src/lib/*` tiruan, jadi instalasi baru menampilkan login tiruan dan perubahan dari UI tidak
+   sampai ke database. Plan 3 Fase C menyambungkan semua halaman ke `/api/admin/*`,
+   `/api/collections/*`, `/api/files`, dan `/api/realtime`, menghapus modul tiruan, menambah
+   pemeriksaan bundle (`npm run check:nomock`), dan tes e2e Playwright terhadap binary nyata
+   (`ui/e2e/`, job `e2e` di workflow UI). Langkah 4–6 panduan kini bisa dilakukan dari UI.
 
 ## Temuan terbuka
 
-- **Admin UI masih memakai data tiruan.** Halaman (login, setup, collections, rules, migrasi,
-  hooks) dibangun frontend-first di atas `ui/src/lib/*` dan `ui/src/data/*` yang belum
-  memanggil API server. Akibatnya instalasi baru menampilkan halaman login tiruan, bukan halaman
-  setup, dan perubahan dari UI tidak sampai ke database. Langkah 4–6 panduan saat ini hanya
-  bisa dilakukan lewat API/CLI. Perlu task lanjutan: sambungkan lapisan data UI ke endpoint
-  `/api/admin/*` dan `/api/collections/*`.
-- `docker compose up` perlu diuji di mesin dengan Docker (build image tiga tahap + compose).
+- ~~`docker compose up` perlu diuji di mesin dengan Docker~~ — selesai di P3-G2 (lihat Pembaruan di bawah).
+
+## Pembaruan (P3-G4)
+
+- Temuan terbuka pertama di atas (admin UI memakai data tiruan) sudah tidak berlaku: lapisan data
+  UI tersambung ke `/api/admin/*` dan `/api/collections/*` (P3-C1 sampai P3-C18), dan bundle diperiksa
+  bebas data tiruan di CI.
+- Langkah 1–4 panduan kini diuji lewat admin UI tertanam oleh `scripts/quickstart-smoke.sh`
+  (job CI `Quickstart`, anggaran total < 5 menit di luar unduhan Postgres pertama). Panduan
+  EN dan ID memuat jalur admin UI di samping contoh curl.
+- Uji dengan 3 developer baru: formulir di [`quickstart-trial.md`](quickstart-trial.md), diisi maintainer.
+- `docker compose up` (Jalur A) diuji di CI oleh `scripts/compose-smoke.sh` (workflow `compose.yml`, P3-G2): build image,
+  `/api/health`, superuser lewat CLI di container, collection + record lewat API, `down -v`. Temuan yang diperbaiki:
+  folder `./migrations` milik uid selain 1000 (runner CI = 1001) membuat penulisan file migrasi gagal
+  "permission denied" (hanya dicatat di log, API tetap 200); compose kini menerima `KANCIL_UID`/`KANCIL_GID`.
+  Service `kancil` mendapat healthcheck readiness.

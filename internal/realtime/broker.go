@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +32,30 @@ const (
 	DefaultHeartbeat = 25 * time.Second
 	// DefaultBuffer event yang boleh antre per klien; klien yang lebih lambat diputus.
 	DefaultBuffer = 64
+	// DefaultAnonMax koneksi anonim (tanpa login) bersamaan per instance, dan DefaultAnonMaxPerIP per alamat.
+	// Koneksi anonim tidak punya identitas yang bisa dicabut, jadi tanpa batas satu sumber bisa menghabiskan
+	// goroutine, antrean, dan tulisan heartbeat ke _realtime_connections. Pengguna login dan superuser
+	// tidak dihitung.
+	DefaultAnonMax      = 1000
+	DefaultAnonMaxPerIP = 20
 )
+
+// ErrAnonLimit batas koneksi anonim terlampaui (→ HTTP 429).
+type ErrAnonLimit struct {
+	// PerIP true bila batas per alamat yang terlampaui, false bila batas total instance.
+	PerIP bool
+	Limit int
+}
+
+func (e *ErrAnonLimit) Error() string {
+	if e.PerIP {
+		return fmt.Sprintf("Terlalu banyak koneksi realtime tanpa login dari alamat ini (maksimal %d). Login, atau tutup koneksi yang tidak dipakai.", e.Limit)
+	}
+	return fmt.Sprintf("Server sedang penuh untuk koneksi realtime tanpa login (maksimal %d). Coba lagi nanti atau login.", e.Limit)
+}
+
+// anonymous: koneksi tanpa login (bukan superuser dan tanpa record auth).
+func (a Auth) anonymous() bool { return !a.Superuser && a.Record == nil }
 
 // Event satu baris _realtime_outbox.
 type Event struct {
@@ -94,6 +118,7 @@ type Client struct {
 	UserAgent   string
 	ConnectedAt time.Time
 
+	anon       bool // dihitung ke batas koneksi anonim
 	ch         chan Message
 	done       chan struct{}
 	closeOnce  sync.Once
@@ -127,6 +152,7 @@ type Broker struct {
 	Authorize        Authorizer
 	Instance         string
 	MaxTopics        int
+	MaxReplay        int // event maksimum per sambung ulang; 0 = DefaultMaxReplay
 	Heartbeat        time.Duration
 	Buffer           int
 	Logger           *slog.Logger
@@ -134,8 +160,15 @@ type Broker struct {
 	// StaleAfter: baris _realtime_connections (instance mana pun) yang heartbeat-nya lebih tua dari
 	// ini dianggap milik instance mati dan dihapus. Default max(4×Heartbeat, 2 menit).
 	StaleAfter time.Duration
+	// AnonMax dan AnonMaxPerIP membatasi koneksi anonim bersamaan per instance dan per alamat
+	// (0 = bawaan, negatif = tanpa batas). Batas per alamat memakai alamat koneksi langsung; di belakang
+	// proxy yang tidak meneruskan alamat klien, semua klien tampak satu alamat, jadi naikkan batas itu.
+	AnonMax      int
+	AnonMaxPerIP int
 
 	mu         sync.RWMutex
+	anonTotal  int
+	anonByIP   map[string]int
 	clients    map[string]*Client
 	byTopic    map[string]map[string]*Client // topik → id klien → klien
 	lastSeen   atomic.Int64
@@ -148,8 +181,13 @@ type Broker struct {
 	stats      struct{ delivered, filtered, events atomic.Int64 }
 }
 
-// TopicError topik tidak valid atau melebihi batas (→ HTTP 400).
-type TopicError struct{ Message string }
+// TopicError topik tidak valid atau melebihi batas (→ HTTP 400). Limit > 0 berarti penyebabnya
+// batas topik per koneksi (Got = jumlah yang diminta, bisa lebih kecil dari yang sebenarnya dikirim
+// karena penghitungan berhenti begitu batas terlewati).
+type TopicError struct {
+	Message    string
+	Limit, Got int
+}
 
 func (e *TopicError) Error() string { return e.Message }
 
@@ -160,12 +198,18 @@ func (b *Broker) logger() *slog.Logger {
 	return slog.Default()
 }
 
-func (b *Broker) maxTopics() int {
-	if b.MaxTopics > 0 {
-		return b.MaxTopics
+func limitOf(v, def int) int {
+	switch {
+	case v == 0:
+		return def
+	case v < 0:
+		return 0 // tanpa batas
 	}
-	return DefaultMaxTopics
+	return v
 }
+
+// maxTopics batas topik per koneksi; 0 = tanpa batas (MaxTopics negatif).
+func (b *Broker) maxTopics() int { return limitOf(b.MaxTopics, DefaultMaxTopics) }
 
 // HeartbeatInterval jarak heartbeat yang dipakai.
 func (b *Broker) HeartbeatInterval() time.Duration {
@@ -194,28 +238,38 @@ func (b *Broker) ParseTopics(ctx context.Context, raw string) ([]string, error) 
 		}
 		col, id, hasID := strings.Cut(t, "/")
 		if col == "" || strings.HasPrefix(col, "_") || (hasID && !isUUID(id)) || strings.Contains(id, "/") {
-			return nil, &TopicError{fmt.Sprintf("Topik %q tidak valid: pakai \"collection\" atau \"collection/<id>\".", t)}
+			return nil, &TopicError{Message: fmt.Sprintf("Topik %q tidak valid: pakai \"collection\" atau \"collection/<id>\".", t)}
 		}
 		if b.CollectionExists != nil && !b.CollectionExists(ctx, col) {
-			return nil, &TopicError{fmt.Sprintf("Collection %q tidak ditemukan.", col)}
+			return nil, &TopicError{Message: fmt.Sprintf("Collection %q tidak ditemukan.", col)}
 		}
 		seen[t] = true
 		out = append(out, t)
+		// Berhenti begitu batas terlewati: daftar sangat panjang tidak perlu diperiksa satu per satu.
+		if max := b.maxTopics(); max > 0 && len(out) > max {
+			return nil, topicLimit(max, len(out))
+		}
 	}
 	if len(out) == 0 {
-		return nil, &TopicError{"Minimal satu topik, mis. ?topics=posts atau ?topics=posts/<id>."}
-	}
-	if len(out) > b.maxTopics() {
-		return nil, &TopicError{fmt.Sprintf("Maksimal %d topik per koneksi (dapat %d).", b.maxTopics(), len(out))}
+		return nil, &TopicError{Message: "Minimal satu topik, mis. ?topics=posts atau ?topics=posts/<id>."}
 	}
 	return out, nil
 }
 
+func topicLimit(max, got int) *TopicError {
+	return &TopicError{Message: fmt.Sprintf("Maksimal %d topik per koneksi (minta %d atau lebih).", max, got), Limit: max, Got: got}
+}
+
 // Subscribe mendaftarkan klien baru. Panggil Unsubscribe saat koneksi ditutup.
-func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, userAgent string) *Client {
+// Koneksi anonim yang melampaui batas ditolak dengan *ErrAnonLimit.
+func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, userAgent string) (*Client, error) {
 	buf := b.Buffer
 	if buf <= 0 {
 		buf = DefaultBuffer
+	}
+	// ParseTopics sudah membatasi; ini pagar kedua bila ada pemanggil yang melewatinya.
+	if max := b.maxTopics(); max > 0 && len(topics) > max {
+		return nil, topicLimit(max, len(topics))
 	}
 	c := &Client{
 		ID: newClientID(), Auth: auth, Topics: topics,
@@ -227,6 +281,22 @@ func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, 
 		b.clients = map[string]*Client{}
 		b.byTopic = map[string]map[string]*Client{}
 	}
+	if auth.anonymous() {
+		if max := limitOf(b.AnonMax, DefaultAnonMax); max > 0 && b.anonTotal >= max {
+			b.mu.Unlock()
+			return nil, &ErrAnonLimit{Limit: max}
+		}
+		if max := limitOf(b.AnonMaxPerIP, DefaultAnonMaxPerIP); max > 0 && ip != "" && b.anonByIP[ip] >= max {
+			b.mu.Unlock()
+			return nil, &ErrAnonLimit{PerIP: true, Limit: max}
+		}
+		if b.anonByIP == nil {
+			b.anonByIP = map[string]int{}
+		}
+		b.anonTotal++
+		b.anonByIP[ip]++
+		c.anon = true
+	}
 	b.clients[c.ID] = c
 	for _, t := range topics {
 		if b.byTopic[t] == nil {
@@ -237,7 +307,7 @@ func (b *Broker) Subscribe(ctx context.Context, auth Auth, topics []string, ip, 
 	topicsCopy := append([]string(nil), topics...)
 	b.mu.Unlock()
 	b.mirrorConnect(ctx, c, topicsCopy)
-	return c
+	return c, nil
 }
 
 // newClientID id koneksi yang unik di semua instance (baris _realtime_connections dipakai bersama).
@@ -250,6 +320,12 @@ func newClientID() string {
 // Unsubscribe melepas klien dari registry.
 func (b *Broker) Unsubscribe(c *Client) {
 	b.mu.Lock()
+	if _, ok := b.clients[c.ID]; ok && c.anon {
+		b.anonTotal--
+		if b.anonByIP[c.IP]--; b.anonByIP[c.IP] <= 0 {
+			delete(b.anonByIP, c.IP)
+		}
+	}
 	delete(b.clients, c.ID)
 	for _, t := range c.Topics {
 		delete(b.byTopic[t], c.ID)
@@ -349,19 +425,39 @@ func eventMessage(ev *Event, replay bool) Message {
 	return Message{ID: ev.ID, Event: ev.Collection, Data: payload}
 }
 
-// MaxReplay jumlah event maksimum yang dikirim ulang; lebih dari itu klien diminta reset.
-const MaxReplay = 1000
+// DefaultMaxReplay jumlah event maksimum yang dikirim ulang bila Broker.MaxReplay kosong; lebih dari
+// itu klien diminta reset.
+const DefaultMaxReplay = 1000
+
+func (b *Broker) maxReplay() int {
+	if b.MaxReplay > 0 {
+		return b.MaxReplay
+	}
+	return DefaultMaxReplay
+}
+
+// SettingOutboxWatermark kunci _settings berisi id outbox tertinggi yang pernah dibersihkan (TTL).
+// Housekeeping memperbaruinya di transaksi yang sama dengan penghapusan baris.
+const SettingOutboxWatermark = "realtime.outbox_purged_through"
+
+// outboxState watermark pembersihan (0 bila belum pernah ada yang dibersihkan) dan id tertinggi yang
+// pernah diberikan sequence outbox (0 bila belum pernah dipakai).
+func (b *Broker) outboxState(ctx context.Context) (watermark, latest int64, err error) {
+	err = b.Pool.QueryRow(ctx, `SELECT
+		coalesce((SELECT (value #>> '{}')::bigint FROM _settings WHERE key = $1), 0),
+		coalesce(pg_sequence_last_value(pg_get_serial_sequence('_realtime_outbox', 'id')::regclass), 0)`,
+		SettingOutboxWatermark).Scan(&watermark, &latest)
+	return
+}
 
 // Replay event outbox setelah lastID yang cocok dengan topik klien dan lolos rule untuk konteks
-// auth-nya, terurut. complete=false bila sebagian mungkin sudah hilang (baris lastID sudah
-// dibersihkan karena TTL, atau lebih dari MaxReplay event) — klien sebaiknya memuat ulang data.
+// auth-nya, terurut. complete=false bila sebagian mungkin sudah hilang — lastID lebih lama dari
+// watermark pembersihan (event setelahnya sudah dibersihkan karena TTL), lastID belum pernah
+// diberikan server (mis. outbox dipulihkan dari cadangan), atau lebih dari maxReplay event — klien
+// sebaiknya memuat ulang data.
 // Panggil setelah Subscribe agar event live yang datang selama replay tidak terlewat; buang
 // event live dengan id <= id replay terakhir untuk menghindari duplikat.
 func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Message, complete bool, err error) {
-	var exists bool
-	if err := b.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM _realtime_outbox WHERE id = $1)`, lastID).Scan(&exists); err != nil {
-		return nil, false, err
-	}
 	var cols, recs []string
 	b.mu.RLock()
 	for _, t := range c.Topics {
@@ -374,7 +470,7 @@ func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Me
 	b.mu.RUnlock()
 	rows, err := b.Pool.Query(ctx, `SELECT `+outboxCols+` FROM _realtime_outbox
 		WHERE id > $1 AND (collection = ANY($2) OR collection || '/' || record_id::text = ANY($3))
-		ORDER BY id LIMIT $4`, lastID, cols, recs, MaxReplay+1)
+		ORDER BY id LIMIT $4`, lastID, cols, recs, b.maxReplay()+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -388,15 +484,22 @@ func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Me
 		evs = append(evs, ev)
 	}
 	rows.Close()
-	complete = exists
-	if len(evs) > MaxReplay {
-		evs, complete = evs[:MaxReplay], false
+	// Status outbox dibaca SETELAH event: pembersihan meng-COMMIT watermark bersama penghapusannya, jadi
+	// penghapusan yang terjadi sebelum kueri event pasti sudah terlihat di watermark.
+	watermark, latest, err := b.outboxState(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	complete = lastID >= watermark && lastID <= latest
+	if max := b.maxReplay(); len(evs) > max {
+		evs, complete = evs[:max], false
 	}
 	authorize := b.Authorize
 	if authorize == nil {
 		authorize = SuperuserOnly
 	}
 	group := map[string]Auth{c.Auth.Key(): c.Auth}
+	ended := map[string]bool{}
 	for _, ev := range evs {
 		allowed, err := authorize(ctx, ev, group)
 		if err != nil {
@@ -405,8 +508,29 @@ func (b *Broker) Replay(ctx context.Context, c *Client, lastID int64) (msgs []Me
 		if allowed[c.Auth.Key()] {
 			msgs = append(msgs, eventMessage(ev, true))
 		}
+		if topic := ev.Collection + "/" + ev.RecordID; ev.Action == "delete" && slices.Contains(recs, topic) {
+			ended[topic] = true
+		}
+	}
+	// Record yang dihapus selagi klien terputus: lepas topiknya seperti pada delete live (klien tanpa
+	// topik lain diputus "record_deleted" setelah pesan replay terkirim), supaya tidak menunggu selamanya.
+	for topic := range ended {
+		b.endRecordTopic(ctx, topic)
 	}
 	return msgs, complete, nil
+}
+
+// DeleteSince event delete terbaru untuk record itu dengan id outbox > lastID, atau nil bila tidak
+// ada (atau sudah dibersihkan). Dipakai saat klien menyambung ulang ke topik record yang dihapus
+// selagi ia terputus: tanpa ini ia hanya mendapat 404 dan tidak pernah tahu record-nya dihapus.
+func (b *Broker) DeleteSince(ctx context.Context, collection, recordID string, lastID int64) (*Event, error) {
+	ev, err := scanEvent(b.Pool.QueryRow(ctx, `SELECT `+outboxCols+` FROM _realtime_outbox
+		WHERE collection = $1 AND record_id = $2::uuid AND action = 'delete' AND id > $3 ORDER BY id DESC LIMIT 1`,
+		collection, recordID, lastID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return ev, err
 }
 
 // endRecordTopic melepas langganan ke record yang sudah dihapus (setelah event delete-nya
@@ -603,7 +727,8 @@ func (b *Broker) dispatchID(ctx context.Context, id int64) {
 	}
 	ev, err := scanEvent(b.Pool.QueryRow(ctx, `SELECT `+outboxCols+` FROM _realtime_outbox WHERE id = $1`, id))
 	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) { // sudah dibersihkan/collection dihapus: abaikan
+		// Sudah dibersihkan/collection dihapus, atau broker sedang berhenti: abaikan.
+		if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
 			b.logger().Error("realtime: gagal membaca outbox", "id", id, "err", err)
 		}
 		return

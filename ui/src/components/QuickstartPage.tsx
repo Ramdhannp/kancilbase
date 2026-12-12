@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { ArrowRight, Container, Menu, Rocket, Server, Terminal, TriangleAlert } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Circle, Container, Loader2, Menu, RefreshCw, Rocket, Server, ServerCrash, Terminal, TriangleAlert } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { fetchOverview } from "@/lib/overviewApi";
+import { buildChecks } from "@/lib/quickstartChecks";
+import { useQuery } from "@/lib/useApi";
 import { CopyButton } from "@/components/CopyButton";
 import { CLI_COMMANDS, COMMON_STEPS, COMPOSE_FILE, ENV_VARS, PATHS, PRODUCTION_STEPS, type QuickstartPath, type QuickstartStep } from "@/data/quickstart";
 import { cn } from "@/lib/utils";
@@ -50,6 +55,85 @@ function Section({ title, icon: Icon, children, id }: { title: string; icon: typ
   );
 }
 
+function StatusSection() {
+  const q = useQuery((signal) => fetchOverview(signal), []);
+  const loading = q.loading && !q.data;
+  const failed = q.error && !q.data ? q.error : null;
+  const checks = q.data ? buildChecks(q.data) : [];
+  const done = checks.filter((c) => c.state === "ok").length;
+  const next = checks.find((c) => c.state === "todo")?.id;
+
+  return (
+    <section aria-labelledby="qs-status" className="space-y-4 rounded-lg border border-border bg-surface p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="qs-status" className="flex items-center gap-2 text-base font-semibold">
+          <CheckCircle2 className="size-4 text-primary" aria-hidden="true" />
+          Status instance
+        </h2>
+        {checks.length > 0 && (
+          <span className="font-mono text-xs text-fg-muted" role="status">
+            {done}/{checks.length} langkah selesai
+          </span>
+        )}
+        <Button size="sm" className="ml-auto" onClick={q.reload} disabled={q.loading}>
+          {q.loading ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
+          Periksa ulang
+        </Button>
+      </div>
+
+      {loading ? (
+        <div role="status" aria-busy="true" aria-label="Memeriksa status instance" className="space-y-2">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="h-10 animate-pulse rounded-md bg-surface-muted" />
+          ))}
+        </div>
+      ) : failed ? (
+        <div role="alert" className="flex gap-3 rounded-md border border-danger/30 bg-danger-soft px-3 py-3 text-xs text-danger">
+          <ServerCrash className="mt-px size-4 shrink-0" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="font-semibold">{failed.status === 0 ? "Server tidak terjangkau." : "Status instance tidak bisa dimuat."}</p>
+            <p>{failed.message} Periksa log server atau koneksimu, lalu periksa ulang.</p>
+            <p className="text-fg-muted">Langkah-langkah di bawah tetap bisa diikuti.</p>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="h-1.5 overflow-hidden rounded-full bg-surface-muted" role="progressbar" aria-label="Kemajuan" aria-valuemin={0} aria-valuemax={checks.length} aria-valuenow={done}>
+            <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${(done / checks.length) * 100}%` }} />
+          </div>
+          <ul className="divide-y divide-border">
+            {checks.map((c) => (
+              <li key={c.id} className="flex items-start gap-3 py-2.5" data-state={c.state}>
+                {c.state === "ok" ? (
+                  <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" aria-label="Selesai" />
+                ) : c.state === "problem" ? (
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-danger" aria-label="Bermasalah" />
+                ) : (
+                  <Circle className="mt-0.5 size-4 shrink-0 text-fg-muted" aria-label="Belum" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="flex flex-wrap items-center gap-2 text-[13px] font-medium">
+                    {c.label}
+                    {c.state === "problem" && <Badge tone="danger">Perlu dicek</Badge>}
+                    {c.id === next && c.state === "todo" && <Badge tone="primary">Berikutnya</Badge>}
+                  </p>
+                  <p className={cn("text-xs", c.state === "problem" ? "text-danger" : "text-fg-muted")}>{c.detail}</p>
+                </div>
+                {c.action && (
+                  <a href={c.action.href} className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline">
+                    {c.action.label}
+                    <ArrowRight className="size-3" aria-hidden="true" />
+                  </a>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function QuickstartPage({ onOpenMenu }: { onOpenMenu: () => void }) {
   const [path, setPath] = useState<QuickstartPath>("docker");
   const current = PATHS[path];
@@ -68,6 +152,7 @@ export function QuickstartPage({ onOpenMenu }: { onOpenMenu: () => void }) {
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-5 px-4 py-6">
+          <StatusSection />
           <Section title="Jalankan KancilBase" icon={Rocket} id="qs-run">
             <div role="tablist" aria-label="Pilih jalur" className="inline-flex rounded-md border border-border bg-surface-muted p-0.5">
               {(Object.keys(PATHS) as QuickstartPath[]).map((p) => (

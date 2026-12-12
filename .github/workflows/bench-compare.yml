@@ -1,0 +1,101 @@
+name: Benchmark pembanding
+
+# Benchmark berat: manual (workflow_dispatch, 3 run) dan pada PR yang menyentuh skrip benchmark ini saja
+# (1 run, supaya skrip tetap terbukti jalan; angkanya bukan hasil resmi). Membandingkan KancilBase,
+# PocketBase, dan komponen Supabase (db + GoTrue + PostgREST lewat Docker Compose) dengan skenario yang sama.
+# Hasil (JSON per run + tables.md) diunggah sebagai artefak dan diringkas di $GITHUB_STEP_SUMMARY.
+# Angka yang dipercaya disalin ke bench/COMPARE.md lewat PR, lengkap dengan spesifikasi mesin runner.
+# Catatan: runner GitHub berbagi mesin dengan penggerak beban dan angkanya lebih berisik daripada mesin khusus.
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "bench/compare/**"
+      - "bench/cmd/comparebench/**"
+      - ".github/workflows/bench-compare.yml"
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "Jumlah run per produk (angka resmi: 3; tabel memakai median)"
+        default: "3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-compare-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: KancilBase vs PocketBase vs Supabase
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: UI tertanam (binary kancil sama dengan rilis)
+        run: cd ui && npm ci --no-audit --no-fund && npm run build:embed
+
+      # Urutan penting: tiap produk diukur sendirian di mesin (Supabase belum dinyalakan saat KancilBase/PocketBase
+      # diukur, dan service Postgres dimatikan sebelum Supabase), supaya CPU dan hitungan memori proses tidak tercampur.
+      - name: Benchmark KancilBase dan PocketBase
+        env:
+          PG_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+          IN_RUNS: ${{ inputs.runs }}
+          OUT: ${{ github.workspace }}/bench/compare/out
+        run: RUNS="${IN_RUNS:-1}" bench/compare/run.sh kancilbase pocketbase
+
+      - name: Matikan service Postgres milik KancilBase
+        run: docker stop "$(docker ps -q --filter ancestor=postgres:17)"
+
+      - name: Supabase minimal (db + auth + rest) lewat Docker Compose
+        run: docker compose --env-file bench/compare/versions.env -f bench/compare/docker/supabase/compose.yml up -d --wait
+
+      - name: Benchmark Supabase
+        env:
+          IN_RUNS: ${{ inputs.runs }}
+          OUT: ${{ github.workspace }}/bench/compare/out
+        run: RUNS="${IN_RUNS:-1}" bench/compare/run.sh supabase
+
+      - name: Lingkungan dan ringkasan
+        if: always()
+        run: |
+          {
+            echo "## Benchmark pembanding"; echo
+            echo '```'; lscpu | grep -E 'Model name|^CPU\(s\)'; free -m | head -2; uname -r; docker --version; echo '```'; echo
+            [ -f bench/compare/out/tables.md ] && cat bench/compare/out/tables.md
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          for f in bench/compare/out/*.json; do echo "--- $f"; cat "$f"; done
+
+      - name: Log Supabase bila gagal
+        if: failure()
+        run: docker compose -f bench/compare/docker/supabase/compose.yml logs --tail 80 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-compare-results
+          path: bench/compare/out
+          retention-days: 30

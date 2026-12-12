@@ -14,7 +14,7 @@ export function hotReloadState(runtime: HooksRuntime, files: HookFile[], reloadi
   return "active";
 }
 
-/** "3 mnt lalu", "2 jam lalu" — relatif ke `now` (jam mock agar stabil). */
+/** "3 mnt lalu", "2 jam lalu" — relatif ke `now`. */
 export function timeAgo(iso: string, now: Date): string {
   const s = Math.max(0, Math.round((now.getTime() - new Date(iso).getTime()) / 1000));
   if (s < 10) return "baru saja";

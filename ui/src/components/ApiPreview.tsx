@@ -1,15 +1,60 @@
 import { useMemo, useState } from "react";
-import { Lock } from "lucide-react";
+import { FlaskConical, Lock } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
 import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/ApiParts";
-import { BASE_URL, buildEndpoints, LIST_PARAMS, ruleAccess, type Endpoint } from "@/lib/api";
+import { ruleAccess, type Endpoint } from "@/lib/api";
+import { fetchApiPreview } from "@/lib/previewApi";
+import { useQuery } from "@/lib/useApi";
 import { cn } from "@/lib/utils";
+import { explorerHref } from "@/lib/explorerLink";
+import { PublicOpIcon } from "@/components/PublicMarker";
+
+type SnippetLang = "curl" | "fetch" | "sdk";
+
+const SNIPPETS: { id: SnippetLang; label: string; title: string }[] = [
+  { id: "curl", label: "curl", title: "curl" },
+  { id: "fetch", label: "fetch", title: "JavaScript fetch" },
+  { id: "sdk", label: "JS SDK", title: "JS SDK (v0.5)" },
+];
+
+const LANG_KEY = "kb_api_snippet_lang";
 
 export function ApiPreview({ collection }: { collection: Collection }) {
-  const endpoints = useMemo(() => buildEndpoints(collection), [collection]);
-  const [activeId, setActiveId] = useState(endpoints[0].id);
-  const active: Endpoint = endpoints.find((e) => e.id === activeId) ?? endpoints[0];
+  // Bahasa contoh diingat antar collection & kunjungan.
+  const [lang, setLangState] = useState<SnippetLang>(() => {
+    const v = localStorage.getItem(LANG_KEY);
+    return v === "fetch" || v === "sdk" ? v : "curl";
+  });
+  const setLang = (v: SnippetLang) => {
+    setLangState(v);
+    localStorage.setItem(LANG_KEY, v);
+  };
+  // Cuplikan dibangun server dari skema, rule, dan record pertama; dimuat ulang saat skema/rule berubah.
+  const rulesKey = JSON.stringify(collection.rules);
+  const preview = useQuery((signal) => fetchApiPreview(collection.id, signal), [collection.id, collection.fields.length, rulesKey]);
+  const endpoints = useMemo(() => preview.data?.endpoints ?? [], [preview.data]);
+  const [activeId, setActiveId] = useState("list");
+  const active: Endpoint | undefined = endpoints.find((e) => e.id === activeId) ?? endpoints[0];
+  const BASE_URL = preview.data?.baseUrl ?? "";
+  if (!active) {
+    return (
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        {preview.error ? (
+          <p role="alert" className="rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+            Pratinjau API tidak bisa dimuat: {preview.error.message}{" "}
+            <button type="button" onClick={preview.reload} className="font-medium underline">
+              Coba lagi
+            </button>
+          </p>
+        ) : (
+          <p role="status" className="text-sm text-fg-muted">
+            Memuat pratinjau API…
+          </p>
+        )}
+      </div>
+    );
+  }
   const rule = active.op ? collection.rules[active.op] : undefined;
   const access = active.op ? ruleAccess(rule ?? null) : null;
   const anyLocked = endpoints.some((e) => e.op && collection.rules[e.op] === null);
@@ -37,6 +82,7 @@ export function ApiPreview({ collection }: { collection: Collection }) {
                     <MethodBadge method={e.method} />
                     <span className="min-w-0 flex-1 truncate">{e.title}</span>
                     {e.op && collection.rules[e.op] === null && <Lock className="size-3.5 shrink-0 text-accent" aria-label="Hanya superuser" />}
+                    <PublicOpIcon collection={collection} op={e.op} />
                   </button>
                 </li>
               );
@@ -53,6 +99,15 @@ export function ApiPreview({ collection }: { collection: Collection }) {
               </h3>
               {access && <AccessBadge access={access} rule={rule} />}
               {!active.op && <Badge>Auth</Badge>}
+              {active.op && (
+                <a
+                  href={explorerHref(collection.name, active.id)}
+                  className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-fg-muted hover:bg-surface-muted hover:text-fg"
+                >
+                  <FlaskConical className="size-3.5" aria-hidden="true" />
+                  Coba di API Explorer
+                </a>
+              )}
             </div>
             <p className="flex min-w-0 items-center gap-2">
               <MethodBadge method={active.method} />
@@ -74,14 +129,46 @@ export function ApiPreview({ collection }: { collection: Collection }) {
             </p>
           )}
 
-          <CodeBlock title="Request · curl" code={active.curl} copy wrap />
+          <div className="space-y-2">
+            <div role="tablist" aria-label="Bahasa contoh request" className="inline-flex rounded-md border border-border bg-surface-muted p-0.5">
+              {SNIPPETS.map((sn) => (
+                <button
+                  key={sn.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={lang === sn.id}
+                  aria-controls="api-snippet"
+                  onClick={() => setLang(sn.id)}
+                  className={cn(
+                    "rounded-sm px-2.5 py-1 text-xs font-medium",
+                    lang === sn.id ? "bg-surface text-fg shadow-sm" : "text-fg-muted hover:text-fg",
+                  )}
+                >
+                  {sn.label}
+                </button>
+              ))}
+            </div>
+            <div id="api-snippet" role="tabpanel">
+              <CodeBlock
+                title={`Request · ${SNIPPETS.find((sn) => sn.id === lang)!.title}`}
+                code={active[lang]}
+                copy
+                wrap={lang === "curl"}
+              />
+            </div>
+            {lang === "sdk" && (
+              <p className="text-xs text-fg-muted">
+                JS SDK <span className="font-mono">kancilbase</span> rilis di v0.5 (npm). Sampai saat itu, pakai fetch atau curl.
+              </p>
+            )}
+          </div>
 
           {active.id === "list" && (
             <div className="overflow-x-auto rounded-lg border border-border bg-surface">
               <table className="w-full text-[13px]">
                 <caption className="border-b border-border px-4 py-2 text-left text-xs font-medium text-fg-muted">Parameter query</caption>
                 <tbody>
-                  {LIST_PARAMS.map((p) => (
+                  {(preview.data?.listParams ?? []).map((p) => (
                     <tr key={p.name} className="border-t border-border first:border-t-0">
                       <th scope="row" className="w-24 px-4 py-2 text-left font-mono text-xs font-semibold">
                         {p.name}

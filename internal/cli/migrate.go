@@ -82,7 +82,7 @@ dengan database (mis. rule diubah di production), migrasi berhenti kecuali --for
 	if err != nil {
 		return err
 	}
-	opts := migrate.UpOptions{ConfirmAll: *yes, Force: *force}
+	opts := migrate.UpOptions{ConfirmAll: *yes, Force: *force, Env: cfg.Env}
 	for _, c := range strings.Split(*confirm, ",") {
 		if c = strings.TrimSpace(c); c != "" {
 			opts.Confirm = append(opts.Confirm, c)
@@ -173,7 +173,15 @@ func (a *App) migrateStatus(ctx context.Context, args []string) error {
 	if len(migs) == 0 {
 		fmt.Fprintln(a.Stdout, "  (belum ada file migrasi)")
 	}
-	fmt.Fprintf(a.Stdout, "%d file, %d tertunda.\n", len(migs), pending)
+	missing := migrate.Compare(applied, migs).Missing
+	for _, f := range missing {
+		fmt.Fprintf(a.Stdout, "  %-50s HILANG (tercatat di _migrations, tidak ada di folder)\n", f)
+	}
+	fmt.Fprintf(a.Stdout, "%d file, %d tertunda", len(migs), pending)
+	if len(missing) > 0 {
+		fmt.Fprintf(a.Stdout, ", %d hilang dari folder", len(missing))
+	}
+	fmt.Fprintln(a.Stdout, ".")
 	return nil
 }
 
@@ -203,7 +211,12 @@ _collections, termasuk rule yang diubah di production) sebagai file migrasi baru
 	case *dry:
 		fmt.Fprintln(a.Stdout, res.Content)
 	default:
-		fmt.Fprintf(a.Stdout, "✓ %s\n  %s\n", res.File, res.Summary)
+		fmt.Fprintf(a.Stdout, "✓ %s\n  %s\n", res.Migration, res.Summary)
+		fmt.Fprintf(a.Stdout, "  %d perubahan metadata, %d perintah DDL.\n", len(res.Changes), len(res.SQL))
+		if res.Destructive {
+			fmt.Fprintln(a.Stdout, "  ⚠ Memuat perubahan destruktif; tinjau isi file sebelum di-commit.")
+		}
+		fmt.Fprintln(a.Stdout, "  Commit file ini ke repositori; instance lain menjalankannya lewat `kancil migrate up` saat deploy.")
 	}
 	return nil
 }

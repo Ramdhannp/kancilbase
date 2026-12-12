@@ -1,25 +1,23 @@
 import { useState } from "react";
 import { EyeOff, KeyRound, Lock, Pencil, Plus, Trash2 } from "lucide-react";
-import type { Collection, CollectionRecord, Field } from "@/data/types";
+import type { Collection, Field } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FieldTypeIcon } from "@/components/FieldTypeIcon";
 import { FieldFormDialog, type FieldFormMode } from "@/components/FieldFormDialog";
 import { DeleteFieldDialog } from "@/components/DeleteFieldDialog";
+import type { SchemaResult } from "@/lib/schemaApi";
+import { withMigration } from "@/lib/schemaApi";
 
 interface FieldsViewProps {
   collection: Collection;
   collections: Collection[];
-  onChange: (updated: Collection) => void;
+  env: "dev" | "production";
+  /** Skema berubah di server: segarkan daftar collection. */
+  onSchemaChanged: () => void;
   onNotice: (message: string) => void;
   /** Perubahan skema dimatikan (production tanpa izin eksplisit). */
   schemaLocked?: boolean;
-}
-
-function renameKey(record: CollectionRecord, from: string, to: string): CollectionRecord {
-  if (from === to) return record;
-  const { [from]: value, ...rest } = record;
-  return { ...rest, [to]: value, id: record.id };
 }
 
 function FieldOptions({ field }: { field: Field }) {
@@ -29,50 +27,29 @@ function FieldOptions({ field }: { field: Field }) {
     return (
       <>
         ≤ {field.maxSizeMB ?? 5} MB{field.mimeTypes?.length ? ` · ${field.mimeTypes.join(", ")}` : " · semua tipe"}
+        {field.maxFiles && field.maxFiles > 1 ? ` · maks ${field.maxFiles} berkas` : ""}
+        {field.public ? " · publik" : ""}
       </>
     );
   }
   return <>—</>;
 }
 
-export function FieldsView({ collection, collections, onChange, onNotice, schemaLocked }: FieldsViewProps) {
+export function FieldsView({ collection, collections, env, onSchemaChanged, onNotice, schemaLocked }: FieldsViewProps) {
   const [formMode, setFormMode] = useState<FieldFormMode | null>(null);
   const [deleting, setDeleting] = useState<Field | null>(null);
   const readOnly = collection.isSystem || !!schemaLocked;
 
-  function handleSubmit(field: Field, before: Field | null) {
-    if (!before) {
-      // Field baru masuk sebelum created_at/updated_at.
-      const idx = collection.fields.findIndex((f) => f.name === "created_at");
-      const fields = [...collection.fields];
-      fields.splice(idx === -1 ? fields.length : idx, 0, field);
-      onChange({
-        ...collection,
-        fields,
-        records: collection.records.map((r) => ({ ...r, [field.name]: field.type === "bool" ? false : null })),
-      });
-      onNotice(`Field ${field.name} ditambahkan.`);
-    } else {
-      onChange({
-        ...collection,
-        fields: collection.fields.map((f) => (f.name === before.name ? field : f)),
-        records: collection.records.map((r) => renameKey(r, before.name, field.name)),
-      });
-      onNotice(`Field ${field.name} diperbarui.`);
-    }
+  function handleDone(field: Field, before: Field | null, res: SchemaResult) {
+    const msg = !before ? `Field ${field.name} ditambahkan.` : before.type !== field.type ? `Field ${field.name} diubah ke tipe ${field.type}.` : `Field ${field.name} diperbarui.`;
+    onNotice(withMigration(msg, res));
+    onSchemaChanged();
     setFormMode(null);
   }
 
-  function handleDelete(field: Field) {
-    onChange({
-      ...collection,
-      fields: collection.fields.filter((f) => f.name !== field.name),
-      records: collection.records.map((r) => {
-        const { [field.name]: _removed, ...rest } = r;
-        return { ...rest, id: r.id };
-      }),
-    });
-    onNotice(`Field ${field.name} dihapus.`);
+  function handleDeleted(field: Field, res: SchemaResult) {
+    onNotice(withMigration(`Field ${field.name} dihapus.`, res));
+    onSchemaChanged();
     setDeleting(null);
   }
 
@@ -170,8 +147,8 @@ export function FieldsView({ collection, collections, onChange, onNotice, schema
         </p>
       )}
 
-      <FieldFormDialog mode={formMode} collection={collection} collections={collections} onClose={() => setFormMode(null)} onSubmit={handleSubmit} />
-      <DeleteFieldDialog field={deleting} collection={collection} onClose={() => setDeleting(null)} onConfirm={handleDelete} />
+      <FieldFormDialog mode={formMode} collection={collection} collections={collections} env={env} onClose={() => setFormMode(null)} onDone={handleDone} />
+      <DeleteFieldDialog field={deleting} collection={collection} env={env} onClose={() => setDeleting(null)} onDone={handleDeleted} />
     </div>
   );
 }

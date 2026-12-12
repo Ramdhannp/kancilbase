@@ -1,0 +1,16 @@
+{
+  "name": "kancilbase-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview",
+    "check:i18n": "node scripts/check-translations.mjs",
+    "test:i18n": "node --test scripts/check-translations.test.mjs",
+    "check": "npm run check:i18n && npm run test:i18n && npm run build"
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4"
+  }
+}

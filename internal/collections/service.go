@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
@@ -95,7 +96,14 @@ type ConfirmationRequiredError struct {
 }
 
 func (e *ConfirmationRequiredError) Error() string {
-	return fmt.Sprintf("Perubahan ini menghapus data secara permanen. Konfirmasi dengan mengetik nama collection %q.", e.Result.ConfirmWord)
+	what := "mengubah data yang sudah ada (mis. konversi tipe kolom)"
+	for _, im := range e.Result.Impacts {
+		if strings.HasPrefix(im.Kind, "drop_") {
+			what = "menghapus data secara permanen"
+			break
+		}
+	}
+	return fmt.Sprintf("Perubahan ini %s. Konfirmasi dengan mengetik nama collection %q.", what, e.Result.ConfirmWord)
 }
 
 type confirmKey struct{}
@@ -419,6 +427,12 @@ func (s *Service) Rename(ctx context.Context, idOrName, newName string, dryRun b
 		if err := renameRelations(ctx, tx, oldName, newName); err != nil {
 			return err
 		}
+		// Berkas menyimpan collection tujuannya; ikut nama baru agar tetap ketemu record pemiliknya.
+		if hasFileField(c) {
+			if err := files.RenameCollection(ctx, tx, oldName, newName); err != nil {
+				return err
+			}
+		}
 		res.Collection, err = get(ctx, tx, c.ID)
 		return err
 	})
@@ -488,6 +502,12 @@ func (s *Service) Delete(ctx context.Context, idOrName string, dryRun bool) (*Re
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM _collections WHERE id = $1`, c.ID); err != nil {
 			return err
+		}
+		// Berkas collection ini ditandai pending_delete di transaksi yang sama; isinya dibersihkan job.
+		if hasFileField(c) {
+			if err := files.ReleaseCollection(ctx, tx, c.Name); err != nil {
+				return err
+			}
 		}
 		// Snapshot record dari collection yang dihapus tidak boleh lagi bisa di-replay.
 		if _, err := tx.Exec(ctx, `DELETE FROM _realtime_outbox WHERE collection = $1`, c.Name); err != nil {

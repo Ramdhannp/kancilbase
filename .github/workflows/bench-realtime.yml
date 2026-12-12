@@ -1,0 +1,80 @@
+name: Benchmark realtime
+
+# Uji beban realtime berat (1.000 koneksi SSE @ 50 event/detik selama >= 5 menit): hanya manual.
+# Hasil diunggah sebagai artefak dan diringkas di $GITHUB_STEP_SUMMARY; salin angka yang dipercaya ke bench/RESULTS.md.
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: "Lama beban berkelanjutan (angka resmi: minimal 5m)"
+        default: "5m"
+      subscribers:
+        description: "Jumlah koneksi SSE"
+        default: "1000"
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27"
+  NODE_VERSION: "22"
+
+jobs:
+  realtime:
+    name: Benchmark realtime (Postgres 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kbbench
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build admin UI (tertanam)
+        run: make -C bench ui
+
+      - name: Uji beban realtime
+        env:
+          BENCH_DATABASE_URL: postgres://postgres:postgres@localhost:5432/kbbench?sslmode=disable
+          # Lewat env, bukan interpolasi ke skrip shell.
+          IN_DURATION: ${{ inputs.duration }}
+          IN_SUBS: ${{ inputs.subscribers }}
+        run: |
+          ulimit -n 65536 || true
+          make -C bench realtime RT_DURATION="$IN_DURATION" RT_SUBSCRIBERS="$IN_SUBS"
+
+      - name: Ringkasan
+        if: always()
+        run: |
+          if [ -f bench/out/realtime-results.md ]; then
+            { echo "## Hasil uji beban realtime"; echo; cat bench/out/realtime-results.md; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-realtime-results
+          path: |
+            bench/out/realtime-results.json
+            bench/out/realtime-results.md
+            bench/out/server-*.log
+          retention-days: 30

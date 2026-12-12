@@ -1,0 +1,50 @@
+/* Token dari docs/design/tokens.json (sama dengan admin UI). */
+:root {
+  --kb-color-primary: #15803d;
+  --kb-color-primary-hover: #166534;
+  --kb-color-primary-soft: #dcfce7;
+  --kb-color-on-primary: #ffffff;
+  --kb-color-info: #1d4ed8;
+  --kb-color-danger: #b91c1c;
+  --kb-color-accent: #b45309;
+  --kb-color-accent-soft: #fef3c7;
+  --kb-radius-md: 6px;
+  --kb-radius-lg: 10px;
+  --vp-font-family-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+
+  --vp-c-brand-1: var(--kb-color-primary);
+  --vp-c-brand-2: var(--kb-color-primary-hover);
+  --vp-c-brand-3: var(--kb-color-primary);
+  --vp-c-brand-soft: rgba(21, 128, 61, 0.14);
+  --vp-button-brand-bg: var(--kb-color-primary);
+  --vp-button-brand-hover-bg: var(--kb-color-primary-hover);
+  --vp-button-brand-active-bg: var(--kb-color-primary-hover);
+  --vp-button-brand-text: var(--kb-color-on-primary);
+  --vp-custom-block-tip-bg: var(--kb-color-primary-soft);
+  --vp-home-hero-name-color: var(--kb-color-primary);
+}
+
+.dark {
+  /* Hijau lebih terang agar kontras dengan latar gelap (WCAG AA). */
+  --vp-c-brand-1: #4ade80;
+  --vp-c-brand-2: #22c55e;
+  --vp-c-brand-3: #16a34a;
+  --vp-c-brand-soft: rgba(74, 222, 128, 0.16);
+  --vp-button-brand-bg: #16a34a;
+  --vp-button-brand-hover-bg: #15803d;
+  --vp-button-brand-active-bg: #15803d;
+  --vp-custom-block-tip-bg: rgba(74, 222, 128, 0.12);
+  --vp-home-hero-name-color: #4ade80;
+}
+
+.vp-doc table {
+  font-size: 0.92em;
+}
+
+.vp-doc :not(pre) > code {
+  border-radius: var(--kb-radius-md);
+}
+
+.vp-doc div[class*='language-'] {
+  border-radius: var(--kb-radius-lg);
+}

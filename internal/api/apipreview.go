@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Ramdhannp/kancilbase/internal/apipreview"
+	"github.com/Ramdhannp/kancilbase/internal/clientip"
 	"github.com/Ramdhannp/kancilbase/internal/records"
 )
 
@@ -13,11 +14,7 @@ func (s *Server) baseURL(r *http.Request) string {
 	if s.PublicURL != "" {
 		return strings.TrimRight(s.PublicURL, "/")
 	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host
+	return clientip.From(r).Scheme + "://" + r.Host
 }
 
 // apiPreview: GET /api/admin/collections/{id}/api-preview — contoh endpoint, curl,

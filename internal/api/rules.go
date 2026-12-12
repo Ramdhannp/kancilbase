@@ -1,9 +1,12 @@
 package api
 
 import (
-	"net"
+	"errors"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/Ramdhannp/kancilbase/internal/collections"
 	"github.com/Ramdhannp/kancilbase/internal/filter"
@@ -64,23 +67,13 @@ func (s *Server) actor(r *http.Request) collections.Actor {
 		}
 	}
 	if a.IP == "" {
-		a.IP = remoteIP(r)
+		a.IP = clientIP(r)
 	}
 	if a.UserAgent == "" {
 		a.UserAgent = truncate(r.UserAgent(), 300)
 	}
 	a.Method, a.Path = r.Method, r.URL.Path
 	return a
-}
-
-// remoteIP: alamat koneksi langsung. Header X-Forwarded-For tidak dipercaya karena bisa
-// diisi klien; reverse proxy tepercaya mengisi Actor.IP lewat Server.Actor.
-func remoteIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }
 
 func truncate(s string, n int) string {
@@ -180,44 +173,103 @@ func (s *Server) updateRules(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// GET /api/admin/collections/{id}/rules/history?limit=50 — riwayat perubahan rule (terbaru dulu).
-func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request) {
-	limit, err := intParam(r, "limit")
-	if err != nil {
-		s.handleError(w, r, err)
-		return
+// ruleChangeQuery membaca saringan riwayat dari query string, dipakai kedua endpoint riwayat:
+// op=list,update (satu atau lebih), actor, since/until (RFC3339 atau YYYY-MM-DD), q (cari teks),
+// env, unrecorded, limit (1-200), cursor (nextCursor halaman sebelumnya).
+func ruleChangeQuery(r *http.Request) (collections.RuleChangeQuery, error) {
+	v := r.URL.Query()
+	bad := func(field, msg string) error { return &schema.ValidationError{Field: field, Message: msg} }
+	q := collections.RuleChangeQuery{Actor: v.Get("actor"), Search: v.Get("q"), Env: v.Get("env"), Cursor: v.Get("cursor")}
+	var err error
+	if q.Limit, err = intParam(r, "limit"); err != nil {
+		return q, err
 	}
-	items, err := s.Collections.RuleHistory(r.Context(), r.PathValue("id"), limit)
-	if err != nil {
-		s.handleError(w, r, err)
-		return
+	if q.Env != "" && q.Env != collections.EnvDev && q.Env != collections.EnvProduction {
+		return q, bad("env", "env harus dev atau production.")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	if raw := v.Get("op"); raw != "" {
+		for _, op := range strings.Split(raw, ",") {
+			op = strings.TrimSpace(op)
+			if !slices.Contains(collections.RuleOps, op) {
+				return q, bad("op", "Operasi rule tidak dikenal: "+op+".")
+			}
+			q.Ops = append(q.Ops, op)
+		}
+	}
+	for _, f := range []struct {
+		name string
+		dst  *time.Time
+	}{{"since", &q.Since}, {"until", &q.Until}} {
+		raw := v.Get(f.name)
+		if raw == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			if t, err = time.Parse("2006-01-02", raw); err != nil {
+				return q, bad(f.name, f.name+" harus berformat RFC3339 atau YYYY-MM-DD.")
+			}
+		}
+		*f.dst = t
+	}
+	if !q.Since.IsZero() && !q.Until.IsZero() && !q.Since.Before(q.Until) {
+		return q, bad("until", "until harus setelah since.")
+	}
+	if raw := v.Get("unrecorded"); raw != "" {
+		if q.Unrecorded, err = strconv.ParseBool(raw); err != nil {
+			return q, bad("unrecorded", "unrecorded harus true atau false.")
+		}
+	}
+	return q, nil
 }
 
-// GET /api/admin/rules/history?env=production&unrecorded=true&limit=50 — perubahan rule di
-// semua collection; unrecorded=true hanya yang belum termuat di file migrasi.
-func (s *Server) ruleAudit(w http.ResponseWriter, r *http.Request) {
-	limit, err := intParam(r, "limit")
+// GET /api/admin/collections/{id}/rules/history — riwayat perubahan rule satu collection
+// (terbaru dulu), dengan saringan dan halaman cursor (lihat ruleChangeQuery).
+// Respons: {items, total, nextCursor?}.
+func (s *Server) ruleHistory(w http.ResponseWriter, r *http.Request) {
+	q, err := ruleChangeQuery(r)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
-	q := collections.RuleAuditQuery{Env: r.URL.Query().Get("env"), Limit: limit}
-	if q.Env != "" && q.Env != collections.EnvDev && q.Env != collections.EnvProduction {
-		s.handleError(w, r, &schema.ValidationError{Field: "env", Message: "env harus dev atau production."})
+	c, err := s.Collections.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.handleError(w, r, err)
 		return
 	}
-	if v := r.URL.Query().Get("unrecorded"); v != "" {
-		if q.Unrecorded, err = strconv.ParseBool(v); err != nil {
-			s.handleError(w, r, &schema.ValidationError{Field: "unrecorded", Message: "unrecorded harus true atau false."})
+	q.CollectionID = c.ID
+	page, err := s.Collections.QueryRuleChanges(r.Context(), q)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+// GET /api/admin/rules/history?collection=&... — perubahan rule di semua collection.
+// collection boleh id atau nama (nama collection yang sudah dihapus tetap bisa dicari);
+// unrecorded=true hanya yang belum termuat di file migrasi. Respons: {items, total, nextCursor?}.
+func (s *Server) ruleAudit(w http.ResponseWriter, r *http.Request) {
+	q, err := ruleChangeQuery(r)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	if name := r.URL.Query().Get("collection"); name != "" {
+		switch c, err := s.Collections.Get(r.Context(), name); {
+		case err == nil:
+			q.CollectionID = c.ID
+		case errors.Is(err, collections.ErrNotFound):
+			q.CollectionName = name
+		default:
+			s.handleError(w, r, err)
 			return
 		}
 	}
-	items, err := s.Collections.RuleAudit(r.Context(), q)
+	page, err := s.Collections.QueryRuleChanges(r.Context(), q)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, page)
 }

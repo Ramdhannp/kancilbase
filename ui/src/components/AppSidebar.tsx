@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { Code2, Radio, Database, FileStack, FileText, FlaskConical, Rocket, Settings, Users, X, type LucideIcon } from "lucide-react";
+import { Code2, UserCog, Home, Puzzle, Radio, Database, FileStack, FileText, HardDrive, FlaskConical, Rocket, Settings, ShieldCheck, Users, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type Page = "collections" | "api-explorer" | "migrations" | "hooks" | "realtime" | "quickstart";
+export type Page = "overview" | "collections" | "rules" | "api-explorer" | "migrations" | "hooks" | "realtime" | "files" | "quickstart" | "admins" | "plugins" | "users" | "logs" | "settings";
 
 interface NavItem {
   label: string;
@@ -13,15 +13,20 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
+  { label: "Beranda", icon: Home, page: "overview" },
   { label: "Collections", icon: Database, page: "collections" },
+  { label: "Aturan Akses", icon: ShieldCheck, page: "rules" },
   { label: "API Explorer", icon: FlaskConical, page: "api-explorer" },
   { label: "Migrasi", icon: FileStack, page: "migrations" },
   { label: "JS Hooks", icon: Code2, page: "hooks" },
   { label: "Realtime", icon: Radio, page: "realtime" },
+  { label: "Plugin", icon: Puzzle, page: "plugins" },
+  { label: "Berkas & Media", icon: HardDrive, page: "files" },
   { label: "Mulai cepat", icon: Rocket, page: "quickstart" },
-  { label: "Users", icon: Users, soon: "v0.3" },
-  { label: "Logs", icon: FileText, soon: "v0.3" },
-  { label: "Settings", icon: Settings, soon: "v0.3" },
+  { label: "Akses Admin", icon: UserCog, page: "admins" },
+  { label: "Users", icon: Users, page: "users" },
+  { label: "Logs", icon: FileText, page: "logs" },
+  { label: "Settings", icon: Settings, page: "settings" },
 ];
 
 interface AppSidebarProps {

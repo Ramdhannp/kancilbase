@@ -39,6 +39,30 @@ type Field struct {
 	Options    []string `json:"options,omitempty"`
 	MaxSizeMB  float64  `json:"maxSizeMB,omitempty"`
 	MimeTypes  []string `json:"mimeTypes,omitempty"`
+	// Public (hanya field file): berkas yang sudah terpasang boleh diunduh tanpa token (GET /api/files/{id}),
+	// dengan ETag dan Cache-Control publik. Berkas privat tetap mengikuti rule view record pemilik.
+	Public bool `json:"public,omitempty"`
+	// MaxFiles (hanya field file): jumlah berkas maksimum. 0 atau 1 = satu berkas, id-nya di kolom record;
+	// 2–MaxFilesLimit = daftar berurutan di _record_files dan field ini tidak punya kolom di tabel record.
+	MaxFiles int `json:"maxFiles,omitempty"`
+}
+
+// MaxFilesLimit adalah batas atas Field.MaxFiles.
+const MaxFilesLimit = 99
+
+// Multi melaporkan field file yang menyimpan banyak berkas (maxFiles > 1).
+func (f Field) Multi() bool { return f.Type == FieldFile && f.MaxFiles > 1 }
+
+// HasColumn melaporkan apakah field punya kolom di tabel record. Field berkas banyak tidak punya:
+// nilainya (array id berkas berurutan) dibaca dari _record_files.
+func (f Field) HasColumn() bool { return !f.Multi() }
+
+// FileLimit adalah jumlah berkas maksimum sebuah field file (minimal 1).
+func (f Field) FileLimit() int {
+	if f.MaxFiles > 1 {
+		return f.MaxFiles
+	}
+	return 1
 }
 
 // Rules per operasi. nil = rule kosong (hanya superuser), "@public" = terbuka.
@@ -73,6 +97,20 @@ func (c *Collection) Field(name string) (Field, bool) {
 	return Field{}, false
 }
 
+// LabelFields adalah field yang dipakai sebagai label record (urutan prioritas), sama dengan
+// LABEL_FIELDS di ui/src/lib/records.ts. Bila tidak ada, label = id.
+var LabelFields = []string{"name", "title", "email", "slug", "body"}
+
+// LabelField memilih field label collection: field pertama di LabelFields yang ada dan tidak hidden.
+func LabelField(c *Collection) string {
+	for _, name := range LabelFields {
+		if f, ok := c.Field(name); ok && !f.Hidden {
+			return name
+		}
+	}
+	return "id"
+}
+
 // MaxNameLen adalah batas panjang identifier Postgres.
 const MaxNameLen = 63
 
@@ -82,6 +120,9 @@ var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 type ValidationError struct {
 	Field   string
 	Message string
+	// Detail (opsional) ikut dikirim di data.<Field> respons error, mis. posisi kesalahan
+	// filter, supaya klien bisa menandai bagian yang salah.
+	Detail map[string]any
 }
 
 func (e *ValidationError) Error() string { return e.Message }

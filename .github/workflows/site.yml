@@ -1,0 +1,74 @@
+name: Site
+
+# Situs dokumentasi (VitePress, EN + ID). Hanya diperiksa dan di-build di PR; situs TIDAK di-hosting
+# (keputusan maintainer). Dokumentasi dibaca di folder site/ repositori atau dijalankan lokal.
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "site/**"
+      - ".github/workflows/site.yml"
+      # Berkas yang dibaca pemeriksa env: kode yang membaca KANCIL_* dan pemeriksanya sendiri.
+      - "internal/**"
+      - "cmd/**"
+      - "scripts/envdocs/**"
+      - "go.mod"
+      - "go.sum"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.27"
+
+jobs:
+  # Setiap KANCIL_* yang dibaca kode (dan setiap pengaturan plugin bawaan) harus tertulis di referensi
+  # environment EN dan ID; variabel di dokumen yang sudah tidak ada di kode juga ditolak.
+  env-docs:
+    name: Referensi env lengkap (go run ./scripts/envdocs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - run: go run ./scripts/envdocs
+
+  build:
+    name: Build situs (tautan rusak menggagalkan build)
+    needs: env-docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+
+      # Setiap halaman EN punya pasangan ID (dan sebaliknya) dengan struktur heading yang sama.
+      - name: Terjemahan EN ↔ ID lengkap
+        run: npm run check:i18n
+
+      - name: Tes pemeriksa terjemahan
+        run: npm run test:i18n
+
+      - name: Build
+        run: npm run build

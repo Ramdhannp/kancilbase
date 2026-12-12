@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { AdminSession } from "@/lib/auth";
-import { oauthProviders, signInWithProvider, type OAuthError, type OAuthProviderId } from "@/lib/oauth";
+import { fetchAuthMethods, oauthStartUrl } from "@/lib/auth";
+import { useQuery } from "@/lib/useApi";
 
 function GoogleMark() {
   return (
@@ -23,25 +23,42 @@ function GitHubMark() {
   );
 }
 
-const MARK: Record<OAuthProviderId, () => React.JSX.Element> = { google: GoogleMark, github: GitHubMark };
+const MARK: Record<string, () => React.JSX.Element> = { google: GoogleMark, github: GitHubMark };
 
 interface OAuthButtonsProps {
   disabled?: boolean;
-  onLogin: (session: AdminSession) => void;
-  onError: (error: OAuthError | null) => void;
 }
 
-export function OAuthButtons({ disabled, onLogin, onError }: OAuthButtonsProps) {
-  const [pending, setPending] = useState<OAuthProviderId | null>(null);
+/**
+ * Tombol masuk dengan OAuth2. Hanya provider yang sudah dikonfigurasi di server (auth-methods) yang
+ * tampil; mengkliknya mengalihkan browser ke server, lalu kembali ke /_/?oauth_code=… (ditukar di App).
+ */
+export function OAuthButtons({ disabled }: OAuthButtonsProps) {
+  const [pending, setPending] = useState<string | null>(null);
+  const methods = useQuery((signal) => fetchAuthMethods(signal), []);
 
-  async function start(id: OAuthProviderId) {
-    const provider = oauthProviders.find((p) => p.id === id)!;
-    setPending(id);
-    onError(null);
-    const res = await signInWithProvider(provider);
-    setPending(null);
-    if (res.ok) onLogin(res.session);
-    else onError(res.error);
+  function start(name: string) {
+    setPending(name);
+    window.location.assign(oauthStartUrl(name));
+  }
+
+  if (methods.loading) return <div className="h-9 animate-pulse rounded-md bg-surface-muted" aria-hidden="true" />;
+  if (methods.error) {
+    return (
+      <p role="status" className="rounded-md bg-surface-muted px-3 py-2 text-center text-[11px] text-fg-muted">
+        Daftar provider login tidak bisa dimuat. Masuk dengan email &amp; password.
+      </p>
+    );
+  }
+
+  // Seperti auth-methods: hanya provider yang aktif ditampilkan.
+  const active = (methods.data?.oauth2 ?? []).filter((p) => p.configured);
+  if (active.length === 0) {
+    return (
+      <p className="rounded-md bg-surface-muted px-3 py-2 text-center text-[11px] text-fg-muted">
+        Masuk dengan Google atau GitHub belum diaktifkan. Superuser bisa mengisi client ID &amp; secret di Settings → Auth providers.
+      </p>
+    );
   }
 
   return (
@@ -51,23 +68,20 @@ export function OAuthButtons({ disabled, onLogin, onError }: OAuthButtonsProps) 
         atau
         <span className="h-px flex-1 bg-border" />
       </div>
-      <div className="grid grid-cols-2 gap-2">
-        {oauthProviders.map((p) => {
-          const Mark = MARK[p.id];
+      <div className={active.length > 1 ? "grid grid-cols-2 gap-2" : "grid grid-cols-1 gap-2"}>
+        {active.map((p) => {
+          const Mark = MARK[p.name];
           return (
-            <Button
-              key={p.id}
-              size="md"
-              onClick={() => start(p.id)}
-              disabled={disabled || pending !== null || !p.configured}
-              title={p.configured ? `Masuk dengan ${p.label}` : `${p.label} belum dikonfigurasi di Settings`}
-            >
-              {pending === p.id ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Mark />}
-              {pending === p.id ? "Mengalihkan…" : p.label}
+            <Button key={p.name} size="md" onClick={() => start(p.name)} disabled={disabled || pending !== null} aria-busy={pending === p.name} title={`Masuk dengan ${p.label}`}>
+              {pending === p.name ? <Loader2 className="animate-spin" aria-hidden="true" /> : Mark ? <Mark /> : null}
+              {pending === p.name ? "Mengalihkan…" : p.label}
             </Button>
           );
         })}
       </div>
+      <p role="status" className="sr-only">
+        {pending ? `Mengalihkan ke ${active.find((p) => p.name === pending)?.label}` : ""}
+      </p>
       <p className="text-center text-[11px] text-fg-muted">Email terverifikasi dari provider harus sama dengan email superuser.</p>
     </div>
   );

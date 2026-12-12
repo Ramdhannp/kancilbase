@@ -130,6 +130,9 @@ func (s *Service) snapshot(ctx context.Context, gen *migrate.Generator, mode Exp
 	}
 	// Perubahan rule yang sebelumnya belum ada di file (mis. diubah di production) kini
 	// termuat di snapshot ini.
+	if _, err := tx.Exec(ctx, `UPDATE _rule_changes SET recorded_in = $1 WHERE recorded_in = ''`, pending.Name); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE _logs SET data = jsonb_set(data, '{recordedIn}', to_jsonb($2::text))
 		WHERE data ->> 'kind' = $1 AND coalesce(data ->> 'recordedIn', '') = ''`, RuleChangeKind, pending.Name); err != nil {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,15 +22,21 @@ func TestCheckDataDir(t *testing.T) {
 	if fresh, err := CheckDataDir(dir); err != nil || !fresh {
 		t.Fatalf("kosong: %v %v", fresh, err)
 	}
-	os.WriteFile(filepath.Join(dir, "catatan.txt"), []byte("penting"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "catatan.txt"), []byte("penting"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := CheckDataDir(dir); !errors.Is(err, ErrDataDir) {
 		t.Fatalf("isi lain harus ditolak (bukan dihapus): %v", err)
 	}
-	os.WriteFile(filepath.Join(dir, "PG_VERSION"), []byte("15\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "PG_VERSION"), []byte("15\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := CheckDataDir(dir); !errors.Is(err, ErrDataDir) || !strings.Contains(err.Error(), "Postgres 15") {
 		t.Fatalf("versi lain: %v", err)
 	}
-	os.WriteFile(filepath.Join(dir, "PG_VERSION"), []byte(MajorVersion+"\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "PG_VERSION"), []byte(MajorVersion+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if fresh, err := CheckDataDir(dir); err != nil || fresh {
 		t.Fatalf("data cocok: %v %v", fresh, err)
 	}
@@ -46,7 +53,9 @@ func TestEnsureGitignore(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".gitignore")); err == nil {
 		t.Fatal(".gitignore tidak boleh dibuat")
 	}
-	os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("node_modules"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("node_modules"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if added, err := EnsureGitignore(dir, "kb_data"); err != nil || !added {
 		t.Fatalf("tambah: %v %v", added, err)
 	}
@@ -58,7 +67,9 @@ func TestEnsureGitignore(t *testing.T) {
 		t.Fatal("tidak boleh ditambah dua kali")
 	}
 	for _, existing := range []string{"kb_data", "kb_data/", "/kb_data", "/kb_data/"} {
-		os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(existing+"\n"), 0o644)
+		if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(existing+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		if added, _ := EnsureGitignore(dir, "kb_data"); added {
 			t.Errorf("%q sudah mencakup kb_data", existing)
 		}
@@ -93,7 +104,7 @@ func TestStartReal(t *testing.T) {
 		}
 		conn, err := pgx.Connect(ctx, inst.URL)
 		if err != nil {
-			inst.Stop()
+			_ = inst.Stop()
 			t.Fatalf("run %d connect: %v", run, err)
 		}
 		if run == 1 {
@@ -126,7 +137,9 @@ func TestPrepareDataDir(t *testing.T) {
 		t.Fatalf("gitignore dalam: %q %v", b, err)
 	}
 	// .gitignore milik pengguna tidak ditimpa.
-	os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("custom\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("custom\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := PrepareDataDir(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +147,9 @@ func TestPrepareDataDir(t *testing.T) {
 		t.Fatalf("ditimpa: %q", b)
 	}
 	file := filepath.Join(root, "berkas")
-	os.WriteFile(file, nil, 0o644)
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := PrepareDataDir(file); !errors.Is(err, ErrDataDir) {
 		t.Fatalf("file: %v", err)
 	}
@@ -145,12 +160,67 @@ func TestRunningPID(t *testing.T) {
 	if _, ok := runningPID(dir); ok {
 		t.Fatal("tanpa postmaster.pid")
 	}
-	os.WriteFile(filepath.Join(dir, "postmaster.pid"), []byte(strconv.Itoa(os.Getpid())+"\n/data\n"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "postmaster.pid"), []byte(strconv.Itoa(os.Getpid())+"\n/data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if pid, ok := runningPID(dir); runtime.GOOS != "windows" && (!ok || pid != os.Getpid()) {
 		t.Fatalf("proses hidup: %d %v", pid, ok)
 	}
-	os.WriteFile(filepath.Join(dir, "postmaster.pid"), []byte("999999999\n"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "postmaster.pid"), []byte("999999999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := runningPID(dir); ok {
 		t.Fatal("PID basi dianggap hidup")
+	}
+}
+
+func TestCheckPlatformMatrix(t *testing.T) {
+	ok := []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64"}
+	bad := []string{"linux/386", "linux/arm", "linux/riscv64", "linux/s390x", "darwin/386", "windows/arm64", "windows/386", "freebsd/amd64", "openbsd/amd64", "js/wasm", "android/arm64"}
+	for _, p := range ok {
+		parts := strings.SplitN(p, "/", 2)
+		if err := CheckPlatform(parts[0], parts[1]); err != nil {
+			t.Errorf("%s harus didukung: %v", p, err)
+		}
+	}
+	for _, p := range bad {
+		parts := strings.SplitN(p, "/", 2)
+		err := CheckPlatform(parts[0], parts[1])
+		if !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%s harus ditolak: %v", p, err)
+			continue
+		}
+		// Pesan menyebut platform ini dan seluruh daftar yang didukung.
+		if !strings.Contains(err.Error(), p) {
+			t.Errorf("pesan tidak menyebut %s: %v", p, err)
+		}
+		for _, s := range ok {
+			if !strings.Contains(err.Error(), s) {
+				t.Errorf("pesan %s tidak memuat daftar %s: %v", p, s, err)
+			}
+		}
+	}
+	want := append([]string(nil), ok...)
+	sort.Strings(want)
+	if got := Platforms(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("Platforms() = %v, want %v", got, want)
+	}
+}
+
+// Platform tidak didukung ditolak sebelum ada folder, file, atau unduhan yang dibuat.
+func TestStartRejectsUnsupportedPlatformWithoutSideEffects(t *testing.T) {
+	prev := currentPlatform
+	currentPlatform = func() (string, string) { return "freebsd", "amd64" }
+	defer func() { currentPlatform = prev }()
+
+	root := t.TempDir()
+	dataDir, cache := filepath.Join(root, "kb_data"), filepath.Join(root, "cache")
+	_, err := Start(Options{DataDir: dataDir, CacheDir: cache})
+	if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "freebsd/amd64") {
+		t.Fatalf("err = %v", err)
+	}
+	entries, _ := os.ReadDir(root)
+	if len(entries) != 0 {
+		t.Errorf("Start menyisakan %d entri di %s", len(entries), root)
 	}
 }

@@ -1,0 +1,14 @@
+# PocketBase satu proses (SQLite tertanam). Superuser dibuat sekali dengan:
+#   docker compose -f bench/compare/docker/pocketbase/compose.yml run --rm pocketbase \
+#     superuser upsert bench-admin@example.com bench-correct-horse-battery-9 --dir=/pb_data
+# Port 18092 di host.
+services:
+  pocketbase:
+    build:
+      context: .
+      args:
+        PB_VERSION: ${PB_VERSION:-0.40.6}
+    ports: ["127.0.0.1:18092:8090"]
+    volumes: ["pb_data:/pb_data"]
+volumes:
+  pb_data:

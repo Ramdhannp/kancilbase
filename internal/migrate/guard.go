@@ -56,6 +56,12 @@ type UpOptions struct {
 	Force bool
 	// LockTimeout: batas menunggu migrasi lain; 0 = DefaultLockTimeout, <0 = tanpa batas.
 	LockTimeout time.Duration
+	// Via asal eksekusi untuk riwayat (ViaCLI atau ViaUI; kosong = ViaCLI) dan Actor pelakunya
+	// bila lewat admin.
+	Via   string
+	Actor Actor
+	// Env: mode server (dev/production) untuk jejak audit perubahan rule oleh file migrasi.
+	Env string
 }
 
 func (o UpOptions) confirmed(name string) bool {
@@ -94,6 +100,9 @@ func (o UpOptions) needsGuard(fp FilePreview) string {
 func UpChecked(ctx context.Context, pool *pgxpool.Pool, migs []Migration, opts UpOptions) ([]string, error) {
 	return up(ctx, pool, migs, runOptions{
 		lockTimeout: opts.LockTimeout,
+		via:         opts.Via,
+		actor:       opts.Actor,
+		env:         opts.Env,
 		// Pratinjau berjalan di bawah lock yang sama dengan eksekusi, jadi tidak ada migrasi
 		// lain yang bisa menyelip di antaranya.
 		locked: func(ctx context.Context, conn *pgxpool.Conn) error {
@@ -147,7 +156,7 @@ func logRuleOverwrites(ctx context.Context, tx pgx.Tx, file string, conflicts []
 		}
 		op := strings.TrimPrefix(c.Key, "rules.")
 		data, _ := json.Marshal(map[string]any{
-			"kind": RuleOverwriteKind, "collection": c.Collection, "op": op, "file": file,
+			"kind": RuleOverwriteKind, "action": "rule.overwrite", "collection": c.Collection, "op": op, "file": file,
 			"before": c.Actual, "after": c.Incoming, "expected": c.Expected,
 		})
 		if _, err := tx.Exec(ctx,

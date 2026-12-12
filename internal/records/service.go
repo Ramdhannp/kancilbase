@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/auth"
+	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
@@ -59,6 +60,8 @@ type Service struct {
 	Pool *pgxpool.Pool
 	// Hooks menjalankan JS hooks record (nil = tanpa hook).
 	Hooks HookRunner
+	// Files memasang/melepas berkas field file di transaksi record (nil = field file tidak bisa diisi).
+	Files *files.Service
 }
 
 // Paging.
@@ -130,14 +133,20 @@ func visibleFields(c *schema.Collection) []schema.Field {
 	return out
 }
 
-func selectList(c *schema.Collection) string { return selectFields(visibleFields(c)) }
+func selectList(c *schema.Collection) string { return selectFields(c, visibleFields(c)) }
 
-func selectFields(fields []schema.Field) string {
+// selectFields menyusun daftar kolom SELECT untuk fields milik c (alias tabel: Alias). Field berkas
+// banyak tidak punya kolom: nilainya array id berkas berurutan yang dirangkai dari _record_files.
+func selectFields(c *schema.Collection, fields []schema.Field) string {
 	if len(fields) == 0 {
 		return "1 AS " + schema.Ident("_") // tidak ada kolom diminta: tetap satu baris per record
 	}
 	cols := make([]string, len(fields))
 	for i, f := range fields {
+		if f.Multi() {
+			cols[i] = multiFilesExpr(c, f) + " AS " + schema.Ident(f.Name)
+			continue
+		}
 		col := schema.Ident(f.Name)
 		if f.Name == "id" || f.Type == schema.FieldRelation {
 			col += "::text"
@@ -145,6 +154,37 @@ func selectFields(fields []schema.Field) string {
 		cols[i] = col + " AS " + schema.Ident(f.Name)
 	}
 	return strings.Join(cols, ", ")
+}
+
+// multiFilesExpr: subquery yang mengembalikan array JSON id berkas (berurutan) sebuah field berkas banyak.
+// Nama collection dan field sudah lolos validasi nama (huruf kecil, angka, "_"), tetap di-escape.
+func multiFilesExpr(c *schema.Collection, f schema.Field) string {
+	lit := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	return `(SELECT COALESCE(jsonb_agg(rf.file_id::text ORDER BY rf.position), '[]'::jsonb) FROM _record_files rf WHERE rf.collection = ` +
+		lit(c.Name) + ` AND rf.field = ` + lit(f.Name) + ` AND rf.record_id = ` + Alias + `.id)`
+}
+
+// applyMultiFiles mengisi field berkas banyak pada record hasil tulis dengan daftar yang baru disimpan
+// (SELECT/RETURNING terjadi sebelum _record_files diselaraskan, jadi masih memuat daftar lama).
+func applyMultiFiles(c *schema.Collection, rec Record, values map[string]any) {
+	for _, f := range c.Fields {
+		if !f.Multi() {
+			continue
+		}
+		if v, ok := values[f.Name]; ok {
+			rec[f.Name] = idList(v)
+		}
+	}
+}
+
+// idList menyalin daftar id berkas sebagai []any, bentuk yang sama dengan hasil SELECT.
+func idList(v any) []any {
+	list, _ := v.([]string)
+	out := make([]any, len(list))
+	for i, id := range list {
+		out[i] = id
+	}
+	return out
 }
 
 func scanRecords(rows pgx.Rows) ([]Record, error) {
@@ -182,10 +222,15 @@ const MaxSortFields = 8
 func ParseSort(c *schema.Collection, sort string) (string, error) {
 	visible := map[string]bool{}
 	for _, f := range visibleFields(c) {
-		visible[f.Name] = true
+		visible[f.Name] = f.HasColumn() // berkas banyak bukan kolom: tidak bisa dipakai mengurutkan
 	}
+	var current string // item sort yang sedang diperiksa, ikut dikirim di data.sort.item
 	invalid := func(format string, a ...any) error {
-		return &schema.ValidationError{Field: "sort", Message: fmt.Sprintf(format, a...)}
+		detail := map[string]any{"code": "invalid_sort"}
+		if current != "" {
+			detail["item"] = current
+		}
+		return &schema.ValidationError{Field: "sort", Message: fmt.Sprintf(format, a...), Detail: detail}
 	}
 	var parts []string
 	seen := map[string]bool{}
@@ -195,11 +240,20 @@ func ParseSort(c *schema.Collection, sort string) (string, error) {
 		if item == "" {
 			continue
 		}
+		current = item
 		dir := "ASC"
 		if strings.HasPrefix(item, "-") {
 			dir, item = "DESC", strings.TrimSpace(item[1:])
 		} else if strings.HasPrefix(item, "+") {
 			item = strings.TrimSpace(item[1:])
+		}
+		switch {
+		case item == "":
+			return "", invalid("Tanda “%s” harus diikuti nama field.", current)
+		case strings.HasPrefix(item, "-") || strings.HasPrefix(item, "+"):
+			return "", invalid("Tanda arah urutan hanya boleh satu: “%s”.", current)
+		case strings.Contains(item, "."):
+			return "", invalid("Mengurutkan lewat relasi (“%s”) belum didukung; urutkan dengan field collection ini.", item)
 		}
 		if item == "@random" {
 			if random {
@@ -222,6 +276,7 @@ func ParseSort(c *schema.Collection, sort string) (string, error) {
 		parts = append(parts, Alias+"."+schema.Ident(item)+" "+dir+" NULLS LAST")
 	}
 	if len(parts) > MaxSortFields {
+		current = ""
 		return "", invalid("Maksimal %d kolom pengurutan.", MaxSortFields)
 	}
 	if len(parts) == 0 {
@@ -248,6 +303,15 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 	if q.PerPage < 1 || q.PerPage > MaxPerPage {
 		return nil, &schema.ValidationError{Field: "perPage", Message: fmt.Sprintf("perPage harus 1–%d.", MaxPerPage)}
 	}
+	res := &ListResult{Page: q.Page, PerPage: q.PerPage, Items: []Record{}}
+	if q.SkipTotal {
+		res.TotalItems, res.TotalPages = -1, -1
+	}
+	// Ditolak rule list: kosong tanpa memeriksa sort/fields/expand, sama seperti filter, supaya
+	// pemanggil tanpa akses tidak bisa menebak nama field dari pesan validasi.
+	if where.none() {
+		return res, nil
+	}
 	orderBy, err := ParseSort(c, q.Sort)
 	if err != nil {
 		return nil, err
@@ -257,13 +321,6 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 		return nil, err
 	}
 
-	res := &ListResult{Page: q.Page, PerPage: q.PerPage, Items: []Record{}}
-	if q.SkipTotal {
-		res.TotalItems, res.TotalPages = -1, -1
-	}
-	if where.none() {
-		return res, nil
-	}
 	from := ` FROM ` + schema.Ident(c.Name) + ` ` + Alias + ` WHERE ` + where.sql()
 	offset := int64(q.Page-1) * int64(q.PerPage)
 	args := append(append([]any{}, where.Args...), q.PerPage, offset)
@@ -279,7 +336,7 @@ func (s *Service) List(ctx context.Context, c *schema.Collection, q ListQuery, w
 			}
 		}
 		rows, err := tx.Query(ctx,
-			`SELECT `+selectFields(proj.columns(c))+from+` ORDER BY `+orderBy+` LIMIT `+where.param(1)+` OFFSET `+where.param(2),
+			`SELECT `+selectFields(c, proj.columns(c))+from+` ORDER BY `+orderBy+` LIMIT `+where.param(1)+` OFFSET `+where.param(2),
 			args...)
 		if err != nil {
 			return err
@@ -324,7 +381,7 @@ func (s *Service) Get(ctx context.Context, c *schema.Collection, id string, wher
 		return nil, ErrNotFound
 	}
 	rows, err := s.Pool.Query(ctx,
-		`SELECT `+selectFields(proj.columns(c))+` FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+where.param(1)+` AND `+where.sql(),
+		`SELECT `+selectFields(c, proj.columns(c))+` FROM `+schema.Ident(c.Name)+` `+Alias+` WHERE `+Alias+`.id = `+where.param(1)+` AND `+where.sql(),
 		append(append([]any{}, where.Args...), id)...)
 	if err != nil {
 		return nil, err
@@ -450,25 +507,80 @@ func convert(f schema.Field, v any) (any, string) {
 		}
 		return nil, "Pilih salah satu opsi: " + strings.Join(f.Options, ", ") + "."
 	case schema.FieldFile:
+		if f.Multi() {
+			return convertFileList(f, v)
+		}
 		s, ok := v.(string)
 		if !ok {
-			return nil, "Harus berupa nama file."
+			return nil, "Harus berupa id berkas hasil unggahan."
 		}
 		if s == "" {
 			return nil, ""
 		}
-		return s, ""
+		id, ok := files.ParseID(s)
+		if !ok {
+			return nil, "Id berkas tidak valid. Unggah dulu lewat POST /api/files."
+		}
+		return id, ""
 	}
 	return nil, "Tipe field tidak dikenal."
 }
 
+// convertFileList memvalidasi nilai field berkas banyak: array id berkas hasil unggahan (urutannya
+// dipertahankan). null atau [] mengosongkan field. Kepemilikan dan status berkas diperiksa saat
+// dipasang (files.Service.Sync) di transaksi yang sama dengan penyimpanan record.
+func convertFileList(f schema.Field, v any) (any, string) {
+	if v == nil {
+		return []string{}, ""
+	}
+	var raw []any
+	switch x := v.(type) {
+	case []any:
+		raw = x
+	case []string:
+		for _, s := range x {
+			raw = append(raw, s)
+		}
+	default:
+		return nil, "Harus berupa array id berkas hasil unggahan."
+	}
+	if len(raw) > f.MaxFiles {
+		return nil, fmt.Sprintf("Maksimal %d berkas.", f.MaxFiles)
+	}
+	out := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, item := range raw {
+		s, ok := item.(string)
+		if !ok {
+			return nil, "Setiap isi array harus berupa id berkas hasil unggahan."
+		}
+		id, ok := files.ParseID(s)
+		if !ok {
+			return nil, "Id berkas tidak valid. Unggah dulu lewat POST /api/files."
+		}
+		if seen[id] {
+			return nil, "Berkas yang sama diisi lebih dari sekali."
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, ""
+}
+
 // prepare memvalidasi body dan menghasilkan kolom → nilai. create=true mewajibkan field required.
-func prepare(c *schema.Collection, body map[string]any, create, superuser bool) (map[string]any, FieldErrors) {
+func prepare(c *schema.Collection, body map[string]any, create, superuser bool, knownEmail string) (map[string]any, FieldErrors) {
 	errs := FieldErrors{}
 	values := map[string]any{}
 	known := map[string]bool{}
 
 	for _, f := range c.Fields {
+		if f.Hidden && !superuser && f.Name != "password_hash" {
+			// Field hidden hanya bisa diisi superuser (atau hook, yang memanggil prepare sebagai
+			// superuser). Bagi pemanggil lain field ini diperlakukan seperti tidak ada, termasuk
+			// pesannya, supaya keberadaannya tidak bocor dan nilainya tidak bisa dipalsukan
+			// (mis. field "role" yang dipakai rule akses).
+			continue
+		}
 		known[f.Name] = true
 		raw, present := body[f.Name]
 		if !writable(c, f, superuser) {
@@ -488,7 +600,7 @@ func prepare(c *schema.Collection, body map[string]any, create, superuser bool) 
 			errs[f.Name] = msg
 			continue
 		}
-		if v == nil && f.Required {
+		if f.Required && (v == nil || (f.Multi() && len(v.([]string)) == 0)) {
 			errs[f.Name] = "Wajib diisi."
 			continue
 		}
@@ -501,8 +613,14 @@ func prepare(c *schema.Collection, body map[string]any, create, superuser bool) 
 		if create && !hasPw {
 			errs["password"] = "Password wajib diisi."
 		} else if hasPw {
-			if len(pw) < auth.MinPasswordLen {
-				errs["password"] = fmt.Sprintf("Password minimal %d karakter.", auth.MinPasswordLen)
+			// Kebijakan yang sama dengan superuser; email dari body, atau email record saat ini
+			// (knownEmail) bila body tidak mengubah email.
+			email := knownEmail
+			if e, ok := body["email"].(string); ok {
+				email = e
+			}
+			if issues := auth.PasswordIssues(pw, email); len(issues) > 0 {
+				errs["password"] = strings.Join(issues, " ")
 			} else if confirm, ok := body["passwordConfirm"]; ok && confirm != pw {
 				errs["passwordConfirm"] = "Konfirmasi password tidak sama."
 			} else {
@@ -558,7 +676,7 @@ func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[str
 	if check.none() {
 		return nil, ErrForbidden
 	}
-	values, errs := prepare(c, body, true, superuser)
+	values, errs := prepare(c, body, true, superuser, "")
 	if errs != nil {
 		return nil, errs
 	}
@@ -567,11 +685,11 @@ func (s *Service) Create(ctx context.Context, c *schema.Collection, body map[str
 		// Hook before* berjalan di transaksi yang sama: perubahan lewat $app.db() ikut ROLLBACK bila
 		// rule create gagal. Field yang diubah hook divalidasi ulang sebagai kode server (tepercaya).
 		before = func(tx pgx.Tx) (map[string]any, error) {
-			ev := &HookEvent{Collection: c, Action: HookCreate, Record: maps.Clone(body), Auth: authFrom(ctx), DB: tx}
+			ev := &HookEvent{Collection: c, Action: HookCreate, Record: maps.Clone(body), Auth: authFrom(ctx), System: systemFrom(ctx), DB: tx}
 			if err := s.Hooks.RunBefore(ctx, ev); err != nil {
 				return nil, err
 			}
-			v, errs := prepare(c, ev.Record, true, true)
+			v, errs := prepare(c, ev.Record, true, true, "")
 			if errs != nil {
 				return nil, errs
 			}
@@ -620,6 +738,15 @@ func (s *Service) insertChecked(ctx context.Context, c *schema.Collection, value
 			return ErrForbidden // ROLLBACK
 		}
 		rec = items[0]
+		applyMultiFiles(c, rec, values)
+		// Berkas dipasang setelah rule create lolos, di transaksi yang sama: gagal di sini
+		// membatalkan INSERT.
+		// Simulasi hanya menguji rule: tidak ada berkas yang dipasang atau diperiksa.
+		if !simulate {
+			if err := s.attachNew(ctx, tx, c, id, values); err != nil {
+				return err
+			}
+		}
 		if simulate {
 			return errSimulated
 		}
@@ -641,7 +768,7 @@ func (s *Service) SimulateCreate(ctx context.Context, c *schema.Collection, body
 	if check.none() {
 		return nil, ErrForbidden
 	}
-	values, errs := prepare(c, body, true, superuser)
+	values, errs := prepare(c, body, true, superuser, "")
 	if errs != nil {
 		return nil, errs
 	}
@@ -652,6 +779,9 @@ func (s *Service) SimulateCreate(ctx context.Context, c *schema.Collection, body
 func insertSQL(c *schema.Collection, values map[string]any) (string, []any) {
 	cols := make([]string, 0, len(values))
 	for col := range values {
+		if f, ok := c.Field(col); ok && f.Multi() {
+			continue // berkas banyak: tidak punya kolom, dipasang lewat files.Sync
+		}
 		cols = append(cols, col)
 	}
 	sort.Strings(cols)
@@ -701,6 +831,9 @@ func (s *Service) LoadAuth(ctx context.Context, c *schema.Collection, id string)
 	}
 	cols := make([]string, 0, len(c.Fields))
 	for _, f := range c.Fields {
+		if !f.HasColumn() {
+			continue // berkas banyak: bukan kolom, tidak dipakai sebagai @request.auth.*
+		}
 		col := schema.Ident(f.Name)
 		if f.Name == "id" || f.Type == schema.FieldRelation {
 			col += "::text"
@@ -744,15 +877,96 @@ func (s *Service) Shape(ctx context.Context, c *schema.Collection, rec Record, f
 // UPDATE ... WHERE id = $n AND <rule>. Tidak ada baris yang cocok = ErrNotFound; pemanggil
 // memutuskan 404/403 dari akses view.
 func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, body map[string]any, superuser bool, check Cond) (Record, error) {
+	return s.update(ctx, c, id, body, superuser, check, nil, nil)
+}
+
+// UpdateSystem mengubah record lewat jalur update yang sama dengan PATCH (hook before/after,
+// sinkronisasi berkas, event realtime lewat outbox) dalam konteks sistem: rule update pengguna
+// tidak dinilai, field sistem seperti verified boleh diisi, dan hook menerima HookEvent.System =
+// true tanpa Auth. Untuk perubahan yang sahnya sudah dibuktikan di luar rule, mis. token
+// verifikasi email. within (opsional) dijalankan lebih dulu di transaksi yang sama, sebelum hook
+// before*; errornya membatalkan semuanya (token yang sudah terpakai tidak memicu hook).
+func (s *Service) UpdateSystem(ctx context.Context, c *schema.Collection, id string, body map[string]any, within func(context.Context, pgx.Tx) error) (Record, error) {
+	return s.update(WithSystem(ctx), c, id, body, true, All, nil, within)
+}
+
+// RemoveFile melepas satu berkas dari field berkas banyak sebuah record lewat jalur update biasa (rule
+// update, hook, event realtime). Daftar sisanya dihitung di transaksi yang sama setelah barisnya dikunci,
+// jadi dua penghapusan atau update serentak tidak saling menimpa. ErrNotFound bila record tidak lolos
+// check atau berkas sudah tidak ada di daftar; FieldErrors bila field wajib dan daftarnya jadi kosong.
+func (s *Service) RemoveFile(ctx context.Context, c *schema.Collection, id, field, fileID string, superuser bool, check Cond) (Record, error) {
+	f, ok := c.Field(field)
+	if !ok || !f.Multi() {
+		return nil, ErrNotFound
+	}
+	return s.update(ctx, c, id, nil, superuser, check, func(tx pgx.Tx) (map[string]any, error) {
+		cur, err := files.Current(ctx, tx, files.Link{Collection: c.Name, Field: f.Name, RecordID: id})
+		if err != nil {
+			return nil, err
+		}
+		rest := make([]any, 0, len(cur))
+		found := false
+		for _, x := range cur {
+			if x == fileID {
+				found = true
+				continue
+			}
+			rest = append(rest, x)
+		}
+		if !found {
+			return nil, ErrNotFound
+		}
+		return map[string]any{f.Name: rest}, nil
+	}, nil)
+}
+
+// update adalah isi Update. adjust (opsional) dijalankan di dalam transaksi, sesudah baris dikunci, dan
+// menghasilkan body yang dipakai; tanpa adjust, body dari pemanggil.
+func (s *Service) update(ctx context.Context, c *schema.Collection, id string, body map[string]any, superuser bool, check Cond, adjust func(pgx.Tx) (map[string]any, error), within func(context.Context, pgx.Tx) error) (Record, error) {
 	if !IsUUID(id) || check.none() {
 		return nil, ErrNotFound
 	}
-	values, errs := prepare(c, body, false, superuser)
-	if errs != nil {
-		return nil, errs
+	var knownEmail string
+	if _, hasPw := body["password"]; hasPw && c.Type == schema.TypeAuth {
+		// Email saat ini dipakai pemeriksaan "password mengandung email"; baris yang tidak ada
+		// dibiarkan jatuh ke ErrNotFound di UPDATE.
+		_ = s.Pool.QueryRow(ctx, `SELECT email FROM `+schema.Ident(c.Name)+` WHERE id = $1`, id).Scan(&knownEmail)
+	}
+	var values map[string]any
+	if adjust == nil {
+		v, errs := prepare(c, body, false, superuser, knownEmail)
+		if errs != nil {
+			return nil, errs
+		}
+		values = v
 	}
 	var rec, original Record
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		// F-04: ganti password/email record auth oleh non-superuser wajib oldPassword. Diperiksa lebih
+		// dulu, pada baris yang sudah dikunci dengan rule update, sebelum hook atau perubahan apa pun.
+		if err := requireOldPassword(ctx, tx, c, id, body, superuser, check); err != nil {
+			return err
+		}
+		if within != nil {
+			if err := within(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if adjust != nil {
+			if _, err := lockRow(ctx, tx, c, id, check); err != nil {
+				return err
+			}
+			b, err := adjust(tx)
+			if err != nil {
+				return err
+			}
+			body = b
+			v, errs := prepare(c, body, false, superuser, knownEmail)
+			if errs != nil {
+				return errs
+			}
+			values = v
+		}
 		if s.hasHook(HookUpdate.BeforeEvent(), c) {
 			// Hook hanya berjalan bila baris lolos rule update; barisnya dikunci sampai COMMIT.
 			row, err := lockRow(ctx, tx, c, id, check)
@@ -763,21 +977,43 @@ func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, b
 			// e.record = baris lama + perubahan dari body, seperti hasil akhir yang akan disimpan.
 			merged := maps.Clone(map[string]any(row))
 			maps.Copy(merged, body)
-			ev := &HookEvent{Collection: c, Action: HookUpdate, Record: merged, Original: maps.Clone(row), Auth: authFrom(ctx), DB: tx}
+			ev := &HookEvent{Collection: c, Action: HookUpdate, Record: merged, Original: maps.Clone(row), Auth: authFrom(ctx), System: systemFrom(ctx), DB: tx}
 			if err := s.Hooks.RunBefore(ctx, ev); err != nil {
 				return err
 			}
-			v, errs := prepare(c, changedFields(body, row, ev.Record), false, true)
+			v, errs := prepare(c, changedFields(body, row, ev.Record), false, true, knownEmail)
 			if errs != nil {
 				return errs
 			}
 			values = v
+		}
+		if err := resetVerifiedOnEmailChange(ctx, tx, c, id, values); err != nil {
+			return err
+		}
+		var oldFiles map[string]string
+		if s.Files != nil {
+			o, err := fileColumns(ctx, tx, c, id, values)
+			if err != nil {
+				return err
+			}
+			oldFiles = o
 		}
 		r, err := updateRow(ctx, tx, c, id, values, check)
 		if err != nil {
 			return err
 		}
 		rec = r
+		applyMultiFiles(c, rec, values)
+		if err := s.syncUpdated(ctx, tx, c, id, values, oldFiles); err != nil {
+			return err
+		}
+		// Ganti password mencabut sesi lain di transaksi yang sama: pemilik lama (atau pencuri
+		// token) tidak bisa terus memakai refresh token lama.
+		if _, changed := values["password_hash"]; changed && c.Type == schema.TypeAuth {
+			if _, err := auth.RevokeAll(ctx, tx, c.Name, id, sessionFrom(ctx), auth.RevokePasswordChanged, time.Now()); err != nil {
+				return err
+			}
+		}
 		return emit(ctx, tx, c, EventUpdate, rec)
 	})
 	if err != nil {
@@ -787,6 +1023,35 @@ func (s *Service) Update(ctx context.Context, c *schema.Collection, id string, b
 	return rec, nil
 }
 
+// resetVerifiedOnEmailChange menurunkan `verified` bila email record auth diganti ke alamat lain:
+// status terverifikasi milik alamat lama tidak boleh menempel pada alamat yang belum dibuktikan
+// (rule `@request.auth.verified = true` bisa dilewati). Tidak berlaku untuk perubahan sistem
+// (konfirmasi verifikasi) dan bila body mengisi `verified` secara eksplisit (hanya superuser yang
+// boleh, lihat writable). Perbedaan huruf besar-kecil saja tidak dianggap penggantian.
+func resetVerifiedOnEmailChange(ctx context.Context, tx pgx.Tx, c *schema.Collection, id string, values map[string]any) error {
+	if c.Type != schema.TypeAuth || systemFrom(ctx) {
+		return nil
+	}
+	next, ok := values["email"].(string)
+	if !ok {
+		return nil
+	}
+	if _, explicit := values["verified"]; explicit {
+		return nil
+	}
+	var current string
+	if err := tx.QueryRow(ctx, `SELECT email FROM `+schema.Ident(c.Name)+` WHERE id = $1`, id).Scan(&current); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // dibiarkan jatuh ke ErrNotFound di UPDATE
+		}
+		return err
+	}
+	if !sameEmail(current, next) {
+		values["verified"] = false
+	}
+	return nil
+}
+
 func updateRow(ctx context.Context, tx pgx.Tx, c *schema.Collection, id string, values map[string]any, check Cond) (Record, error) {
 	args := append([]any{}, check.Args...)
 	args = append(args, id)
@@ -794,6 +1059,9 @@ func updateRow(ctx context.Context, tx pgx.Tx, c *schema.Collection, id string, 
 	sets := []string{schema.Ident("updated_at") + " = now()"}
 	cols := make([]string, 0, len(values))
 	for col := range values {
+		if f, ok := c.Field(col); ok && f.Multi() {
+			continue // berkas banyak: tidak punya kolom, diselaraskan lewat files.Sync
+		}
 		cols = append(cols, col)
 	}
 	sort.Strings(cols) // urutan parameter stabil
@@ -834,10 +1102,18 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 			}
 			deleted = row
 			if s.hasHook(HookDelete.BeforeEvent(), c) {
-				if err := s.Hooks.RunBefore(ctx, &HookEvent{Collection: c, Action: HookDelete, Record: maps.Clone(row), Original: row, Auth: authFrom(ctx), DB: tx}); err != nil {
+				if err := s.Hooks.RunBefore(ctx, &HookEvent{Collection: c, Action: HookDelete, Record: maps.Clone(row), Original: row, Auth: authFrom(ctx), System: systemFrom(ctx), DB: tx}); err != nil {
 					return err
 				}
 			}
+		}
+		var oldFiles map[string]string
+		if s.Files != nil {
+			o, err := fileColumns(ctx, tx, c, id, nil)
+			if err != nil {
+				return err
+			}
+			oldFiles = o
 		}
 		// RETURNING memberi snapshot baris sebelum hilang, untuk event delete realtime.
 		rows, err := tx.Query(ctx,
@@ -861,6 +1137,9 @@ func (s *Service) Delete(ctx context.Context, c *schema.Collection, id string, c
 		// Data terakhir = baris tepat saat DELETE (termasuk perubahan hook before* di transaksi
 		// ini). Event realtime dan hook after* memakai data yang sama.
 		deleted = items[0]
+		if err := s.releaseDeleted(ctx, tx, c, id, oldFiles); err != nil {
+			return err
+		}
 		if err := emit(ctx, tx, c, EventDelete, deleted); err != nil {
 			return err
 		}

@@ -271,6 +271,9 @@ func (cp *compiler) field(f Field) (side, error) {
 		if def.Hidden && !cp.opts.AllowHidden {
 			return side{}, &CompileError{f.Pos, fmt.Sprintf("Field “%s” tidak bisa dipakai di filter.", name)}
 		}
+		if def.Multi() {
+			return side{}, &CompileError{f.Pos, fmt.Sprintf("Field “%s” menyimpan banyak berkas (maxFiles > 1) dan tidak bisa dipakai di filter.", name)}
+		}
 		ref := alias + "." + schema.Ident(name)
 		if i == len(f.Path)-1 {
 			expr := ref
@@ -405,6 +408,31 @@ func cast(k kind) string {
 	return "::text"
 }
 
+// anonAuthCompare: pemanggil anonim membandingkan @request.auth.* dengan field atau variabel lain
+// (mis. owner = @request.auth.id, @request.auth.id = @request.body.owner). Walau @request.auth.*
+// bernilai "" untuk anonim (PRD 2.3), perbandingan seperti ini tidak boleh cocok dengan nilai kosong;
+// tanpa aturan ini rule "owner = @request.auth.id" meloloskan anonim ke semua record tanpa pemilik.
+// Hasilnya tetap: operator positif (=, ~, >, ... dan varian ?) salah, negatif (!=, !~) benar.
+// Perbandingan dengan literal (@request.auth.id != "", @request.auth.role = "admin") tidak berubah.
+// Dipakai compiler SQL dan evaluator memori supaya hasil keduanya identik.
+func anonAuthCompare(c Compare, ctx Context) (result, fixed bool) {
+	if ctx.Auth != nil {
+		return false, false
+	}
+	isAuth := func(o Operand) bool {
+		v, ok := o.(Var)
+		return ok && strings.HasPrefix(v.Name, "request.auth.")
+	}
+	// Sisi lain literal atau sesama @request.auth.* → tetap dihitung sebagai konstanta.
+	_, lLit := c.Left.(Literal)
+	_, rLit := c.Right.(Literal)
+	if isAuth(c.Left) == isAuth(c.Right) || (isAuth(c.Left) && rLit) || (isAuth(c.Right) && lLit) {
+		return false, false
+	}
+	op := strings.TrimPrefix(c.Op, "?")
+	return op == "!=" || op == "!~", true
+}
+
 var opSQL = map[string]string{"=": "=", "!=": "<>", ">": ">", ">=": ">=", "<": "<", "<=": "<="}
 
 func (cp *compiler) compare(c Compare) (string, error) {
@@ -422,6 +450,9 @@ func (cp *compiler) compare(c Compare) (string, error) {
 		return "", err
 	}
 
+	if res, fixed := anonAuthCompare(c, cp.ctx); fixed {
+		return boolSQL(res), nil
+	}
 	// Kedua sisi diketahui (mis. @request.auth.id != ""): hasil dihitung sekarang.
 	if l.known && r.known {
 		return boolSQL(evalConst(op, l.value, r.value)), nil

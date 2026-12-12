@@ -3,6 +3,8 @@ package filter
 import (
 	"strings"
 	"testing"
+
+	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
 func TestValidateRule(t *testing.T) {
@@ -57,5 +59,30 @@ func TestValidateRule(t *testing.T) {
 	// (delete tidak punya body, jadi rule ini juga dilaporkan tidak pernah lolos.)
 	if len(got.Warnings) != 2 || got.Warnings[0].Pos != 13 || !strings.Contains(got.Warnings[1].Message, "tidak pernah lolos") {
 		t.Errorf("warning pos: %+v", got.Warnings)
+	}
+}
+
+func TestValidateRulePublicAuthWrite(t *testing.T) {
+	has := func(op, src string, col *schema.Collection) bool {
+		for _, w := range ValidateRule(src, col, resolveTest, RuleOptions{Op: op, AuthCollection: usersCol}).Warnings {
+			if strings.Contains(w.Message, "email dan password") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, op := range []string{"update", "delete"} {
+		if !has(op, "@public", usersCol) {
+			t.Errorf("%s @public di collection auth harus diperingatkan", op)
+		}
+		if has(op, `@request.auth.id = id`, usersCol) {
+			t.Errorf("%s dengan rule pemilik tidak boleh diperingatkan", op)
+		}
+		if has(op, "@public", postsCol) {
+			t.Errorf("%s @public di collection biasa tidak diperingatkan", op)
+		}
+	}
+	if has("view", "@public", usersCol) {
+		t.Error("view tidak diperingatkan")
 	}
 }

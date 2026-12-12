@@ -130,23 +130,62 @@ func TestSchedulerErrorAndInvalid(t *testing.T) {
 }
 
 // Jadwal berikutnya datang saat job masih berjalan → "skipped", tidak tumpang tindih.
+//
+// Tanpa jeda tetap: job "lambat" di sini berhenti di gerbang (advisory lock milik tes) sampai tes
+// melepasnya, dan tes baru memicu jadwal kedua setelah Postgres melaporkan job pertama benar-benar
+// sedang menunggu gerbang (artinya kunci job sudah dipegang dan handler sedang berjalan).
 func TestSchedulerSkipsOverlap(t *testing.T) {
-	pool, store := cronEnv(t, jobsSrc)
+	const gateKey = 7001
+	pool, store := cronEnv(t, `cronAdd("lambat", "0 0 1 1 *", (e) => {
+  $app.db().query("SELECT pg_advisory_xact_lock(7001)");
+});`)
+	ctx := context.Background()
 	var lambat hooks.Registration
 	for _, j := range store.Current().CronJobs() {
 		if j.Name == "lambat" {
 			lambat = j
 		}
 	}
+	gate, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Release()
+	if _, err := gate.Exec(ctx, `SELECT pg_advisory_lock($1)`, gateKey); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			if _, err := gate.Exec(ctx, `SELECT pg_advisory_unlock($1)`, gateKey); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	defer release()
+
 	s := &hooks.Scheduler{Store: store, Pool: pool, Instance: "a"}
 	t1 := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	first := make(chan hooks.CronResult)
-	go func() { first <- s.RunJob(context.Background(), lambat, t1) }()
-	time.Sleep(150 * time.Millisecond)
-	second := (&hooks.Scheduler{Store: store, Pool: pool, Instance: "b"}).RunJob(context.Background(), lambat, t1.Add(time.Minute))
+	first := make(chan hooks.CronResult, 1)
+	go func() { first <- s.RunJob(ctx, lambat, t1) }()
+	// Handler job pertama sedang berjalan = ada sesi yang menunggu gerbang.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if countRows(t, pool, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 0 AND objid = $1 AND objsubid = 1`, gateKey) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("job pertama tidak pernah mulai berjalan")
+		}
+	}
+	running := time.Now()
+	second := (&hooks.Scheduler{Store: store, Pool: pool, Instance: "b"}).RunJob(ctx, lambat, t1.Add(time.Minute))
 	if second.Status != hooks.CronSkipped {
 		t.Fatalf("second: %+v", second)
 	}
+	// Tahan job pertama sampai durasinya pasti di atas ambang yang diperiksa di bawah, lalu lepaskan.
+	time.Sleep(time.Until(running.Add(400 * time.Millisecond)))
+	release()
 	if r := <-first; r.Status != hooks.CronOK {
 		t.Fatalf("first: %+v", r)
 	}

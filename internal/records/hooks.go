@@ -44,7 +44,12 @@ type HookEvent struct {
 	Original Record
 	// Auth record pengguna yang login (nil = anonim/superuser).
 	Auth map[string]any
-	DB   DB
+	// System true bila perubahan dilakukan server sendiri atas permintaan yang terverifikasi di luar
+	// rule pengguna (mis. konfirmasi verifikasi email), lewat Service.UpdateSystem. Rule update
+	// pengguna tidak dinilai dan Auth kosong; hook tidak boleh mengandalkan Auth untuk
+	// memutuskan siapa pelakunya. Di hook JS tersedia sebagai e.system.
+	System bool
+	DB     DB
 }
 
 // HookRunner menjalankan hook record (implementasi: runtime goja di paket hooks).
@@ -81,6 +86,28 @@ func WithAuth(ctx context.Context, auth map[string]any) context.Context {
 	return context.WithValue(ctx, ctxAuthKey{}, auth)
 }
 
+type ctxSystemKey struct{}
+
+// WithSystem menandai context sebagai perubahan sistem (lihat HookEvent.System).
+func WithSystem(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ctxSystemKey{}, true)
+}
+
+func systemFrom(ctx context.Context) bool { v, _ := ctx.Value(ctxSystemKey{}).(bool); return v }
+
+type ctxSessionKey struct{}
+
+// WithSession menyimpan id sesi pemanggil. Saat password record auth diganti, semua sesi akun itu
+// dicabut kecuali yang ini, supaya orang yang mengganti password tidak ikut keluar.
+func WithSession(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, ctxSessionKey{}, id)
+}
+
+func sessionFrom(ctx context.Context) string {
+	id, _ := ctx.Value(ctxSessionKey{}).(string)
+	return id
+}
+
 func authFrom(ctx context.Context) map[string]any {
 	a, _ := ctx.Value(ctxAuthKey{}).(map[string]any)
 	return a
@@ -95,7 +122,7 @@ func (s *Service) runAfter(ctx context.Context, c *schema.Collection, a HookActi
 	if !s.hasHook(a.AfterEvent(), c) {
 		return
 	}
-	s.Hooks.RunAfter(context.WithoutCancel(ctx), &HookEvent{Collection: c, Action: a, Record: maps.Clone(rec), Original: original, Auth: authFrom(ctx), DB: s.Pool})
+	s.Hooks.RunAfter(context.WithoutCancel(ctx), &HookEvent{Collection: c, Action: a, Record: maps.Clone(rec), Original: original, Auth: authFrom(ctx), System: systemFrom(ctx), DB: s.Pool})
 }
 
 // lockRow membaca baris yang lolos rule dan menguncinya sampai transaksi selesai (untuk hook).

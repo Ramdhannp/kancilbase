@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Ramdhannp/kancilbase/internal/auth"
+	"github.com/Ramdhannp/kancilbase/internal/config"
 	"github.com/Ramdhannp/kancilbase/internal/migrate"
 )
 
@@ -21,8 +22,11 @@ type startupInfo struct {
 	Env      string
 	BaseURL  string // tanpa garis miring di akhir
 	Postgres string // "" = DATABASE_URL; selain itu keterangan Postgres lokal
-	// NeedsSetup: belum ada superuser.
+	// NeedsSetup: belum ada superuser. SetupToken: KANCIL_SETUP_TOKEN diatur (halaman setup meminta token).
 	NeedsSetup bool
+	SetupToken bool
+	// Metrics: KANCIL_METRICS_TOKEN diatur, jadi /api/metrics aktif (tokennya tidak pernah dicetak).
+	Metrics bool
 	// MigrationsDir dan Pending (-1 = tidak diketahui).
 	MigrationsDir string
 	Pending       int
@@ -30,6 +34,9 @@ type startupInfo struct {
 	HooksDir string
 	Hooks    int
 	Watching bool
+	// CORS origin yang diizinkan memanggil API ("" = nonaktif); TrustedProxies daftar CIDR proxy tepercaya ("" = tidak ada).
+	CORS           string
+	TrustedProxies string
 }
 
 // baseURL alamat yang dicetak: --public-url bila diisi, selain itu alamat listen dengan host
@@ -41,6 +48,19 @@ func baseURL(publicURL string, addr net.Addr) string {
 	return "http://" + displayAddr(addr)
 }
 
+// setupUnprotected: production tanpa superuser dan tanpa token setup, jadi siapa pun yang tiba di
+// halaman setup lebih dulu mengambil alih instance.
+func (s startupInfo) setupUnprotected() bool {
+	return s.NeedsSetup && s.Env == config.EnvProduction && !s.SetupToken
+}
+
+// cliSuperuserUsable: `kancil superuser create` hanya bisa dijalankan langsung bila pemakai
+// memegang DATABASE_URL. Pada Postgres tertanam milik `kancil dev` DSN-nya tidak dicetak (port
+// dan akses lokal itu urusan internal dev), jadi banner hanya menyarankan halaman setup di admin UI.
+func (s startupInfo) cliSuperuserUsable() bool {
+	return s.Postgres == ""
+}
+
 func printStartup(w io.Writer, s startupInfo) {
 	name := "KancilBase " + s.Version
 	if s.Version == "" || s.Version == "dev" {
@@ -49,8 +69,25 @@ func printStartup(w io.Writer, s startupInfo) {
 	fmt.Fprintf(w, "\n%s berjalan (mode %s)\n\n", name, s.Env)
 	fmt.Fprintf(w, "  Admin UI   %s/_/\n", s.BaseURL)
 	fmt.Fprintf(w, "  REST API   %s/api/\n", s.BaseURL)
-	fmt.Fprintf(w, "  Health     %s/api/health\n", s.BaseURL)
-	if s.NeedsSetup {
+	fmt.Fprintf(w, "  Health     %s/api/health (siap: %s/api/health?ready=1)\n", s.BaseURL, s.BaseURL)
+	if s.Metrics {
+		fmt.Fprintf(w, "  Metrics    %s/api/metrics (Authorization: Bearer %s)\n", s.BaseURL, EnvMetricsToken)
+	}
+	switch {
+	case s.setupUnprotected():
+		fmt.Fprintln(w, "\n  ⚠ PERINGATAN: instance production ini belum punya superuser dan KANCIL_SETUP_TOKEN tidak diatur.")
+		fmt.Fprintf(w, "    Siapa pun yang membuka %s/_/ lebih dulu bisa membuat superuser dan mengambil alih instance.\n", s.BaseURL)
+		fmt.Fprintln(w, "    Buat superuser lewat CLI sebelum instance ini bisa diakses dari jaringan:")
+		fmt.Fprintln(w, "      kancil superuser create --email admin@contoh.id")
+		fmt.Fprintf(w, "    atau setel %s (minimal %d karakter acak) agar halaman setup meminta token itu.\n", EnvSetupToken, MinSetupTokenLen)
+	case s.NeedsSetup && s.SetupToken && !s.cliSuperuserUsable():
+		fmt.Fprintf(w, "\n  Belum ada superuser. Buka %s/_/ dan isi token setup (%s) untuk membuatnya.\n", s.BaseURL, EnvSetupToken)
+	case s.NeedsSetup && !s.cliSuperuserUsable():
+		fmt.Fprintf(w, "\n  Belum ada superuser. Buka %s/_/ untuk membuatnya.\n", s.BaseURL)
+	case s.NeedsSetup && s.SetupToken:
+		fmt.Fprintf(w, "\n  Belum ada superuser. Buka %s/_/ dan isi token setup (%s),\n", s.BaseURL, EnvSetupToken)
+		fmt.Fprintln(w, "  atau jalankan: kancil superuser create --email admin@contoh.id")
+	case s.NeedsSetup:
 		fmt.Fprintf(w, "\n  Belum ada superuser. Buka %s/_/ untuk membuatnya,\n", s.BaseURL)
 		fmt.Fprintln(w, "  atau jalankan: kancil superuser create --email admin@contoh.id")
 	}
@@ -70,6 +107,14 @@ func printStartup(w io.Writer, s startupInfo) {
 		fmt.Fprintf(w, "  Hooks      %s (%d file, dimuat ulang otomatis)\n", s.HooksDir, s.Hooks)
 	default:
 		fmt.Fprintf(w, "  Hooks      %s (%d file)\n", s.HooksDir, s.Hooks)
+	}
+	if s.CORS != "" {
+		fmt.Fprintf(w, "  CORS       %s (KANCIL_CORS_ORIGINS; /api/admin dan /_/ tidak pernah)\n", s.CORS)
+	} else {
+		fmt.Fprintln(w, "  CORS       nonaktif (KANCIL_CORS_ORIGINS kosong)")
+	}
+	if s.TrustedProxies != "" {
+		fmt.Fprintf(w, "  Proxy      %s dipercaya untuk X-Forwarded-For/-Proto (KANCIL_TRUSTED_PROXIES)\n", strings.Join(strings.Fields(strings.ReplaceAll(s.TrustedProxies, ",", " ")), ", "))
 	}
 	if s.Postgres != "" {
 		fmt.Fprintf(w, "  Postgres   %s\n", s.Postgres)

@@ -1,240 +1,152 @@
-import { useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, CircleSlash, Lock, Plus, Plug, PlugZap, X } from "lucide-react";
+import { useState } from "react";
+import { Loader2, Plug, PlugZap, Plus, Trash2, X } from "lucide-react";
 import type { Collection } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { CopyButton } from "@/components/CopyButton";
-import { BASE_URL } from "@/lib/api";
-import { recordLabel } from "@/lib/records";
-import { subscribeSnippet, topicAccess, type Subscriber, type TopicAccess } from "@/lib/realtime";
+import { Input } from "@/components/ui/input";
+import { limitLevel, planAddMany, planAddTopic } from "@/lib/realtime";
 import { cn } from "@/lib/utils";
 
-const ACCESS_ICON: Record<TopicAccess["kind"], { icon: typeof CheckCircle2; className: string }> = {
-  all: { icon: CheckCircle2, className: "text-primary" },
-  some: { icon: AlertTriangle, className: "text-accent" },
-  none: { icon: CircleSlash, className: "text-danger" },
-  locked: { icon: Lock, className: "text-danger" },
-  invalid: { icon: AlertTriangle, className: "text-danger" },
-};
+/** Batas topik per koneksi di server (site/id/reference/realtime-sse.md); server tetap yang memutuskan lewat galat `realtime_topic_limit`. */
+export const MAX_TOPICS = 25;
 
 interface SubscriptionPanelProps {
   collections: Collection[];
-  maxTopics: number;
-  /** Koneksi uji yang sedang tersambung (null bila belum). */
-  connectedId: string | null;
-  received: number;
-  onConnect: (subscriber: Subscriber, topics: string[]) => void;
+  /** Topik yang sedang dilanggan (null = tidak tersambung). */
+  active: string[] | null;
+  busy: boolean;
+  onConnect: (topics: string[]) => void;
   onDisconnect: () => void;
 }
 
-export function SubscriptionPanel({ collections, maxTopics, connectedId, received, onConnect, onDisconnect }: SubscriptionPanelProps) {
-  // Collection view tidak menghasilkan event (tidak ada INSERT/UPDATE/DELETE langsung).
+/** Pilih topik (collection atau satu record) lalu sambungkan EventSource sungguhan dengan sesi admin. */
+export function SubscriptionPanel({ collections, active, busy, onConnect, onDisconnect }: SubscriptionPanelProps) {
+  // Collection view tidak menghasilkan event (tidak ada INSERT/UPDATE/DELETE langsung); collection internal ditolak server.
   const targets = collections.filter((c) => c.type !== "view" && !c.name.startsWith("_"));
-  const users = collections.find((c) => c.name === "users")?.records ?? [];
-
-  const [who, setWho] = useState("anon");
-  const [colName, setColName] = useState(targets.find((c) => c.name === "posts")?.name ?? targets[0]?.name ?? "");
+  const [colName, setColName] = useState(targets.find((c) => !c.isSystem)?.name ?? targets[0]?.name ?? "");
   const [scope, setScope] = useState<"collection" | "record">("collection");
   const [recordId, setRecordId] = useState("");
-  const [topics, setTopics] = useState<string[]>(["posts"]);
-  const [snippet, setSnippet] = useState<"curl" | "sdk">("sdk");
+  const [topics, setTopics] = useState<string[]>(() => (targets[0] ? [targets.find((c) => !c.isSystem)?.name ?? targets[0].name] : []));
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const subscriber: Subscriber = useMemo(() => {
-    if (who === "anon") return { kind: "anon" };
-    if (who === "superuser") return { kind: "superuser" };
-    const record = users.find((u) => u.id === who);
-    return record ? { kind: "user", record } : { kind: "anon" };
-  }, [who, users]);
-
-  const col = targets.find((c) => c.name === colName);
-  const records = col?.records ?? [];
-  const candidate = scope === "collection" ? colName : recordId ? `${colName}/${recordId}` : "";
-  const full = topics.length >= maxTopics;
-  const duplicate = candidate !== "" && topics.includes(candidate);
-  const covered = scope === "record" && topics.includes(colName);
-  const addError = !candidate
-    ? scope === "record"
-      ? "Pilih record dulu."
-      : null
-    : duplicate
-      ? "Topik ini sudah ada."
-      : full
-        ? `Batas ${maxTopics} topik per koneksi tercapai; server menolak topik berikutnya.`
-        : null;
+  const candidate = scope === "collection" ? colName : recordId.trim() ? `${colName}/${recordId.trim()}` : "";
+  const plan = planAddTopic(topics, candidate, MAX_TOPICS);
+  const addError = !candidate ? (scope === "record" ? "Isi id record dulu." : null) : (plan.error ?? null);
+  const level = limitLevel(topics.length, MAX_TOPICS);
+  const connected = active !== null;
+  const dirty = connected && active.join(",") !== topics.join(",");
 
   function add() {
     if (addError || !candidate) return;
-    // Topik collection mencakup semua record-nya: topik record yang sama jadi berlebihan.
-    setTopics((ts) => (scope === "collection" ? [...ts.filter((t) => t.split("/")[0] !== colName), candidate] : [...ts, candidate]));
+    setTopics(plan.next);
+    setNotice(plan.replaced.length ? `Topik “${candidate}” menggantikan ${plan.replaced.length} topik record karena sudah mencakupnya.` : null);
+    setRecordId("");
   }
 
-  const connected = connectedId !== null;
-  const code = subscribeSnippet(topics.length ? topics : ["posts"], subscriber, BASE_URL);
+  function addAll() {
+    const res = planAddMany(topics, targets.map((c) => c.name), MAX_TOPICS);
+    setTopics(res.next);
+    setNotice(res.skipped.length ? `${res.added.length} collection ditambahkan; ${res.skipped.length} tidak muat di batas ${MAX_TOPICS} topik.` : res.added.length ? `${res.added.length} collection ditambahkan.` : null);
+  }
 
   return (
     <section aria-labelledby="rt-sub-title" className="rounded-lg border border-border bg-surface">
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2.5">
         <h2 id="rt-sub-title" className="text-sm font-semibold">
-          Panel langganan
+          Langganan
         </h2>
-        <span className="text-xs text-fg-muted">Coba berlangganan collection atau satu record sebagai pengguna tertentu.</span>
-        {connected && (
-          <Badge tone="primary" className="ml-auto font-mono">
-            {connectedId} · {received} event diterima
-          </Badge>
-        )}
+        <span className="text-xs text-fg-muted">Koneksi SSE nyata dengan sesi admin (superuser menerima semua event).</span>
+        <Badge tone={level === "full" ? "danger" : level === "near" ? "accent" : "neutral"} className="ml-auto font-mono">
+          {topics.length}/{MAX_TOPICS} topik
+        </Badge>
       </div>
 
-      <div className="grid gap-4 p-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <div className="space-y-3 text-xs">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1">
-              <span className="font-medium">Berlangganan sebagai</span>
-              <select
-                value={who}
-                onChange={(e) => setWho(e.target.value)}
-                disabled={connected}
-                className="h-8 w-full rounded-md border border-border bg-surface px-2 text-[13px] disabled:opacity-60"
-              >
-                <option value="anon">Anonim (tanpa token)</option>
-                <optgroup label="users">
-                  {users.slice(0, 8).map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {recordLabel(u)}
-                    </option>
-                  ))}
-                </optgroup>
-                <option value="superuser">Superuser</option>
-              </select>
+      <div className="space-y-3 p-3">
+        <div className="grid gap-2 sm:grid-cols-[1fr_auto_1fr_auto]">
+          <div>
+            <label htmlFor="rt-col" className="mb-1 block text-xs font-medium text-fg-muted">
+              Collection
             </label>
-            <label className="space-y-1">
-              <span className="font-medium">Collection</span>
-              <select
-                value={colName}
-                onChange={(e) => {
-                  setColName(e.target.value);
-                  setRecordId("");
-                }}
-                className="h-8 w-full rounded-md border border-border bg-surface px-2 font-mono text-[13px]"
-              >
-                {targets.map((c) => (
-                  <option key={c.id} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <select id="rt-col" value={colName} onChange={(e) => setColName(e.target.value)} className="h-8 w-full rounded-md border border-border bg-surface px-2 font-mono text-[13px]">
+              {targets.map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
           </div>
-
-          <fieldset className="space-y-1.5">
-            <legend className="font-medium">Cakupan</legend>
-            <div className="flex flex-wrap gap-3">
-              {(
-                [
-                  ["collection", "Semua record", `topik “${colName}”`],
-                  ["record", "Satu record", `topik “${colName}/<id>”`],
-                ] as const
-              ).map(([value, label, hint]) => (
-                <label key={value} className="flex items-center gap-1.5">
-                  <input type="radio" name="rt-scope" value={value} checked={scope === value} onChange={() => setScope(value)} className="accent-primary" />
-                  {label} <span className="font-mono text-fg-muted">{hint}</span>
-                </label>
+          <div>
+            <span className="mb-1 block text-xs font-medium text-fg-muted">Cakupan</span>
+            <div className="inline-flex rounded-md border border-border p-0.5 text-xs" role="group" aria-label="Cakupan topik">
+              {(["collection", "record"] as const).map((v) => (
+                <button key={v} type="button" aria-pressed={scope === v} onClick={() => setScope(v)} className={cn("rounded-sm px-2.5 py-1", scope === v ? "bg-sidebar text-white" : "text-fg-muted hover:text-fg")}>
+                  {v === "collection" ? "Semua record" : "Satu record"}
+                </button>
               ))}
             </div>
-            {scope === "record" && (
-              <select
-                value={recordId}
-                onChange={(e) => setRecordId(e.target.value)}
-                aria-label="Record"
-                className="h-8 w-full rounded-md border border-border bg-surface px-2 text-[13px]"
-              >
-                <option value="">Pilih record…</option>
-                {records.slice(0, 30).map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {recordLabel(r)} — {r.id.slice(0, 8)}
-                  </option>
-                ))}
-              </select>
-            )}
-            {covered && <p className="text-fg-muted">Topik “{colName}” sudah mencakup record ini; topik record tidak menambah event.</p>}
-          </fieldset>
-
-          <div className="flex items-center gap-2">
-            <Button size="sm" onClick={add} disabled={!!addError || !candidate}>
-              <Plus aria-hidden="true" />
-              Tambah topik
-            </Button>
-            {addError && candidate && <span className="text-danger">{addError}</span>}
-            <span className={cn("ml-auto font-mono", full ? "text-danger" : "text-fg-muted")}>
-              {topics.length}/{maxTopics} topik
-            </span>
           </div>
-
-          <ul className="divide-y divide-border rounded-md border border-border" aria-label="Topik langganan">
-            {topics.length === 0 && <li className="px-3 py-4 text-center text-fg-muted">Belum ada topik.</li>}
-            {topics.map((t) => {
-              const access = topicAccess(collections, t, subscriber);
-              const { icon: Icon, className } = ACCESS_ICON[access.kind];
-              return (
-                <li key={t} className="flex items-start gap-2 px-3 py-2">
-                  <Icon className={cn("mt-px size-3.5 shrink-0", className)} aria-hidden="true" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-mono font-medium">{t}</p>
-                    <p className="text-fg-muted">{access.text}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setTopics((ts) => ts.filter((x) => x !== t))}
-                    className="rounded p-0.5 text-fg-muted hover:bg-surface-muted hover:text-fg"
-                    aria-label={`Hapus topik ${t}`}
-                  >
-                    <X className="size-3.5" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-
-          {connected ? (
-            <Button size="sm" variant="outline" onClick={onDisconnect}>
-              <Plug aria-hidden="true" />
-              Putuskan koneksi uji
+          <div>
+            <label htmlFor="rt-rec" className="mb-1 block text-xs font-medium text-fg-muted">
+              Id record
+            </label>
+            <Input id="rt-rec" value={recordId} onChange={(e) => setRecordId(e.target.value)} disabled={scope !== "record"} placeholder="uuid" className="h-8 font-mono" />
+          </div>
+          <div className="flex items-end gap-1.5">
+            <Button onClick={add} disabled={!!addError || !candidate}>
+              <Plus aria-hidden="true" />
+              Tambah
             </Button>
-          ) : (
-            <Button size="sm" variant="primary" onClick={() => onConnect(subscriber, topics)} disabled={topics.length === 0}>
-              <PlugZap aria-hidden="true" />
-              Hubungkan koneksi uji
-            </Button>
+          </div>
+        </div>
+        {addError && <p className="text-xs text-danger">{addError}</p>}
+        {notice && (
+          <p role="status" className="rounded-md bg-surface-muted px-2.5 py-1.5 text-xs text-fg-muted">
+            {notice}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {topics.length === 0 ? <span className="text-xs text-fg-muted">Belum ada topik.</span> : null}
+          {topics.map((t) => (
+            <span key={t} className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-muted px-2 py-1 font-mono text-xs">
+              {t}
+              <button type="button" onClick={() => setTopics(topics.filter((x) => x !== t))} className="rounded-sm text-fg-muted hover:text-danger" aria-label={`Hapus topik ${t}`}>
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+          <button type="button" onClick={addAll} className="text-xs text-primary underline underline-offset-2">
+            + semua collection
+          </button>
+          {topics.length > 0 && (
+            <button type="button" onClick={() => setTopics([])} className="ml-auto inline-flex items-center gap-1 text-xs text-fg-muted hover:text-fg">
+              <Trash2 className="size-3" aria-hidden="true" />
+              Kosongkan
+            </button>
           )}
-          {connected && <p className="text-fg-muted">Ubah topik lalu hubungkan ulang: topik dikirim sekali saat koneksi SSE dibuka.</p>}
         </div>
 
-        <div className="min-w-0 space-y-2">
-          <div className="flex items-center gap-1" role="tablist" aria-label="Contoh kode">
-            {(
-              [
-                ["sdk", "JS SDK"],
-                ["curl", "curl"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={snippet === id}
-                onClick={() => setSnippet(id)}
-                className={cn("rounded-md px-2.5 py-1 text-xs font-medium", snippet === id ? "bg-fg text-surface" : "text-fg-muted hover:bg-surface-muted")}
-              >
-                {label}
-              </button>
-            ))}
-            <CopyButton text={code[snippet]} className="ml-auto" />
-          </div>
-          <pre className="max-h-80 overflow-auto rounded-md bg-sidebar p-3 font-mono text-[12px] leading-relaxed text-sidebar-text">{code[snippet]}</pre>
-          <p className="text-xs text-fg-muted">
-            Event berbentuk <span className="font-mono">{"{ action, record }"}</span>; field hidden seperti <span className="font-mono">password_hash</span> tidak pernah ikut.
-            EventSource menyambung ulang sendiri bila koneksi putus, dan heartbeat menjaga koneksi tetap hidup di balik proxy.
-          </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {connected ? (
+            <>
+              <Button variant="danger" onClick={onDisconnect}>
+                <Plug aria-hidden="true" />
+                Putuskan
+              </Button>
+              {dirty && (
+                <Button variant="primary" onClick={() => onConnect(topics)} disabled={topics.length === 0}>
+                  <PlugZap aria-hidden="true" />
+                  Terapkan topik baru
+                </Button>
+              )}
+            </>
+          ) : (
+            <Button variant="primary" onClick={() => onConnect(topics)} disabled={topics.length === 0 || busy}>
+              {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <PlugZap aria-hidden="true" />}
+              Hubungkan
+            </Button>
+          )}
+          <p className="text-xs text-fg-muted">Topik “posts” mencakup semua record; “posts/&lt;id&gt;” hanya satu record dan dilepas setelah record dihapus.</p>
         </div>
       </div>
     </section>

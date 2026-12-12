@@ -32,6 +32,9 @@ const (
 	OAuthNotLinked       = "not_linked"
 	OAuthEmailUnverified = "email_unverified"
 	OAuthProviderError   = "provider_error"
+	// OAuthSignupClosed akun belum ada dan rule create collection tidak mengizinkan pendaftaran
+	// anonim: login OAuth2 tidak boleh melewati rule yang berlaku untuk pendaftaran biasa.
+	OAuthSignupClosed = "signup_closed"
 )
 
 // OAuthError kegagalan login OAuth2 dengan kode yang bisa ditampilkan aplikasi.

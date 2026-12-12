@@ -52,7 +52,7 @@ func TestCompileVerdicts(t *testing.T) {
 		{"login required user", str(`@request.auth.id != ""`), user, Allow, "TRUE", nil},
 		{"anon only rule, logged in", str(`@request.auth.id = ""`), user, Deny, "FALSE", nil},
 		{"owner user", str(`owner = @request.auth.id`), user, Conditional, `(t."owner" = $1::uuid)`, []any{alice}},
-		{"owner anon", str(`owner = @request.auth.id`), anon, Conditional, `(t."owner" IS NULL)`, nil},
+		{"owner anon", str(`owner = @request.auth.id`), anon, NeedsLogin, "FALSE", nil},
 		{"mixed anon", str(`@request.auth.id != "" && status = "published"`), anon, NeedsLogin, "FALSE", nil},
 		{"mixed user", str(`@request.auth.verified = true && status = "published"`), user, Conditional, `(t."status" IS NULL OR t."status" <> $1::text)`, nil},
 		{"invalid rule denies", str(`nope = 1`), user, Deny, "FALSE", nil},
@@ -127,5 +127,44 @@ func TestParseCacheConcurrent(t *testing.T) {
 	e.mu.RUnlock()
 	if n > MaxCache {
 		t.Fatalf("cache exceeded limit: %d", n)
+	}
+}
+
+func TestHiddenFields(t *testing.T) {
+	c := &schema.Collection{Name: "posts", Fields: []schema.Field{
+		{Name: "title", Type: schema.FieldText},
+		{Name: "secret", Type: schema.FieldText, Hidden: true},
+		{Name: "pin", Type: schema.FieldText, Hidden: true},
+		{Name: "owner", Type: schema.FieldRelation, RelationTo: "users"},
+	}}
+	e := &Engine{}
+	str := func(s string) *string { return &s }
+	cases := []struct {
+		name string
+		rule *string
+		want []string
+	}{
+		{"nil", nil, nil},
+		{"kosong", str(""), nil},
+		{"rusak", str("secret ="), nil},
+		{"publik", str("@public"), nil},
+		{"tanpa hidden", str(`title = "a" && owner = @request.auth.id`), nil},
+		{"satu hidden", str(`secret != "x"`), []string{"secret"}},
+		{"hidden di kanan", str(`"x" = secret`), []string{"secret"}},
+		{"dua hidden terurut dan unik", str(`pin = "1" || secret = "a" || secret = "b"`), []string{"pin", "secret"}},
+		{"melalui relasi bukan hidden milik c", str(`owner.secret = "x"`), nil},
+		{"hidden di dalam kombinasi", str(`title = "a" && (pin = "1" || title = "b")`), []string{"pin"}},
+	}
+	for _, tc := range cases {
+		got := e.HiddenFields(c, tc.rule)
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: %v, mau %v", tc.name, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("%s: %v, mau %v", tc.name, got, tc.want)
+			}
+		}
 	}
 }

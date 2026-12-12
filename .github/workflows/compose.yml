@@ -1,0 +1,72 @@
+name: Compose
+
+# Uji `docker compose up` (P3-G2, jalur quickstart A): scripts/compose-smoke.sh membangun image dari
+# Dockerfile lewat docker-compose.yml, menunggu /api/health, membuat superuser lewat CLI di container,
+# membuat collection + record lewat API, lalu `docker compose down -v`. Tanpa MinIO atau image lain di
+# luar yang dipakai compose (postgres, node, golang, alpine).
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - docker-compose.yml
+      - Dockerfile
+      - .dockerignore
+      - scripts/build.sh
+      - scripts/compose-smoke.sh
+      - .github/workflows/compose.yml
+      - cmd/**
+      - internal/**
+      - migrations/**
+      - ui/**
+      - go.mod
+      - go.sum
+  push:
+    branches: [develop, main]
+    paths:
+      - docker-compose.yml
+      - Dockerfile
+      - .dockerignore
+      - scripts/build.sh
+      - scripts/compose-smoke.sh
+      - .github/workflows/compose.yml
+      - cmd/**
+      - internal/**
+      - migrations/**
+      - ui/**
+      - go.mod
+      - go.sum
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compose-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compose:
+    name: docker compose up (health + CRUD pertama)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      # Docker Hub kadang menjawab 5xx: tarik image dasar dengan beberapa percobaan sebelum build,
+      # supaya build/compose tidak gagal hanya karena satu tarikan yang sedang error.
+      - name: Tarik image dasar (dengan ulang)
+        run: |
+          set -euo pipefail
+          # Image dari baris FROM Dockerfile (yang bertag, bukan nama stage) dan dari `image:` di compose.
+          images="$( { sed -nE 's/^FROM ([^ ]+).*/\1/p' Dockerfile | grep ':'; sed -nE 's/^ +image: ([^ ]+).*/\1/p' docker-compose.yml | grep -v '^kancilbase:local$'; } | sort -u)"
+          echo "$images"
+          for img in $images; do
+            for attempt in 1 2 3 4; do
+              if docker pull -q "$img" >/dev/null; then echo "ok $img"; break; fi
+              [ "$attempt" -lt 4 ] || { echo "::error::gagal menarik $img"; exit 1; }
+              sleep $(( attempt * 10 ))
+            done
+          done
+
+      - name: docker compose smoke
+        run: scripts/compose-smoke.sh

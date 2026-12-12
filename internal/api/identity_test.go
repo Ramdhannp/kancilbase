@@ -113,7 +113,7 @@ func TestUserTokenRulesJWT(t *testing.T) {
 	if code, out := e.send("POST", "/api/collections/notes/records", map[string]any{"body": "punya rani", "owner": uid}, rani); code != 200 && code != 201 {
 		t.Fatalf("create sebagai pemilik: %d %v", code, out)
 	}
-	if code, _ := e.send("POST", "/api/collections/notes/records", map[string]any{"body": "x", "owner": uid}, nil); code != 403 {
+	if code, _ := e.send("POST", "/api/collections/notes/records", map[string]any{"body": "x", "owner": uid}, nil); code != 401 {
 		t.Fatalf("create anonim: %d", code)
 	}
 	code, out := e.send("GET", "/api/collections/notes/records", nil, rani)

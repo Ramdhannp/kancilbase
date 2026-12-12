@@ -1,0 +1,24 @@
+{
+  "name": "kancilbase-example-notes",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Aplikasi contoh KancilBase: catatan pribadi dengan login, realtime, dan lampiran berkas (SDK kancilbase).",
+  "type": "module",
+  "scripts": {
+    "setup:sdk": "npm --prefix ../../sdk/js ci --no-audit --no-fund && npm --prefix ../../sdk/js run build",
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "e2e": "node e2e/smoke.mjs",
+    "demo:gif": "node e2e/record-demo.mjs"
+  },
+  "dependencies": {
+    "kancilbase": "file:../../sdk/js"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "vite": "^7.0.0",
+    "playwright": "^1.63.0"
+  }
+}

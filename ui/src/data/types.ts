@@ -21,6 +21,10 @@ export interface Field {
   /** Untuk tipe `file`: batas ukuran (MB) dan whitelist MIME. */
   maxSizeMB?: number;
   mimeTypes?: string[];
+  /** Untuk tipe `file`: berkas boleh diunduh tanpa token (GET /api/files/{id}). */
+  public?: boolean;
+  /** Untuk tipe `file`: jumlah berkas maksimum (0/1 = satu berkas, 2–99 = daftar). */
+  maxFiles?: number;
 }
 
 /** `null` = rule kosong (terkunci, hanya superuser). `"@public"` = terbuka. */
@@ -40,7 +44,8 @@ export interface Collection {
   fields: Field[];
   rules: Rules;
   isSystem: boolean;
-  records: CollectionRecord[];
+  /** Jumlah record menurut server (`recordCount`); `records` baru dimuat halaman Records. */
+  recordCount?: number;
 }
 
 /** Satu baris perubahan rule di `_logs` (PRD FR-07: setiap perubahan rule dicatat). */
@@ -53,4 +58,10 @@ export interface RuleLogEntry {
   after: string | null;
   actor: string;
   at: string;
+  /** Alasan perubahan (dicatat server; wajib di production). */
+  reason?: string;
+  /** Mode server saat rule diubah. */
+  env?: string;
+  /** File migrasi yang memuat perubahan ini; kosong = belum ada di file. */
+  recordedIn?: string;
 }

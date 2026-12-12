@@ -261,3 +261,31 @@ func TestExportEndpoints(t *testing.T) {
 		t.Errorf("settings export: %d %v", resp.StatusCode, cfg)
 	}
 }
+
+// Folder migrasi yang tidak bisa dibaca tidak menggagalkan startup: pemeriksaan tetap jalan
+// dan error-nya masuk laporan sebagai peringatan. Setting warnRuleDrift dari Config dihormati.
+func TestStartupCheckUnreadableDirAndRuleDriftSetting(t *testing.T) {
+	e := newEnv(t)
+	dir := filepath.Join(t.TempDir(), "migrations")
+	if err := os.WriteFile(dir, []byte("bukan folder"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.api.MigrationsDir = dir
+	e.api.Config = &config.Config{WarnRuleDrift: true}
+	e.do("PATCH", "/api/admin/collections/users/rules", map[string]any{"rules": map[string]any{"view": "id = @request.auth.id"}})
+
+	rep := e.api.RunStartupCheck(context.Background())
+	found := false
+	for _, w := range rep.Warnings {
+		found = found || strings.Contains(w, "Gagal membaca folder migrasi "+dir)
+	}
+	if !found || !rep.RuleDriftChecked || len(rep.RuleDrift) != 1 {
+		t.Fatalf("folder tak terbaca: %+v", rep)
+	}
+
+	e.api.Config = &config.Config{WarnRuleDrift: false}
+	rep = e.api.RunStartupCheck(context.Background())
+	if rep.RuleDriftChecked || len(rep.RuleDrift) != 0 {
+		t.Errorf("warnRuleDrift=false: %+v", rep)
+	}
+}

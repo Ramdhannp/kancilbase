@@ -1,30 +1,59 @@
-// Pengaturan mode skema (PRD FR-03, V01-15). Nanti dibaca dari KANCIL_ENV + _settings.
+// Pengaturan mode skema (PRD FR-03, V01-15), dari GET/PATCH /api/admin/settings/schema.
+import { api } from "@/lib/http";
 
 export type KancilEnv = "dev" | "production";
 
 export interface SchemaSettings {
-  /** Dari variabel lingkungan KANCIL_ENV; tidak bisa diubah dari UI. */
+  /** Dari KANCIL_ENV; tidak bisa diubah dari UI. */
   env: KancilEnv;
-  /** Setting eksplisit di _settings: izinkan perubahan skema dari UI saat production. */
+  /** Perubahan skema dari UI diizinkan saat ini (dev, atau production yang sudah dibuka). */
+  allowSchemaChanges: boolean;
+  /** Izin eksplisit di `_settings` untuk mengubah skema saat production. */
   allowSchemaChangesInProduction: boolean;
-  /** Dev: tulis setiap perubahan skema sebagai file di folder migrasi. */
+  /** Siapa, kapan, dan mengapa izin terakhir diubah (jejak audit). */
+  changedBy?: string;
+  changedAt?: string;
+  reason?: string;
+  /** Peringatan yang harus diakui sebelum izin dibuka. */
+  unlockWarnings: string[];
   writeMigrationFiles: boolean;
   migrationsDir: string;
-  /** Peringatan saat startup bila rule di database berbeda dari file migrasi terakhir. */
-  warnRuleDrift: boolean;
+  migrationsDirSource: string;
+  migrationsDirExists: boolean;
+  migrationFiles: number;
+  configFile?: string;
 }
 
+/** Nilai sebelum server menjawab: terkunci supaya aksi skema tidak terbuka sebelum status diketahui. */
 export const defaultSchemaSettings: SchemaSettings = {
   env: "dev",
+  allowSchemaChanges: false,
   allowSchemaChangesInProduction: false,
-  writeMigrationFiles: true,
+  unlockWarnings: [],
+  writeMigrationFiles: false,
   migrationsDir: "./migrations",
-  warnRuleDrift: true,
+  migrationsDirSource: "default",
+  migrationsDirExists: false,
+  migrationFiles: 0,
 };
+
+export async function fetchSchemaSettings(signal?: AbortSignal): Promise<SchemaSettings> {
+  const r = await api.get<SchemaSettings>("/api/admin/settings/schema", { signal });
+  return { ...defaultSchemaSettings, ...r, env: r.env === "production" ? "production" : "dev", unlockWarnings: r.unlockWarnings ?? [] };
+}
+
+/**
+ * PATCH …/settings/schema: buka/kunci perubahan skema di production. Membuka butuh `confirm: true`
+ * (tanpa itu 409 confirmation_required berisi `data.warnings`) dan sebaiknya `reason`.
+ */
+export async function saveSchemaLock(input: { allow: boolean; confirm?: boolean; reason?: string }): Promise<SchemaSettings> {
+  const r = await api.patch<SchemaSettings>("/api/admin/settings/schema", { allowSchemaChangesInProduction: input.allow, confirm: input.confirm, reason: input.reason?.trim() || undefined });
+  return { ...defaultSchemaSettings, ...r, env: r.env === "production" ? "production" : "dev", unlockWarnings: r.unlockWarnings ?? [] };
+}
 
 /** Apakah perubahan skema (collection/field) boleh dilakukan dari admin UI saat ini? */
 export function schemaEditable(s: SchemaSettings): boolean {
-  return s.env === "dev" || s.allowSchemaChangesInProduction;
+  return s.allowSchemaChanges;
 }
 
 export const SCHEMA_LOCKED_REASON = "Perubahan skema dari UI dimatikan di production. Jalankan migrasi lewat CLI, atau aktifkan di Migrasi → Pengaturan mode.";

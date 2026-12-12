@@ -18,8 +18,14 @@ import (
 	"github.com/Ramdhannp/kancilbase/internal/devpg"
 )
 
-// Version diisi saat build: -ldflags "-X github.com/Ramdhannp/kancilbase/internal/cli.Version=v0.1.0".
-var Version = "dev"
+// Version, Commit, dan Date diisi saat build lewat -ldflags "-X github.com/Ramdhannp/kancilbase/internal/cli.<Nama>=<nilai>"
+// (scripts/build.sh dan .goreleaser.yaml). Commit = hash git penuh, Date = waktu build UTC (RFC 3339).
+// Bila Commit/Date kosong (mis. `go build` biasa), versionLine memakai info VCS yang ditanam Go.
+var (
+	Version = "dev"
+	Commit  = ""
+	Date    = ""
+)
 
 // Kode keluar.
 const (
@@ -140,6 +146,8 @@ Variabel lingkungan:
   KANCIL_MIGRATIONS_DIR  folder file migrasi (bawaan ./migrations)
   KANCIL_HTTP            alamat HTTP (bawaan :8090)
   KANCIL_PUBLIC_URL      URL publik, untuk callback OAuth2
+  KANCIL_CORS_ORIGINS    origin yang boleh memanggil API dari peramban, mis. https://app.contoh.id (kosong = tanpa CORS)
+  KANCIL_TRUSTED_PROXIES CIDR proxy/load balancer tepercaya, mis. 10.0.0.0/8 (X-Forwarded-For dipercaya hanya dari sini)
 
 Contoh:
   kancil dev
@@ -185,11 +193,11 @@ func (a *App) env(key string) string {
 }
 
 func (a *App) version(_ context.Context, args []string) error {
-	fs := a.flags("version", "Pemakaian: kancil version\n\nMenampilkan versi binary.")
+	fs := a.flags("version", "Pemakaian: kancil version\n\nMenampilkan versi, commit, dan tanggal build binary.")
 	if _, err := parse(fs, args, 0); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Stdout, "kancil %s\n", Version)
+	fmt.Fprintln(a.Stdout, versionLine())
 	return nil
 }
 

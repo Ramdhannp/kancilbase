@@ -33,9 +33,15 @@ func startRealtime(e *testEnv) *realtime.Broker {
 }
 
 func startRealtimeAs(e *testEnv, instance string) *realtime.Broker {
+	return startRealtimeHeartbeat(e, instance, 150*time.Millisecond)
+}
+
+// startRealtimeHeartbeat seperti startRealtimeAs dengan heartbeat tertentu. Heartbeat harus
+// ditetapkan sebelum Run: Broker membacanya dari goroutine-nya sendiri.
+func startRealtimeHeartbeat(e *testEnv, instance string, heartbeat time.Duration) *realtime.Broker {
 	e.t.Helper()
 	b := e.api.NewRealtimeBroker()
-	b.Heartbeat = 150 * time.Millisecond
+	b.Heartbeat = heartbeat
 	b.MaxTopics = 3
 	b.Instance = instance
 	ctx, cancel := context.WithCancel(context.Background())
@@ -150,8 +156,9 @@ func TestRealtimeSSE(t *testing.T) {
 	al := e.sse("posts", map[string]string{userHeader: alice})
 	su := e.sse("posts", map[string]string{superuserHeader: "1"})
 
-	// Draft milik alice: hanya alice & superuser.
-	_, rec := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "rahasia", "status": "draft", "owner": alice, "secret": "s9"})
+	// Draft milik alice: hanya alice & superuser. Dibuat superuser karena field hidden hanya
+	// bisa diisi superuser; nilainya tetap tidak boleh ikut di event.
+	_, rec := e.do("POST", "/api/collections/posts/records", map[string]any{"title": "rahasia", "status": "draft", "owner": alice, "secret": "s9"})
 	id := rec["id"].(string)
 	for name, c := range map[string]*sseConn{"alice": al, "superuser": su} {
 		ev := c.next()
@@ -409,9 +416,12 @@ func TestRealtimeReplayLastEventID(t *testing.T) {
 	one.none()
 
 	// Event lama sudah dibersihkan (TTL): klien diberi tahu untuk memuat ulang.
-	if _, err := e.pool.Exec(context.Background(), `DELETE FROM _realtime_outbox WHERE id <= $1`, last.ID); err != nil {
+	// Dibersihkan sampai event pertama setelah last: klien di last.ID kehilangan satu event.
+	var firstAfter int64
+	if err := e.pool.QueryRow(context.Background(), `SELECT min(id) FROM _realtime_outbox WHERE id > $1`, last.ID).Scan(&firstAfter); err != nil {
 		t.Fatal(err)
 	}
+	purgeOutbox(t, e, firstAfter)
 	stale := e.sse("posts", map[string]string{"Last-Event-ID": strconv.FormatInt(last.ID, 10)})
 	var events []string
 	for {

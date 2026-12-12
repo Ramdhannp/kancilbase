@@ -1,0 +1,21 @@
+name: Release gate (uji perubahan gate)
+
+# Gate rilis hanya terpicu pada PR ke main dan tag (tag lewat release.yml; gate-nya di release-gate.yml). Supaya perubahan pada gate itu sendiri
+# teruji di Actions sebelum rilis, workflow ini menjalankannya pada PR ke develop yang menyentuh berkas gate saja.
+# PR develop lain tidak memicunya.
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - .github/workflows/release-gate.yml
+      - .github/workflows/release-gate-selftest.yml
+      - .github/scripts/release-gate.sh
+      - .github/release-gate.env
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Gate
+    uses: ./.github/workflows/release-gate.yml

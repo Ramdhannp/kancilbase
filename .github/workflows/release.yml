@@ -1,0 +1,167 @@
+name: Release
+
+# Pipeline rilis (P3-G1), konfigurasi di .goreleaser.yaml.
+#   Tag `v*`           : gate rilis (release-gate.yml) -> GoReleaser memublikasikan GitHub Release
+#                        (arsip 5 platform, checksums.txt, SBOM) dan image multi-arch ke GHCR.
+#   PR ke develop/main : hanya jika berkas rilis berubah; snapshot (`--snapshot --skip=publish`), tidak
+#                        memublikasikan apa pun. Memvalidasi konfigurasi dan `kancil version`.
+# Workflow lain yang ikut jalan pada tag `v*` dan tetap terpisah: sdk-publish.yml (npm). Gate rilis
+# dipanggil dari sini (bukan dari trigger tag sendiri) agar tidak dobel dan agar publish menunggunya.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - .goreleaser.yaml
+      - .github/workflows/release.yml
+      - .github/scripts/check-release-parity.sh
+      - .github/scripts/release-notes.sh
+      - .github/build-platforms.txt
+      - scripts/build.sh
+      - Dockerfile
+      - .dockerignore
+      - internal/cli/version.go
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Rilis yang sedang berjalan tidak pernah dibatalkan; snapshot PR yang usang boleh.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GO_VERSION: "1.27"
+  NODE_VERSION: "22"
+  GORELEASER_VERSION: v2.20.6
+
+jobs:
+  snapshot:
+    name: Snapshot GoReleaser
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # GoReleaser membaca tag git untuk versi
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      # arm64 dijalankan lewat QEMU: stage runtime Dockerfile menjalankan `apk add` di platform target.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      # SBOM dibuat dengan syft.
+      - uses: anchore/sbom-action/download-syft@v0
+
+      # Bagian [Unreleased] dibiarkan kosong setelah rilis, jadi yang diuji adalah bagian versi terbaru
+      # (judul "## [x.y.z]" pertama di CHANGELOG.md).
+      - name: Uji skrip catatan rilis (versi terbaru di CHANGELOG)
+        run: |
+          set -euo pipefail
+          latest="$(sed -n 's/^## \[\([0-9][^]]*\)\].*/\1/p' CHANGELOG.md | head -1)"
+          [ -n "$latest" ] || { echo "::error::CHANGELOG.md tidak punya bagian versi"; exit 1; }
+          .github/scripts/release-notes.sh "v$latest" > "$RUNNER_TEMP/notes-latest.md"
+
+      - name: goreleaser release --snapshot
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: ${{ env.GORELEASER_VERSION }}
+          args: release --snapshot --clean --skip=publish
+
+      - name: Periksa hasil snapshot (versi, checksum, paritas scripts/build.sh, SBOM)
+        run: .github/scripts/check-release-parity.sh dist
+
+      - name: kancil version di image amd64 dan arm64
+        run: |
+          set -euo pipefail
+          images="$(docker images --format '{{.Repository}}:{{.Tag}}' ghcr.io/ramdhannp/kancilbase)"
+          echo "$images"
+          for arch in amd64 arm64; do
+            img="$(echo "$images" | grep -- "-$arch\$" | head -1)"
+            [ -n "$img" ] || { echo "::error::image $arch tidak ada"; exit 1; }
+            out="$(docker run --rm --platform "linux/$arch" "$img" version)"
+            echo "$arch: $out"
+            echo "- \`$img\`: \`$out\`" >> "$GITHUB_STEP_SUMMARY"
+            [ "$(docker image inspect "$img" --format '{{.Architecture}}')" = "$arch" ]
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-dist
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sbom.json
+            dist/checksums.txt
+            dist/metadata.json
+          retention-days: 7
+          if-no-files-found: error
+
+  # Gate rilis (ukuran binary, startup, RAM idle, UI gzip) harus lulus sebelum apa pun dipublikasikan.
+  gate:
+    name: Gate rilis
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/release-gate.yml
+    permissions:
+      contents: read
+
+  release:
+    name: Publikasi rilis
+    needs: gate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # GitHub Release
+      packages: write # push image ke GHCR
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: anchore/sbom-action/download-syft@v0
+
+      # Gagal bila CHANGELOG.md belum punya bagian untuk tag ini (dibuat di PR rilis, P3-G5).
+      - name: Catatan rilis dari CHANGELOG.md
+        run: .github/scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+
+      - name: goreleaser release
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: ${{ env.GORELEASER_VERSION }}
+          args: release --clean --release-notes=${{ runner.temp }}/release-notes.md
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

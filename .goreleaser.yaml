@@ -1,0 +1,120 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# Pipeline rilis KancilBase (P3-G1). Dijalankan oleh .github/workflows/release.yml:
+#   - tag v*  : goreleaser release --clean --release-notes <bagian CHANGELOG>   (memublikasikan)
+#   - PR      : goreleaser release --snapshot --clean --skip=publish            (hanya validasi)
+#
+# Isi rilis: binary 5 platform tanpa CGO dengan admin UI tertanam, arsip + checksums.txt, SBOM per
+# arsip, dan image Docker multi-arch (amd64 + arm64) ke ghcr.io/ramdhannp/kancilbase.
+#
+# FLAG BUILD HARUS SAMA DENGAN scripts/build.sh. Skrip itu satu-satunya definisi "yang dirilis" dan
+# yang diukur gerbang ukuran (build.yml) dan gerbang rilis (release-gate.yml). GoReleaser tidak bisa
+# memanggil skrip tersebut, jadi daftarnya diulang di bawah dan snapshot di PR membandingkan hasilnya
+# bit-per-bit dengan scripts/build.sh (.github/scripts/check-release-parity.sh). Mengubah flag di salah
+# satu tempat tanpa yang lain membuat job snapshot gagal.
+version: 2
+project_name: kancilbase
+
+before:
+  hooks:
+    # Admin UI ditanam ke binary lewat internal/webui/dist (gzip per berkas), sama seperti build.yml.
+    - npm --prefix ui ci --no-audit --no-fund
+    - npm --prefix ui run build:embed
+
+builds:
+  - id: kancil
+    main: ./cmd/kancil
+    binary: kancil
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    # Daftar ini = .github/build-platforms.txt (windows/arm64 memang tidak dibangun).
+    ignore:
+      - goos: windows
+        goarch: arm64
+    flags:
+      - -trimpath
+    tags:
+      - nethttpomithttp2
+    # Dependensi jalur dingin tanpa inlining (penghemat ukuran). Salinan dari `cold` di scripts/build.sh.
+    gcflags:
+      - github.com/evanw/esbuild/...=-l
+      - golang.org/x/text/...=-l
+      - github.com/minio/...=-l
+      - github.com/klauspost/...=-l
+      - github.com/gabriel-vasile/...=-l
+      - github.com/fergusstrange/...=-l
+      - github.com/lib/pq/...=-l
+      - github.com/xi2/...=-l
+      - go.yaml.in/...=-l
+      - github.com/tinylib/...=-l
+      - github.com/philhofer/...=-l
+      - github.com/dustin/...=-l
+      - github.com/rs/...=-l
+    ldflags:
+      - -s -w
+      - -X github.com/Ramdhannp/kancilbase/internal/cli.Version=v{{ .Version }}
+      - -X github.com/Ramdhannp/kancilbase/internal/cli.Commit={{ .FullCommit }}
+      - -X github.com/Ramdhannp/kancilbase/internal/cli.Date={{ .Date }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: kancil
+    ids: [kancil]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "kancil_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# SBOM (SPDX JSON) per arsip, dibuat dengan syft (workflow memasangnya).
+sboms:
+  - id: archive
+    artifacts: archive
+
+# Catatan rilis diambil dari CHANGELOG.md oleh .github/scripts/release-notes.sh dan diberikan lewat
+# --release-notes, jadi changelog otomatis dari git dimatikan.
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: Ramdhannp
+    name: kancilbase
+  # v0.5.0-rc.1 dan sejenisnya terbit sebagai pra-rilis.
+  prerelease: auto
+
+# Image multi-arch dibangun dengan buildx dari binary di atas (target "release" di Dockerfile;
+# stage runtime-nya sama dengan `docker build .`: migrations/ dan kb_hooks/ kosong milik uid 1000,
+# image proyek menambahkan isinya sendiri). Hanya linux yang menjadi image.
+dockers_v2:
+  - id: kancil
+    ids: [kancil]
+    dockerfile: Dockerfile
+    images:
+      - ghcr.io/ramdhannp/kancilbase
+    tags:
+      - "{{ .Tag }}"
+      # `latest` hanya untuk rilis stabil, bukan pra-rilis (v0.5.0-rc.1).
+      - "{{ if not .IsSnapshot }}{{ if not .Prerelease }}latest{{ end }}{{ end }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    flags:
+      - --target=release
+    labels:
+      org.opencontainers.image.title: KancilBase
+      org.opencontainers.image.description: BaaS PostgreSQL-native dalam satu binary
+      org.opencontainers.image.source: https://github.com/Ramdhannp/kancilbase
+      org.opencontainers.image.licenses: MIT
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .Date }}"

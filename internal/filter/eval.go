@@ -106,8 +106,8 @@ func (ev *evaluator) operand(o Operand) (memSide, error) {
 			return memSide{}, ErrUnsupported // penelusuran relasi → SQL
 		}
 		def, ok := findField(ev.c, v.Path[0])
-		if !ok || def.Hidden {
-			return memSide{}, ErrUnsupported // field hidden tidak ada di snapshot
+		if !ok || def.Hidden || def.Multi() {
+			return memSide{}, ErrUnsupported // field hidden tidak ada di snapshot; berkas banyak tidak bisa difilter
 		}
 		k := fieldKind(def)
 		if k == kJSON {
@@ -164,6 +164,9 @@ func (ev *evaluator) compare(c Compare) (bool, error) {
 	op := c.Op
 	if strings.HasPrefix(op, "?") {
 		return false, ErrUnsupported
+	}
+	if res, fixed := anonAuthCompare(c, ev.cp.ctx); fixed {
+		return res, nil
 	}
 	l, err := ev.operand(c.Left)
 	if err != nil {

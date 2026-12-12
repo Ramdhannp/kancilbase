@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Ramdhannp/kancilbase/internal/schema"
 )
 
 // schemaChannel sama dengan collections.SchemaChannel: instance lain membuang cache
@@ -123,6 +125,15 @@ func ApplyMetadata(ctx context.Context, tx pgx.Tx, meta []MetaChange) error {
 			if m.Before != nil && m.Before.Name != "" {
 				oldName = m.Before.Name
 			}
+			// Field yang akan hidden/hilang: dibaca dari database (bukan dari "before" file) sebelum
+			// metadata ditimpa, lalu nilainya dibuang dari event realtime lama sesudahnya.
+			var scrub []string
+			if a.Fields != nil {
+				var err error
+				if scrub, err = fieldsToScrub(ctx, tx, m.ID, oldName, a.Fields); err != nil {
+					return fmt.Errorf("metadata update %s: %w", m.Collection, err)
+				}
+			}
 			set := `UPDATE _collections SET ` + strings.Join(sets, ", ") + ` WHERE `
 			n := len(args) + 1
 			tag, err := tx.Exec(ctx, set+fmt.Sprintf("id::text = $%d", n), append(args, m.ID)...)
@@ -135,6 +146,32 @@ func ApplyMetadata(ctx context.Context, tx pgx.Tx, meta []MetaChange) error {
 			if tag.RowsAffected() == 0 {
 				return fmt.Errorf("metadata update %s: collection tidak ditemukan di _collections", m.Collection)
 			}
+			// Event realtime yang masih bisa di-replay ikut nama baru dan skema baru.
+			if a.Name != "" && a.Name != oldName {
+				if _, err := tx.Exec(ctx, `UPDATE _realtime_outbox SET collection = $1 WHERE collection = $2`, a.Name, oldName); err != nil {
+					return fmt.Errorf("metadata update %s: %w", m.Collection, err)
+				}
+			}
+			newName := oldName
+			if a.Name != "" {
+				newName = a.Name
+			}
+			for _, f := range scrub {
+				if _, err := tx.Exec(ctx, `UPDATE _realtime_outbox SET data = data - $2::text WHERE collection = $1 AND data ? $2::text`, newName, f); err != nil {
+					return fmt.Errorf("metadata update %s: %w", m.Collection, err)
+				}
+			}
+			// Opsi public field file berlaku untuk berkas yang sudah ada: samakan di transaksi migrasi ini.
+			for _, f := range a.Fields {
+				if f.Type != schema.FieldFile {
+					continue
+				}
+				if _, err := tx.Exec(ctx, `UPDATE _files SET is_public = $3
+					WHERE target_collection = $1 AND target_field = $2 AND status IN ('pending', 'attached') AND is_public <> $3`,
+					newName, f.Name, f.Public); err != nil {
+					return fmt.Errorf("metadata update %s: %w", m.Collection, err)
+				}
+			}
 		case OpDelete:
 			tag, err := tx.Exec(ctx, `DELETE FROM _collections WHERE id::text = $1`, m.ID)
 			if err == nil && tag.RowsAffected() == 0 {
@@ -143,9 +180,44 @@ func ApplyMetadata(ctx context.Context, tx pgx.Tx, meta []MetaChange) error {
 			if err != nil {
 				return fmt.Errorf("metadata delete %s: %w", m.Collection, err)
 			}
+			if _, err := tx.Exec(ctx, `DELETE FROM _realtime_outbox WHERE collection = $1`, m.Collection); err != nil {
+				return fmt.Errorf("metadata delete %s: %w", m.Collection, err)
+			}
 		}
 	}
 	return nil
+}
+
+// fieldsToScrub mengembalikan nama field di database yang akan menjadi hidden atau hilang bila
+// metadata diganti dengan after. Collection yang belum ada menghasilkan daftar kosong (kasus
+// "tidak ditemukan" dilaporkan oleh UPDATE sesudahnya).
+func fieldsToScrub(ctx context.Context, tx pgx.Tx, id, name string, after []schema.Field) ([]string, error) {
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT fields FROM _collections WHERE id::text = $1`, id).Scan(&raw)
+	if err == pgx.ErrNoRows {
+		err = tx.QueryRow(ctx, `SELECT fields FROM _collections WHERE name = $1`, name).Scan(&raw)
+	}
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var current []schema.Field
+	if err := json.Unmarshal(raw, &current); err != nil {
+		return nil, err
+	}
+	next := make(map[string]schema.Field, len(after))
+	for _, f := range after {
+		next[f.Name] = f
+	}
+	var out []string
+	for _, f := range current {
+		if n, ok := next[f.Name]; !ok || (n.Hidden && !f.Hidden) {
+			out = append(out, f.Name)
+		}
+	}
+	return out, nil
 }
 
 // EnsureTable membuat tabel _migrations bila belum ada.
@@ -160,6 +232,7 @@ func RecordApplied(ctx context.Context, tx pgx.Tx, m Migration) error {
 	if err := EnsureTable(ctx, tx); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO _migrations (file, checksum) VALUES ($1, $2)`, m.Name, m.Checksum())
+	// Semua pemanggil adalah perubahan lewat admin (generator): lama eksekusinya tidak diukur.
+	_, err := tx.Exec(ctx, recordSQL, m.Name, m.Checksum(), ViaUI, nil, "", "")
 	return err
 }

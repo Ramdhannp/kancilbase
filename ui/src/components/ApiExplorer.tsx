@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Clock, EyeOff, FlaskConical, History, Loader2, Menu, Send, Trash2 } from "lucide-react";
+import { Clock, EyeOff, FlaskConical, History, Inbox, Loader2, Lock, Menu, Search, Send, Trash2 } from "lucide-react";
 import type { Collection, RecordValue } from "@/data/types";
 import { AccessBadge, CodeBlock, MethodBadge, StatusBadge } from "@/components/ApiParts";
 import { CopyButton } from "@/components/CopyButton";
@@ -9,18 +9,28 @@ import { ExpandPicker } from "@/components/ExpandPicker";
 import { ExpandPreview } from "@/components/ExpandPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { BASE_URL, buildEndpoints, ruleAccess, type Endpoint } from "@/lib/api";
-import { sendMock, type AuthMode, type MockResponse } from "@/lib/mockServer";
+import { ruleAccess, type Endpoint } from "@/lib/api";
+import { fetchApiPreview, listSampleRecords, tryRequest, type TryResponse } from "@/lib/previewApi";
+import { useQuery } from "@/lib/useApi";
 import { recordLabel } from "@/lib/records";
 import { cn } from "@/lib/utils";
 import { redactSecrets } from "@/lib/errors";
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { explorerHref, parseExplorerHash } from "@/lib/explorerLink";
+import { PublicOpIcon } from "@/components/PublicMarker";
+import { lockedSuffix } from "@/lib/lock";
+import { andFilters, searchableFields, searchFilter } from "@/lib/search";
+
+/** Request dijalankan sungguhan dari browser: dengan sesi admin (superuser) atau tanpa token (anonim). Pengguna lain diuji lewat "Uji akses" di tab Rules. */
+type AuthMode = "superuser" | "anon";
 
 const AUTH_MODES: { id: AuthMode; label: string; hint: string }[] = [
-  { id: "superuser", label: "Superuser", hint: "Melewati semua rule" },
-  { id: "user", label: "Pengguna login", hint: "Token pengguna biasa" },
+  { id: "superuser", label: "Superuser", hint: "Memakai sesi admin; melewati semua rule" },
   { id: "anon", label: "Anonim", hint: "Tanpa token" },
 ];
+
+/** Placeholder selama pratinjau endpoint dari server dimuat. */
+const PLACEHOLDER: Endpoint = { id: "list", method: "GET", path: "", title: "", description: "", curl: "", fetch: "", sdk: "", responseStatus: "", response: null, statuses: [] };
 
 interface HistoryItem {
   id: number;
@@ -33,7 +43,8 @@ interface HistoryItem {
 
 const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
-function buildCurl(method: Endpoint["method"], url: string, auth: AuthMode, body: string | null) {
+function buildCurl(baseUrl: string, method: Endpoint["method"], url: string, auth: AuthMode, body: string | null) {
+  const BASE_URL = baseUrl;
   const lines = [method === "GET" ? `curl ${shellQuote(BASE_URL + url)}` : `curl -X ${method} ${shellQuote(BASE_URL + url)}`];
   if (auth !== "anon") lines.push(`  -H "Authorization: Bearer $${auth === "superuser" ? "SUPERUSER_TOKEN" : "TOKEN"}"`);
   if (body !== null) {
@@ -49,14 +60,14 @@ function buildCurl(method: Endpoint["method"], url: string, auth: AuthMode, body
 }
 
 /** Body awal yang lolos validasi: relation menunjuk record yang benar-benar ada. */
-function initialBody(endpoint: Endpoint, c: Collection, collections: Collection[]): string {
+function initialBody(endpoint: Endpoint, c: Collection): string {
   if (endpoint.method !== "POST" && endpoint.method !== "PATCH") return "{}";
   const body: Record<string, RecordValue> = {};
   for (const f of c.fields) {
     if (f.system || f.hidden || f.type === "file") continue;
     switch (f.type) {
       case "relation":
-        body[f.name] = collections.find((x) => x.name === f.relationTo)?.records[0]?.id ?? null;
+        body[f.name] = null; // isi dengan id record tujuan
         break;
       case "select":
         body[f.name] = f.options?.[0] ?? null;
@@ -94,37 +105,70 @@ function readableUrl(url: string): string {
   }
 }
 
-const DEFAULT_QUERY: Record<string, string> = { page: "1", perPage: "30", filter: "", sort: "-created_at", expand: "", fields: "" };
+// `q` = pencarian cepat; tidak dikirim apa adanya, tapi digabung ke `filter` (lihat lib/search).
+const DEFAULT_QUERY: Record<string, string> = { q: "", page: "1", perPage: "30", filter: "", sort: "-created_at", expand: "", fields: "" };
 
 interface ApiExplorerProps {
   collections: Collection[];
-  onCollectionsChange: (collections: Collection[]) => void;
   onOpenMenu: () => void;
 }
 
-export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: ApiExplorerProps) {
-  const [collectionId, setCollectionId] = useState(collections.find((c) => c.name === "posts")?.id ?? collections[0].id);
+export function ApiExplorer({ collections, onOpenMenu }: ApiExplorerProps) {
+  // Collection & endpoint awal dibaca dari hash (#/api-explorer/<collection>/<endpoint>).
+  const fromHash = () => {
+    const link = parseExplorerHash(window.location.hash);
+    const c = collections.find((x) => x.name === link.collection) ?? collections.find((x) => x.name === "posts") ?? collections[0];
+    return { collectionId: c.id, endpointId: link.collection === c.name && link.endpoint ? link.endpoint : "list" };
+  };
+  const [collectionId, setCollectionId] = useState(() => fromHash().collectionId);
   const collection = collections.find((c) => c.id === collectionId) ?? collections[0];
-  const endpoints = useMemo(() => buildEndpoints(collection), [collection]);
-  const [endpointId, setEndpointId] = useState("list");
-  const endpoint = endpoints.find((e) => e.id === endpointId) ?? endpoints[0];
+  // Daftar endpoint, cuplikan, dan base URL dibangun server dari skema dan rule collection.
+  const rulesKey = JSON.stringify(collection.rules);
+  const previewQ = useQuery((signal) => fetchApiPreview(collection.id, signal), [collection.id, collection.fields.length, rulesKey]);
+  const endpoints = useMemo(() => previewQ.data?.endpoints ?? [], [previewQ.data]);
+  const BASE_URL = previewQ.data?.baseUrl ?? "";
+  const [endpointId, setEndpointId] = useState(() => fromHash().endpointId);
+  const endpoint = endpoints.find((e) => e.id === endpointId) ?? endpoints[0] ?? PLACEHOLDER;
+  // Record contoh untuk {id} (30 pertama, dibaca dengan sesi admin).
+  const sampleQ = useQuery((signal) => listSampleRecords(collection.name, 30, signal), [collection.name], { enabled: endpoint.path.includes("{id}") });
+  const sampleRecords = sampleQ.data ?? [];
+
+  // Hash diubah dari luar (tautan "Coba di API Explorer", tombol back) → ikuti.
+  useEffect(() => {
+    const onHash = () => {
+      if (!window.location.hash.startsWith("#/api-explorer")) return;
+      const next = fromHash();
+      setCollectionId(next.collectionId);
+      setEndpointId(next.endpointId);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collections]);
+
+  // Pilihan sekarang → hash, tanpa menambah riwayat browser untuk tiap klik.
+  useEffect(() => {
+    const href = explorerHref(collection.name, endpoint.id);
+    if (window.location.hash !== href) window.history.replaceState(null, "", href);
+  }, [collection.name, endpoint.id]);
 
   const [auth, setAuth] = useState<AuthMode>("superuser");
   const [query, setQuery] = useState(DEFAULT_QUERY);
   const [recordId, setRecordId] = useState("");
   const [body, setBody] = useState("{}");
   const [pending, setPending] = useState(false);
-  const [response, setResponse] = useState<MockResponse | null>(null);
+  const [response, setResponse] = useState<TryResponse | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [resetKey, setResetKey] = useState(0);
   const [view, setView] = useState<"json" | "relasi">("json");
+  // Query & auth saat request terakhir dikirim: dasar penjelasan status kosong/error.
+  const [lastSent, setLastSent] = useState<{ query: Record<string, string>; auth: AuthMode } | null>(null);
 
   // Ganti collection/endpoint → isi ulang contoh request.
   useEffect(() => {
     setQuery(DEFAULT_QUERY);
     setResetKey((k) => k + 1); // builder filter/sort ikut mulai dari awal
-    setBody(initialBody(endpoint, collection, collections));
-    setRecordId((id) => (collection.records.some((r) => r.id === id) ? id : (collection.records[0]?.id ?? "")));
+    setBody(initialBody(endpoint, collection));
     setResponse(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collection.id, endpoint.id]);
@@ -138,7 +182,8 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
     let path = endpoint.path.replace("{id}", encodeURIComponent(recordId || "{id}"));
     if (endpoint.id === "list" || endpoint.id === "view") {
       const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(q)) if (v.trim() && (endpoint.id === "list" || k === "expand")) qs.set(k, v.trim());
+      const params = endpoint.id === "list" ? { ...q, filter: andFilters(q.filter ?? "", searchFilter(collection, q.q ?? "")) } : q;
+      for (const [k, v] of Object.entries(params)) if (k !== "q" && v.trim() && (endpoint.id === "list" || k === "expand")) qs.set(k, v.trim());
       const s = qs.toString();
       if (s) path += `?${s}`;
     }
@@ -154,18 +199,22 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
       bodyError = "JSON tidak valid.";
     }
   }
-  const canSend = !pending && !isAuthEndpoint && !bodyError && (!needsId || recordId !== "");
+  // Explorer hanya menjalankan GET sungguhan; menulis data lewat tab Records, curl, atau "Uji akses" (simulasi).
+  const readOnlyExplorer = endpoint.method !== "GET";
+  const canSend = !pending && !!previewQ.data && !isAuthEndpoint && !readOnlyExplorer && !bodyError && (!needsId || recordId !== "");
 
-  async function send(e?: FormEvent, override?: Record<string, string>) {
+  async function send(e?: FormEvent, override?: Record<string, string>, authOverride?: AuthMode) {
     e?.preventDefault();
     if (!canSend) return;
-    const url = buildUrl(override ?? query);
+    const sentQuery = override ?? query;
+    const sentAuth = authOverride ?? auth;
+    const url = buildUrl(sentQuery);
     setPending(true);
-    const res = await sendMock(collections, { method: endpoint.method, url, auth, body: hasBody ? JSON.parse(body) : undefined });
+    setLastSent({ query: sentQuery, auth: sentAuth });
+    const res = await tryRequest(url, sentAuth === "anon");
     setPending(false);
     setResponse(res);
-    setHistory((h) => [{ id: Date.now(), method: endpoint.method, url, auth, status: res.status, durationMs: res.durationMs }, ...h].slice(0, 8));
-    if (res.collections !== collections) onCollectionsChange(res.collections);
+    setHistory((h) => [{ id: Date.now(), method: endpoint.method, url, auth: sentAuth, status: res.status, durationMs: res.durationMs }, ...h].slice(0, 8));
   }
 
   // Nilai sensitif (token, password, secret) disamarkan sebelum tampil atau disalin.
@@ -177,8 +226,63 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
   const canPreview = response !== null && response.status === 200 && (endpoint.id === "list" || endpoint.id === "view");
   const listMeta =
     endpoint.id === "list" && response?.status === 200 && response.body && typeof response.body === "object" && "totalPages" in response.body
-      ? (response.body as { page: number; totalPages: number; totalItems: number })
+      ? (response.body as { page: number; totalPages: number; totalItems: number; items: unknown[] })
       : null;
+
+  function resendAsSuperuser() {
+    setAuth("superuser");
+    send(undefined, lastSent?.query, "superuser");
+  }
+
+  function clearSearchAndFilter() {
+    const next = { ...query, q: "", filter: "", page: "1" };
+    setQuery(next);
+    setResetKey((k) => k + 1); // builder filter ikut kosong
+    send(undefined, next);
+  }
+
+  /** Penjelasan list 200 tanpa item + satu aksi yang paling mungkin membantu. */
+  function emptyListReason(): { title: string; detail: string; action?: { label: string; run: () => void } } | null {
+    if (!listMeta || listMeta.items.length > 0 || !lastSent) return null;
+    const q = lastSent.query;
+    if (listMeta.totalItems > 0) {
+      return {
+        title: `Halaman ${listMeta.page} kosong`,
+        detail: `Hanya ada ${listMeta.totalPages} halaman (${listMeta.totalItems} record) untuk query ini.`,
+        action: {
+          label: "Ke halaman 1",
+          run: () => {
+            const next = { ...query, page: "1" };
+            setQuery(next);
+            send(undefined, next);
+          },
+        },
+      };
+    }
+    if ((q.q ?? "").trim() || (q.filter ?? "").trim()) {
+      return {
+        title: "Tidak ada record yang cocok",
+        detail: "Pencarian atau filter menyaring semua record. Coba kata kunci lain atau longgarkan kondisinya.",
+        action: { label: "Kosongkan pencarian & filter", run: clearSearchAndFilter },
+      };
+    }
+    if ((collection.recordCount ?? 0) === 0) {
+      return {
+        title: `Collection ${collection.name} masih kosong`,
+        detail: "Belum ada record sama sekali.",
+        action: { label: "Buat record lewat endpoint ini", run: () => setEndpointId("create") },
+      };
+    }
+    if (lastSent.auth !== "superuser") {
+      return {
+        title: "Semua baris tersaring oleh rule list",
+        detail: `List tetap 200 tetapi hanya berisi baris yang lolos rule (${collection.rules.list ?? "kosong — hanya superuser"}) untuk pemanggil ${AUTH_MODES.find((m) => m.id === lastSent.auth)?.label.toLowerCase()}.`,
+        action: { label: "Kirim ulang sebagai Superuser", run: resendAsSuperuser },
+      };
+    }
+    return null;
+  }
+  const emptyReason = emptyListReason();
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -193,8 +297,8 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
         </button>
         <FlaskConical className="size-5 text-fg-muted" aria-hidden="true" />
         <h1 className="text-xl font-semibold">API Explorer</h1>
-        <Badge tone="accent" className="ml-1" title="Request dijalankan di browser terhadap data tiruan">
-          data tiruan
+        <Badge tone="primary" className="ml-1" title="Request GET dijalankan sungguhan terhadap server ini">
+          server nyata
         </Badge>
         <p className="ml-auto hidden font-mono text-xs text-fg-muted sm:block">{BASE_URL}</p>
       </header>
@@ -215,7 +319,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
               >
                 {collections.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({c.records.length})
+                    {c.name} ({c.recordCount ?? 0}){lockedSuffix(c)}
                   </option>
                 ))}
               </select>
@@ -235,6 +339,8 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                     >
                       <MethodBadge method={e.method} />
                       <span className="min-w-0 flex-1 truncate">{e.title}</span>
+                      {e.op && collection.rules[e.op] === null && <Lock className="size-3.5 shrink-0 text-accent" aria-label="Hanya superuser" />}
+                      <PublicOpIcon collection={collection} op={e.op} />
                     </button>
                   </li>
                 ))}
@@ -310,30 +416,54 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                   <label htmlFor="explorer-record" className="mb-1.5 block text-xs font-medium text-fg-muted">
                     Record <span className="font-mono">{"{id}"}</span>
                   </label>
-                  {collection.records.length ? (
+                  {sampleRecords.length ? (
                     <select
                       id="explorer-record"
                       value={recordId}
                       onChange={(e) => setRecordId(e.target.value)}
                       className="h-8 w-full rounded-md border border-border bg-surface px-2 font-mono text-[13px]"
                     >
-                      {collection.records.map((r) => (
+                      <option value="">— pilih record —</option>
+                      {sampleRecords.map((r) => (
                         <option key={r.id} value={r.id}>
                           {recordLabel(r) === r.id ? r.id : `${recordLabel(r)} — ${r.id.slice(0, 8)}`}
                         </option>
                       ))}
                     </select>
                   ) : (
-                    <p className="text-xs text-fg-muted">Collection ini belum punya record. Buat dulu lewat endpoint “Buat record”.</p>
+                    <p className="text-xs text-fg-muted">{sampleQ.loading ? "Memuat record…" : "Collection ini belum punya record yang terlihat. Buat dulu lewat tab Records."}</p>
                   )}
                 </div>
               )}
 
               {endpoint.id === "list" && (
                 <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="explorer-search" className="block text-xs font-medium text-fg-muted">
+                      Cari
+                    </label>
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-muted" aria-hidden="true" />
+                      <input
+                        id="explorer-search"
+                        type="search"
+                        value={query.q}
+                        onChange={(e) => setQuery((q) => ({ ...q, q: e.target.value, page: "1" }))}
+                        placeholder={searchableFields(collection).length ? `Kata kunci di ${searchableFields(collection).join(", ")}` : "Collection ini tidak punya field teks"}
+                        disabled={searchableFields(collection).length === 0}
+                        aria-describedby="explorer-search-hint"
+                        className="h-8 w-full rounded-md border border-border bg-surface pr-2 pl-8 text-[13px] disabled:opacity-60"
+                      />
+                    </div>
+                    <p id="explorer-search-hint" className="text-xs text-fg-muted">
+                      Dikirim sebagai bagian <span className="font-mono">filter</span> (operator <span className="font-mono">~</span>), digabung dengan filter di bawah memakai{" "}
+                      <span className="font-mono">&amp;&amp;</span>. Halaman kembali ke 1.
+                    </p>
+                  </div>
                   <FilterSortControls
                     key={resetKey}
                     collection={collection}
+                    collections={collections}
                     filter={query.filter}
                     sort={query.sort}
                     onFilterChange={(filter) => setQuery((q) => ({ ...q, filter }))}
@@ -373,9 +503,15 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                 </div>
               )}
 
+              {readOnlyExplorer && !isAuthEndpoint && (
+                <p role="note" className="rounded-md border border-border bg-surface-muted px-3 py-2 text-xs text-fg-muted">
+                  Explorer hanya menjalankan request <span className="font-mono">GET</span> sungguhan agar tidak mengubah data tanpa sengaja. Untuk {endpoint.method}, salin curl di bawah, ubah data di tab
+                  Records, atau simulasikan aksesnya dengan <span className="font-medium text-fg">Uji akses</span> di tab Rules.
+                </p>
+              )}
               {isAuthEndpoint && (
                 <p className="rounded-md border border-border bg-surface-muted px-3 py-2 text-xs text-fg-muted">
-                  Endpoint auth bisa dicoba setelah login pengguna tersedia. Lihat contoh lengkapnya di tab API Preview.
+                  Endpoint auth tidak dijalankan dari sini (butuh kredensial pengguna). Lihat contoh lengkapnya di tab API Preview.
                 </p>
               )}
 
@@ -386,7 +522,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                 </Button>
                 {hasBody && <span className="text-xs text-fg-muted">Ctrl/⌘ + Enter</span>}
                 <CopyButton
-                  text={buildCurl(endpoint.method, url, auth, hasBody ? body : null)}
+                  text={buildCurl(BASE_URL, endpoint.method, url, auth, hasBody ? body : null)}
                   label="Salin curl"
                   className="ml-auto text-fg-muted hover:bg-surface-muted hover:text-fg"
                 />
@@ -403,9 +539,6 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                       <span className="font-mono">{response.durationMs} ms</span>
                     </span>
                     <span className="font-mono text-xs text-fg-muted">{bytes} B</span>
-                    <span className="font-mono text-xs text-fg-muted" title="Header X-Request-Id">
-                      {response.requestId}
-                    </span>
                     {redacted && redacted.count > 0 && (
                       <span className="flex items-center gap-1 text-xs text-fg-muted">
                         <EyeOff className="size-3.5" aria-hidden="true" />
@@ -414,7 +547,27 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                     )}
                   </div>
                   {response.status >= 400 && (
-                    <ErrorNotice status={response.status} message={errorBody?.message} fields={errorBody?.data} requestId={response.status >= 500 ? response.requestId : undefined} />
+                    <ErrorNotice status={response.status} message={errorBody?.message} fields={errorBody?.data} >
+                      {[401, 403, 404].includes(response.status) && lastSent && lastSent.auth !== "superuser" && endpoint.op && (
+                        <Button size="sm" onClick={resendAsSuperuser} disabled={pending}>
+                          Kirim ulang sebagai Superuser
+                        </Button>
+                      )}
+                    </ErrorNotice>
+                  )}
+                  {emptyReason && (
+                    <div role="status" className="flex flex-wrap items-start gap-3 rounded-md border border-border bg-surface-muted px-3 py-2.5 text-xs">
+                      <Inbox className="mt-px size-4 shrink-0 text-fg-muted" aria-hidden="true" />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="font-semibold text-fg">{emptyReason.title}</p>
+                        <p className="text-fg-muted">{emptyReason.detail}</p>
+                      </div>
+                      {emptyReason.action && (
+                        <Button size="sm" onClick={emptyReason.action.run} disabled={pending}>
+                          {emptyReason.action.label}
+                        </Button>
+                      )}
+                    </div>
                   )}
                   {listMeta && (
                     <ResponsePager
@@ -452,7 +605,7 @@ export function ApiExplorer({ collections, onCollectionsChange, onOpenMenu }: Ap
                 </div>
               ) : (
                 <p className="rounded-lg border border-dashed border-border-strong px-4 py-8 text-center text-[13px] text-fg-muted">
-                  Tekan <span className="font-medium text-fg">Kirim</span> untuk melihat response. Request create, update, dan delete ikut mengubah data tiruan.
+                  Tekan <span className="font-medium text-fg">Kirim</span> untuk menjalankan request GET sungguhan dan melihat response dari server.
                 </p>
               )}
             </div>

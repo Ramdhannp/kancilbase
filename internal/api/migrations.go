@@ -38,6 +38,8 @@ type schemaSettings struct {
 	AllowSchemaChangesInProduction bool       `json:"allowSchemaChangesInProduction"`
 	ChangedAt                      *time.Time `json:"changedAt,omitempty"`
 	ChangedBy                      string     `json:"changedBy,omitempty"`
+	Reason                         string     `json:"reason,omitempty"`
+	UnlockWarnings                 []string   `json:"unlockWarnings"`
 	WriteMigrationFiles            bool       `json:"writeMigrationFiles"`
 	MigrationsDir                  string     `json:"migrationsDir"`
 	MigrationsDirSource            string     `json:"migrationsDirSource"`
@@ -57,6 +59,8 @@ func (s *Server) schemaSettings(r *http.Request) (schemaSettings, error) {
 		AllowSchemaChangesInProduction: lock.AllowInProduction,
 		ChangedAt:                      lock.ChangedAt,
 		ChangedBy:                      lock.ChangedBy,
+		Reason:                         lock.Reason,
+		UnlockWarnings:                 lock.UnlockWarnings,
 		WriteMigrationFiles:            s.Collections.Migrations != nil,
 		MigrationsDir:                  s.migrationsDir(),
 		MigrationsDirSource:            "default",
@@ -87,32 +91,83 @@ func (s *Server) getSchemaSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// PATCH /api/admin/settings/schema  body: { "allowSchemaChangesInProduction": true }
-// Membuka/mengunci perubahan skema dari admin UI di production (dicatat di _logs). Setting
-// lain dibaca dari konfigurasi server dan ditolak di sini.
+// PATCH /api/admin/settings/schema
+// body: { "allowSchemaChangesInProduction": true, "confirm": true, "reason": "…" }
+// Membuka/mengunci perubahan skema dari admin UI di production (dicatat di _logs beserta
+// pelaku, IP, dan alasan). Membuka butuh confirm: true; tanpa itu dijawab 409
+// confirmation_required berisi daftar peringatan yang harus diakui. Mengunci kembali tidak
+// butuh confirm. Setting lain dibaca dari konfigurasi server dan ditolak di sini.
 func (s *Server) updateSchemaSettings(w http.ResponseWriter, r *http.Request) {
 	var body map[string]json.RawMessage
 	if err := decodeJSON(w, r, &body); err != nil {
 		s.handleError(w, r, err)
 		return
 	}
-	raw, ok := body["allowSchemaChangesInProduction"]
 	for k := range body {
-		if k != "allowSchemaChangesInProduction" {
+		switch k {
+		case "allowSchemaChangesInProduction", "confirm", "reason":
+		default:
 			s.handleError(w, r, &schema.ValidationError{Field: k, Message: "“" + k + "” diatur lewat flag, variabel lingkungan, atau kancil.json, bukan dari admin UI."})
 			return
 		}
 	}
-	var allow bool
-	if !ok || json.Unmarshal(raw, &allow) != nil {
+	var allow, confirm bool
+	if raw, ok := body["allowSchemaChangesInProduction"]; !ok || json.Unmarshal(raw, &allow) != nil {
 		s.handleError(w, r, &schema.ValidationError{Field: "allowSchemaChangesInProduction", Message: "Wajib diisi true atau false."})
 		return
 	}
-	if _, err := s.Collections.SetAllowInProduction(r.Context(), allow, s.actor(r)); err != nil {
+	if raw, ok := body["confirm"]; ok && json.Unmarshal(raw, &confirm) != nil {
+		s.handleError(w, r, &schema.ValidationError{Field: "confirm", Message: "confirm harus true atau false."})
+		return
+	}
+	actor := s.actor(r)
+	if raw, ok := body["reason"]; ok && string(raw) != "null" {
+		if json.Unmarshal(raw, &actor.Reason) != nil {
+			s.handleError(w, r, &schema.ValidationError{Field: "reason", Message: "reason harus berupa teks."})
+			return
+		}
+	}
+	if _, err := s.Collections.SetAllowInProduction(r.Context(), allow, confirm, actor); err != nil {
 		s.handleError(w, r, err)
 		return
 	}
 	s.getSchemaSettings(w, r)
+}
+
+// GET /api/admin/migrations?scope=project|system|all — riwayat gabungan folder migrasi dan
+// _migrations, satu baris per file terurut nama, dengan status applied|pending|changed|missing.
+// Default hanya file proyek; migrasi tabel sistem (ikut binary) hanya muncul dengan
+// scope=system atau scope=all dan setiap baris diberi scope.
+func (s *Server) listMigrations(w http.ResponseWriter, r *http.Request) {
+	scope := r.URL.Query().Get("scope")
+	switch scope {
+	case "":
+		scope = migrate.ScopeProject
+	case migrate.ScopeProject, migrate.ScopeSystem, "all":
+	default:
+		s.handleError(w, r, &schema.ValidationError{Field: "scope", Message: "scope harus project, system, atau all."})
+		return
+	}
+	migs, err := s.userMigrations()
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	all, err := migrate.History(r.Context(), s.Pool, migs)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	items := make([]migrate.HistoryEntry, 0, len(all))
+	counts := map[string]int{migrate.StatusApplied: 0, migrate.StatusPending: 0, migrate.StatusChanged: 0, migrate.StatusMissing: 0}
+	for _, e := range all {
+		if scope != "all" && e.Scope != scope {
+			continue
+		}
+		items = append(items, e)
+		counts[e.Status]++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "counts": counts, "scope": scope, "dir": s.migrationsDir()})
 }
 
 // GET /api/admin/migrations/preview — dampak migrasi yang belum dijalankan (dry-run, tanpa
@@ -151,7 +206,11 @@ func (s *Server) runMigrations(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	ran, err := migrate.UpChecked(r.Context(), s.Pool, migs, migrate.UpOptions{Confirm: body.Confirm, Force: body.Force})
+	opts := migrate.UpOptions{Confirm: body.Confirm, Force: body.Force, Via: migrate.ViaUI, Env: s.Collections.Mode()}
+	if id := s.identity(r); id.session != nil {
+		opts.Actor = migrate.Actor{Collection: id.session.Collection, ID: id.session.RecordID}
+	}
+	ran, err := migrate.UpChecked(r.Context(), s.Pool, migs, opts)
 	if err != nil {
 		s.handleError(w, r, err)
 		return

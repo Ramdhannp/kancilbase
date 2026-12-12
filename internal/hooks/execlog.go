@@ -118,9 +118,10 @@ func LogsSink(pool *pgxpool.Pool, logger *slog.Logger) func(context.Context, Exe
 			return
 		}
 		data, _ := json.Marshal(struct {
-			Kind string `json:"kind"`
+			Kind   string `json:"kind"`
+			Action string `json:"action"`
 			Execution
-		}{HookExecKind, ex})
+		}{HookExecKind, "hook.exec", ex})
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		level := "error"
@@ -172,6 +173,10 @@ type RequestMeta struct {
 func WithMeta(ctx context.Context, m RequestMeta) context.Context {
 	return context.WithValue(ctx, metaKey{}, m)
 }
+
+// MetaFrom id request dan pelaku yang dipasang WithMeta di context (kosong bila tidak ada). Dipakai
+// kode plugin untuk menandai catatan/log dengan request yang memicu hook.
+func MetaFrom(ctx context.Context) RequestMeta { return metaFrom(ctx) }
 
 func metaFrom(ctx context.Context) RequestMeta {
 	m, _ := ctx.Value(metaKey{}).(RequestMeta)

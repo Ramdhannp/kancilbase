@@ -1,0 +1,9 @@
+# Platform yang dibangun CI (build.yml membaca berkas ini untuk matriksnya), satu per baris
+# dalam format GOOS/GOARCH. Harus sama dengan devpg.Platforms(): lihat tes
+# TestBuildPlatformsMatchDevpg di internal/devpg. Mengubah daftar platform kancil dev berarti
+# mengubah berkas ini juga.
+linux/amd64
+linux/arm64
+darwin/amd64
+darwin/arm64
+windows/amd64

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -144,6 +145,37 @@ func (s *Server) simulateAccess(w http.ResponseWriter, r *http.Request) {
 		out := s.rules().Compile(&sim, rule, records.Alias, s.resolver(r.Context()), rq, &args)
 		return out, records.Cond{SQL: out.SQL, Args: args.Values}, true
 	}
+	// relationsOK meniru checkRelationTargets untuk pemanggil simulasi: relasi ke record yang tidak
+	// boleh ia lihat dibalas 400 seperti record yang tidak ada.
+	relationsOK := func(body map[string]any) bool {
+		if req.Superuser {
+			return true
+		}
+		allow := func(ctx context.Context, name string) (*schema.Collection, records.Cond, bool) {
+			target, err := s.Collections.Lookup(ctx, name)
+			if err != nil {
+				return nil, records.Cond{}, false
+			}
+			var args filter.Args
+			rq := req
+			rq.Body = nil
+			out := s.rules().Compile(target, target.Rules.View, records.Alias, s.resolver(ctx), rq, &args)
+			return target, records.Cond{SQL: out.SQL, Args: args.Values}, out.SQL != "FALSE"
+		}
+		err := s.relationTargetErrors(r.Context(), c, body, req.Auth, allow)
+		var ferrs records.FieldErrors
+		switch {
+		case err == nil:
+			return true
+		case errors.As(err, &ferrs):
+			step("relasi ke record yang boleh dilihat", false, ferrs.Error())
+			res.Status, res.Summary = http.StatusBadRequest, "Data tidak valid: "+ferrs.Error()
+		default:
+			step("relasi ke record yang boleh dilihat", false, err.Error())
+			res.Status, res.Summary = http.StatusInternalServerError, "Gagal memeriksa relasi."
+		}
+		return false
+	}
 	needsLogin := func(op string) {
 		step("Pre-check: harus login", false, ruleText(op))
 		res.Status, res.Summary = http.StatusUnauthorized, "Rule butuh pengguna yang login."
@@ -198,6 +230,9 @@ func (s *Server) simulateAccess(w http.ResponseWriter, r *http.Request) {
 			step("rule create", false, ruleText("create"))
 			res.Status, res.Summary = http.StatusForbidden, "Rule create menolak sebelum data disentuh."
 		default:
+			if !relationsOK(in.Body) {
+				break
+			}
 			rec, err := s.Records.SimulateCreate(ctx, c, in.Body, req.Superuser, cond)
 			var ferrs records.FieldErrors
 			switch {
@@ -217,6 +252,18 @@ func (s *Server) simulateAccess(w http.ResponseWriter, r *http.Request) {
 		}
 		write()
 		return
+	}
+
+	// update: seperti server sungguhan, relasi di body diperiksa sebelum record disentuh (setelah
+	// pre-check rule update yang tidak bergantung data).
+	if in.Op == "update" {
+		if out, _, ok := check("update", in.Body); !ok {
+			write()
+			return
+		} else if out.SQL != "FALSE" && !relationsOK(in.Body) {
+			write()
+			return
+		}
 	}
 
 	// view / update / delete: record harus ada dan lolos rule view dulu.

@@ -106,7 +106,7 @@ func TestListViewRules(t *testing.T) {
 		t.Fatalf("hidden in filter: %d", code)
 	}
 
-	// View: milik sendiri 200, milik orang lain 404, anonim 404.
+	// View: milik sendiri 200, milik orang lain 404, anonim 401 (rule bergantung login).
 	_, all := e.do("GET", listPath("owner = '"+bob+"'"), nil)
 	bobPost := all["items"].([]any)[0].(map[string]any)["id"].(string)
 	if code, _ := e.as(bob, "GET", "/api/collections/posts/records/"+bobPost, nil); code != 200 {
@@ -115,7 +115,7 @@ func TestListViewRules(t *testing.T) {
 	if code, _ := e.as(alice, "GET", "/api/collections/posts/records/"+bobPost, nil); code != 404 {
 		t.Fatalf("alice view bob's: %d", code)
 	}
-	if code, _ := e.anon("GET", "/api/collections/posts/records/"+bobPost, nil); code != 404 {
+	if code, _ := e.anon("GET", "/api/collections/posts/records/"+bobPost, nil); code != 401 {
 		t.Fatalf("anon view: %d", code)
 	}
 
@@ -167,7 +167,9 @@ func TestCreateRule(t *testing.T) {
 	if exp, _ := rec["expand"].(map[string]any); exp == nil || exp["owner"] == nil {
 		t.Errorf("expand= not applied: %v", rec)
 	}
-	// Baris baru melanggar rule → 403 dan tidak ada yang tersimpan (rollback).
+	// Baris baru melanggar rule → 403 dan tidak ada yang tersimpan (rollback). bob harus terlihat
+	// dulu: relasi ke user yang tidak boleh dilihat sudah ditolak 400 sebelum rule create.
+	e.setRule("users", "view", `@request.auth.id != ""`)
 	if code, body := e.as(alice, "POST", "/api/collections/posts/records", map[string]any{"title": "Go Bob", "owner": bob}); code != 403 {
 		t.Fatalf("owner mismatch: %d %v", code, body)
 	}

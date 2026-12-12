@@ -36,6 +36,8 @@ type Endpoint struct {
 	Access         *Access  `json:"access,omitempty"`
 	Description    string   `json:"description"`
 	Curl           string   `json:"curl"`
+	Fetch          string   `json:"fetch"`
+	SDK            string   `json:"sdk"`
 	ResponseStatus string   `json:"responseStatus"`
 	Response       any      `json:"response"`
 	Statuses       []Status `json:"statuses"`
@@ -94,6 +96,9 @@ func sampleValue(f schema.Field) any {
 		}
 		return nil
 	case schema.FieldFile:
+		if f.Multi() {
+			return []any{"dokumen_a1b2c3.png"}
+		}
 		return "dokumen_a1b2c3.png"
 	}
 	if f.Name == "email" {
@@ -199,6 +204,56 @@ func curl(method, url string, auth bool, body any) string {
 	return strings.Join(lines, " \\\n")
 }
 
+// fetchSnippet: contoh fetch bawaan browser/Node (format sama dengan ui/src/lib/api.ts).
+func fetchSnippet(method, url string, auth bool, body any) string {
+	var headers, init []string
+	if auth {
+		headers = append(headers, "Authorization: `Bearer ${token}`")
+	}
+	if body != nil {
+		headers = append(headers, `"Content-Type": "application/json"`)
+	}
+	if method != "GET" {
+		init = append(init, `  method: "`+method+`",`)
+	}
+	if len(headers) > 0 {
+		init = append(init, "  headers: { "+strings.Join(headers, ", ")+" },")
+	}
+	if body != nil {
+		b, _ := json.MarshalIndent(body, "  ", "  ")
+		init = append(init, "  body: JSON.stringify("+string(b)+"),")
+	}
+	call := `await fetch("` + url + `")`
+	if len(init) > 0 {
+		call = `await fetch("` + url + "\", {\n" + strings.Join(init, "\n") + "\n})"
+	}
+	out := "const res = " + call + "\nif (!res.ok) throw await res.json() // { code, message, data }"
+	if method != "DELETE" {
+		out += "\nconst data = await res.json()"
+	}
+	return out
+}
+
+// sdkLogin: "" (publik), "superuser" (rule kosong), atau nama collection auth untuk login.
+func sdkSnippet(baseURL, lines, login string) string {
+	var b strings.Builder
+	b.WriteString("import KancilBase from \"kancilbase\"\n\nconst kb = new KancilBase(\"" + baseURL + "\")\n\n")
+	switch login {
+	case "":
+	case "superuser":
+		b.WriteString("// Rule kosong: hanya superuser yang boleh.\nawait kb.admins.authWithPassword(email, password)\n\n")
+	default:
+		b.WriteString("// Login dulu; token disimpan & diperbarui otomatis oleh SDK.\nawait kb.collection(\"" + login + "\").authWithPassword(email, password)\n\n")
+	}
+	b.WriteString(lines)
+	return b.String()
+}
+
+func jsJSON(v any) string {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return string(b)
+}
+
 var unauthorized = Status{401, "Belum login, token tidak valid, atau kedaluwarsa"}
 
 func ruleFor(c *schema.Collection, op string) *string {
@@ -224,6 +279,20 @@ func Build(baseURL string, c *schema.Collection, first map[string]any, total int
 	record := sampleRecord(c, first)
 	id := fmt.Sprint(record.values["id"])
 	needsAuth := func(op string) bool { return RuleAccess(ruleFor(c, op)).Kind != "public" }
+	// Login yang dibutuhkan contoh SDK, sama dengan UI: superuser bila rule kosong.
+	sdkLogin := func(op string) string {
+		switch {
+		case ruleFor(c, op) == nil:
+			return "superuser"
+		case !needsAuth(op):
+			return ""
+		case c.Type == schema.TypeAuth:
+			return c.Name
+		default:
+			return "users"
+		}
+	}
+	col := `kb.collection("` + c.Name + `")`
 
 	var patch map[string]any
 	for _, f := range c.Fields {
@@ -243,6 +312,20 @@ func Build(baseURL string, c *schema.Collection, first map[string]any, total int
 		return e
 	}
 
+	createLogin := sdkLogin("create")
+	if c.Type == schema.TypeAuth && c.Rules.Create != nil {
+		createLogin = "" // pendaftaran pengguna baru tidak perlu login
+	}
+
+	updateDesc := "Mengubah sebagian field. Rule update dinilai terhadap data SEBELUM diubah; nilai baru divalidasi lewat @request.body.*."
+	updateStatuses := []Status{
+		{200, "Record diperbarui"}, {400, "Validasi field gagal"}, unauthorized,
+		{403, "Boleh dilihat, tapi rule update menolak"}, {404, "Tidak ada, atau tidak lolos rule view"},
+	}
+	if c.Type == schema.TypeAuth {
+		updateDesc += " Mengganti password, atau email ke alamat lain, oleh non-superuser wajib menyertakan oldPassword (password akun saat ini); salah atau kosong menjawab 400 pada field oldPassword."
+		updateStatuses = append(updateStatuses, Status{429, "Terlalu banyak oldPassword salah (batas laju seperti login)"})
+	}
 	createDesc := "Membuat record baru. Bila rule create tidak lolos, transaksi di-rollback dan tidak ada baris tersimpan."
 	if c.Type == schema.TypeAuth {
 		createDesc = "Mendaftarkan pengguna baru. Password disimpan sebagai hash argon2id dan tidak pernah dikirim balik."
@@ -253,6 +336,8 @@ func Build(baseURL string, c *schema.Collection, first map[string]any, total int
 			ID: "list", Method: "GET", Path: base, Title: "List record", Op: "list",
 			Description:    "Daftar record dengan filter, sort, pagination, expand relasi, dan pilihan kolom. Baris yang tidak lolos rule tersaring diam-diam.",
 			Curl:           curl("GET", baseURL+base+"?page=1&perPage=30&sort=-created_at", needsAuth("list"), nil),
+			Fetch:          fetchSnippet("GET", baseURL+base+"?page=1&perPage=30&sort=-created_at", needsAuth("list"), nil),
+			SDK:            sdkSnippet(baseURL, "const list = await "+col+`.getList(1, 30, { sort: "-created_at" })`, sdkLogin("list")),
 			ResponseStatus: "200 OK",
 			Response: map[string]any{
 				"page": 1, "perPage": 30, "totalItems": total,
@@ -264,6 +349,8 @@ func Build(baseURL string, c *schema.Collection, first map[string]any, total int
 			ID: "view", Method: "GET", Path: base + "/{id}", Title: "Lihat record", Op: "view",
 			Description:    "Satu record berdasarkan id. Bila rule view tidak lolos, dibalas 404 supaya keberadaan record tidak bocor.",
 			Curl:           curl("GET", baseURL+base+"/"+id, needsAuth("view"), nil),
+			Fetch:          fetchSnippet("GET", baseURL+base+"/"+id, needsAuth("view"), nil),
+			SDK:            sdkSnippet(baseURL, "const record = await "+col+`.getOne("`+id+`")`, sdkLogin("view")),
 			ResponseStatus: "200 OK",
 			Response:       record,
 			Statuses:       []Status{{200, "Record ditemukan"}, unauthorized, {404, "Tidak ada, atau tidak lolos rule view"}},
@@ -272,25 +359,28 @@ func Build(baseURL string, c *schema.Collection, first map[string]any, total int
 			ID: "create", Method: "POST", Path: base, Title: "Buat record", Op: "create",
 			Description:    createDesc,
 			Curl:           curl("POST", baseURL+base, needsAuth("create"), sampleBody(c)),
+			Fetch:          fetchSnippet("POST", baseURL+base, needsAuth("create"), sampleBody(c)),
+			SDK:            sdkSnippet(baseURL, "const record = await "+col+".create("+jsJSON(sampleBody(c))+")", createLogin),
 			ResponseStatus: "200 OK",
 			Response:       record,
 			Statuses:       []Status{{200, "Record dibuat"}, {400, "Validasi field gagal"}, unauthorized, {403, "Rule create menolak (rollback)"}},
 		}),
 		op(Endpoint{
 			ID: "update", Method: "PATCH", Path: base + "/{id}", Title: "Ubah record", Op: "update",
-			Description:    "Mengubah sebagian field. Rule update dinilai terhadap data SEBELUM diubah; nilai baru divalidasi lewat @request.body.*.",
+			Description:    updateDesc,
 			Curl:           curl("PATCH", baseURL+base+"/"+id, needsAuth("update"), patch),
+			Fetch:          fetchSnippet("PATCH", baseURL+base+"/"+id, needsAuth("update"), patch),
+			SDK:            sdkSnippet(baseURL, "const record = await "+col+`.update("`+id+`", `+jsJSON(patch)+")", sdkLogin("update")),
 			ResponseStatus: "200 OK",
 			Response:       record.with(patch),
-			Statuses: []Status{
-				{200, "Record diperbarui"}, {400, "Validasi field gagal"}, unauthorized,
-				{403, "Boleh dilihat, tapi rule update menolak"}, {404, "Tidak ada, atau tidak lolos rule view"},
-			},
+			Statuses:       updateStatuses,
 		}),
 		op(Endpoint{
 			ID: "delete", Method: "DELETE", Path: base + "/{id}", Title: "Hapus record", Op: "delete",
 			Description:    "Menghapus record. Gagal bila record masih dirujuk record lain lewat relation.",
 			Curl:           curl("DELETE", baseURL+base+"/"+id, needsAuth("delete"), nil),
+			Fetch:          fetchSnippet("DELETE", baseURL+base+"/"+id, needsAuth("delete"), nil),
+			SDK:            sdkSnippet(baseURL, "await "+col+`.delete("`+id+`")`, sdkLogin("delete")),
 			ResponseStatus: "204 No Content",
 			Response:       nil,
 			Statuses: []Status{
@@ -310,6 +400,8 @@ func Build(baseURL string, c *schema.Collection, first map[string]any, total int
 				ID: "auth-with-password", Method: "POST", Path: authBase + "/auth-with-password", Title: "Login email & password",
 				Description:    "Mengembalikan access token (JWT, berumur pendek) dan refresh token. Dibatasi rate limit per instance.",
 				Curl:           curl("POST", baseURL+authBase+"/auth-with-password", false, map[string]any{"identity": "rani@contoh.id", "password": "rahasia123"}),
+				Fetch:          fetchSnippet("POST", baseURL+authBase+"/auth-with-password", false, map[string]any{"identity": "rani@contoh.id", "password": "rahasia123"}),
+				SDK:            sdkSnippet(baseURL, "const { token, record } = await "+col+`.authWithPassword("rani@contoh.id", "rahasia123")`, ""),
 				ResponseStatus: "200 OK",
 				Response:       tokens("rt_9f8e7d6c…"),
 				Statuses:       []Status{{200, "Login berhasil"}, {400, "Email atau password salah"}, {429, "Terlalu banyak percobaan"}},
@@ -318,6 +410,8 @@ func Build(baseURL string, c *schema.Collection, first map[string]any, total int
 				ID: "auth-refresh", Method: "POST", Path: authBase + "/auth-refresh", Title: "Perbarui token",
 				Description:    "Menukar refresh token dengan access token baru. Refresh token lama dicabut.",
 				Curl:           curl("POST", baseURL+authBase+"/auth-refresh", false, map[string]any{"refreshToken": "rt_9f8e7d6c…"}),
+				Fetch:          fetchSnippet("POST", baseURL+authBase+"/auth-refresh", false, map[string]any{"refreshToken": "rt_9f8e7d6c…"}),
+				SDK:            sdkSnippet(baseURL, "// SDK memperbarui token sendiri sebelum kedaluwarsa; panggil manual bila perlu.\nawait "+col+".authRefresh()", ""),
 				ResponseStatus: "200 OK",
 				Response:       tokens("rt_1a2b3c4d…"),
 				Statuses:       []Status{{200, "Token baru"}, unauthorized},
@@ -326,6 +420,8 @@ func Build(baseURL string, c *schema.Collection, first map[string]any, total int
 				ID: "auth-logout", Method: "POST", Path: authBase + "/auth-logout", Title: "Logout",
 				Description:    "Mencabut sesi yang sedang dipakai.",
 				Curl:           curl("POST", baseURL+authBase+"/auth-logout", true, nil),
+				Fetch:          fetchSnippet("POST", baseURL+authBase+"/auth-logout", true, nil),
+				SDK:            sdkSnippet(baseURL, "await "+col+".logout()", ""),
 				ResponseStatus: "204 No Content",
 				Statuses:       []Status{{204, "Sesi dicabut"}, unauthorized},
 			},

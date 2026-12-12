@@ -13,7 +13,7 @@ import (
 
 // customRoutes melayani endpoint dari routerAdd(). Path bawaan selalu menang karena sudah
 // terdaftar lebih dulu di mux dan prefix-nya ditolak registry. Tidak ada yang cocok → 404 JSON.
-func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
+func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request, builtin *http.ServeMux) {
 	// "/" tanpa route hooks: arahkan ke admin UI supaya http://localhost:8090 langsung terbuka.
 	if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		if s.Hooks == nil {
@@ -26,12 +26,12 @@ func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.Hooks == nil {
-		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
+		notFoundOrMethod(w, r, builtin)
 		return
 	}
 	route, params, found, allowed := s.Hooks.Current().MatchRoute(r.Method, r.URL.Path)
 	if !found {
-		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
+		notFoundOrMethod(w, r, builtin)
 		return
 	}
 	if !allowed {
@@ -45,21 +45,8 @@ func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	superuser := s.superuser(r)
-	switch route.Auth {
-	case hooks.RouteAuthUser:
-		if s.anonymous(r) {
-			writeError(w, http.StatusUnauthorized, "Endpoint ini butuh login.", nil)
-			return
-		}
-	case hooks.RouteAuthSuperuser:
-		if !superuser {
-			if s.anonymous(r) {
-				writeError(w, http.StatusUnauthorized, "Endpoint ini butuh sesi superuser.", nil)
-			} else {
-				writeError(w, http.StatusForbidden, "Endpoint ini hanya untuk superuser.", nil)
-			}
-			return
-		}
+	if !s.requireRouteAuth(w, r, route.Auth) {
+		return
 	}
 
 	var body []byte
@@ -107,4 +94,38 @@ func (s *Server) customRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, resp.Status, body)
 	}
+}
+
+// requireRouteAuth menerapkan akses sebuah endpoint kustom (JS maupun plugin): 401 untuk anonim,
+// 403 untuk pengguna biasa di endpoint superuser. Mengembalikan false bila respons sudah ditulis.
+func (s *Server) requireRouteAuth(w http.ResponseWriter, r *http.Request, access hooks.RouteAuth) bool {
+	switch access {
+	case hooks.RouteAuthUser:
+		if s.anonymous(r) {
+			writeError(w, http.StatusUnauthorized, "Endpoint ini butuh login.", nil)
+			return false
+		}
+	case hooks.RouteAuthSuperuser:
+		if !s.superuser(r) {
+			if s.anonymous(r) {
+				writeError(w, http.StatusUnauthorized, "Endpoint ini butuh sesi superuser.", nil)
+			} else {
+				writeError(w, http.StatusForbidden, "Endpoint ini hanya untuk superuser.", nil)
+			}
+			return false
+		}
+	}
+	return true
+}
+
+// notFoundOrMethod: path yang hanya didaftarkan route bawaan untuk method lain (mis. DELETE
+// /api/health) dibalas 405 dengan header Allow; selain itu 404. Keduanya berformat JSON baku.
+func notFoundOrMethod(w http.ResponseWriter, r *http.Request, builtin *http.ServeMux) {
+	if builtin != nil {
+		if allow := allowedMethods(builtin, r, "/"); len(allow) > 0 {
+			writeMethodNotAllowed(w, r, allow)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.", nil)
 }

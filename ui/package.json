@@ -8,7 +8,13 @@
     "build": "tsc -b && vite build",
     "build:embed": "npm run build && node scripts/embed.mjs",
     "preview": "vite preview",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "check:size": "node scripts/check-size.mjs",
+    "check:embed": "node scripts/check-embed.mjs",
+    "test": "vitest run",
+    "check:nomock": "node scripts/check-no-mock.mjs",
+    "e2e": "playwright test --trace off",
+    "e2e:quickstart": "playwright test --trace off -c playwright.quickstart.config.ts"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",
@@ -19,6 +25,7 @@
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
@@ -26,6 +33,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   }
 }

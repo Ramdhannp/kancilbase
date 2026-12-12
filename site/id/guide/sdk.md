@@ -98,6 +98,28 @@ berisi `{:lain}` tetap literal. Jangan taruh placeholder di dalam tanda kutip.
 Galat `400` memuat `fieldErrors` / `fieldDetails` (mis. `data.filter = { code: "invalid_filter", message, pos }`);
 `401/403/404` tersedia sebagai `isUnauthorized/isForbidden/isNotFound`.
 
+### Mengganti password atau email
+
+Di collection auth, pengguna yang sudah login dan mengganti `password`, atau mengganti `email` ke
+alamat yang berbeda, wajib mengirim `oldPassword`, yaitu password akun saat ini. Ini **tidak
+kompatibel** untuk kode yang mengganti keduanya tanpa itu. Field lain tidak pernah membutuhkannya,
+dan superuser tidak butuh.
+
+```ts
+const users = pb.collection("users");
+try {
+  await users.update(me.id, { oldPassword: current, password: next, passwordConfirm: next });
+} catch (e) {
+  if (isKancilError(e) && e.fieldErrors.oldPassword) showError(e.fieldErrors.oldPassword); // kosong atau salah
+  else if (isKancilError(e) && e.isRateLimited) wait(e.retryAfter); // terlalu banyak percobaan salah: 429
+  else throw e;
+}
+```
+
+Tipenya `AuthCredentialUpdate` (`oldPassword`, `password`, `passwordConfirm`, `email`). Sesi lain akun itu
+dicabut; sesi yang melakukan perubahan tetap masuk. Lihat
+[Mengganti password atau email](/id/guide/auth#mengganti-password-atau-email).
+
 ## Realtime
 
 ```ts

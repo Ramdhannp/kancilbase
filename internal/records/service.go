@@ -942,6 +942,11 @@ func (s *Service) update(ctx context.Context, c *schema.Collection, id string, b
 	}
 	var rec, original Record
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		// F-04: ganti password/email record auth oleh non-superuser wajib oldPassword. Diperiksa lebih
+		// dulu, pada baris yang sudah dikunci dengan rule update, sebelum hook atau perubahan apa pun.
+		if err := requireOldPassword(ctx, tx, c, id, body, superuser, check); err != nil {
+			return err
+		}
 		if within != nil {
 			if err := within(ctx, tx); err != nil {
 				return err
@@ -1041,7 +1046,7 @@ func resetVerifiedOnEmailChange(ctx context.Context, tx pgx.Tx, c *schema.Collec
 		}
 		return err
 	}
-	if !strings.EqualFold(strings.TrimSpace(current), strings.TrimSpace(next)) {
+	if !sameEmail(current, next) {
 		values["verified"] = false
 	}
 	return nil

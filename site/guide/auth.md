@@ -88,6 +88,38 @@ DELETE /api/collections/users/sessions        # sign out all other devices
 Changing a password revokes all the account's other sessions, except the one used to change it.
 Superusers can list and revoke anyone's sessions from the admin UI (`/api/admin/sessions`).
 
+## Changing your password or email
+
+A signed-in user changes their own `password` or `email` with a normal record update
+(`PATCH /api/collections/users/records/{id}`, allowed by the collection's `update` rule). Because a
+stolen access token must not become a permanent account takeover, this also needs the **current
+password** in the `oldPassword` field:
+
+```bash
+curl -s -X PATCH $B/api/collections/users/records/$USER_ID -H "$H2" -H "Authorization: Bearer $USER_TOKEN" \
+  -d '{"oldPassword":"a-long-secret-1","password":"a-new-long-secret-2","passwordConfirm":"a-new-long-secret-2"}'
+# a missing or wrong oldPassword → 400 {"data":{"oldPassword":{"message":"…"}}}
+# too many wrong attempts       → 429 with Retry-After
+```
+
+- `oldPassword` is required whenever the body changes `password`, or changes `email` to a different
+  address (the same address, or one that differs only in letter case, does not need it). Other fields
+  never need it.
+- A wrong `oldPassword` counts against the same limiter as login (5 failures per 60 seconds per
+  account, 20 per 5 minutes per IP); after that the answer is `429` even for the right password.
+- The check is made against the **target account's** password, after the `update` rule has allowed the
+  request. A caller who is not the owner but passes a custom `update` rule therefore also needs the
+  target's password, which in practice means only the owner (or a superuser) can do it. Build
+  "an admin resets someone's password" on a superuser session, or on
+  [password reset by email](#email-verification-and-password-reset).
+- Superusers (admin API or a superuser token) do not need `oldPassword`; their own account uses
+  `PATCH /api/admin/me` with `currentPassword`.
+- `oldPassword` is never stored, returned, or logged, and it is not visible to rules
+  (`@request.body.*`) or JS hooks. Changes made by server code in a hook run with full rights and
+  are not subject to it. Password reset by email token does not need it either.
+- This is a **breaking change** for clients that changed a password or email without it. With the
+  [JS SDK](/guide/sdk#changing-a-password-or-email) pass `oldPassword` to `update()`.
+
 ## Email verification and password reset
 
 These need SMTP. Non-secret settings (server, port, TLS mode, sender, `app.url`) are stored in the
@@ -166,7 +198,9 @@ created **only when the collection's `create` rule allows anonymous sign-up**; o
   `localStorage`. That is a trade-off: a script injected into the same origin (XSS) can read it.
   Mitigations: a strict Content Security Policy, no untrusted third-party HTML or scripts, and avoid
   `LocalStorageAuthStore` when you do not need it (the SDK's default in-memory store is lost when
-  the tab closes). Users can revoke sessions through the session endpoints above.
+  the tab closes). Users can revoke sessions through the session endpoints above. A stolen
+  access token alone cannot change the password or email, because that needs the current password
+  ([Changing your password or email](#changing-your-password-or-email)).
 - **Token in the realtime query.** `EventSource` cannot send headers, so browsers send the access
   token as `?token=` on `/api/realtime`. KancilBase's request log records only the **path**,
   without the query, but the logs of a proxy or load balancer in front of it may record the full

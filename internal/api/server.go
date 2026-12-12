@@ -409,6 +409,7 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 	var unlockConfirm *collections.UnlockConfirmationError
 	var locked *migrate.LockedError
 	var hookErr *records.HookError
+	var rate *records.RateLimitedError
 	switch {
 	case errors.As(err, &hookErr):
 		if hookErr.Status >= 500 || hookErr.Status < 400 {
@@ -434,6 +435,9 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		})
 	case errors.Is(err, migrate.ErrChecksumMismatch), errors.Is(err, migrate.ErrWouldFail):
 		writeError(w, http.StatusConflict, err.Error(), nil)
+	case errors.As(err, &rate):
+		w.Header().Set("Retry-After", strconv.Itoa(rate.RetryAfter))
+		writeError(w, http.StatusTooManyRequests, rate.Error(), map[string]any{"retryAfter": rate.RetryAfter})
 	case errors.As(err, &ferrs):
 		data := map[string]any{}
 		for k, msg := range ferrs {

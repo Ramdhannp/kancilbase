@@ -82,7 +82,10 @@ Tinjauan lengkap pra-rilis ada di [`docs/security-audit-v0.5.md`](https://github
   Skrip yang berhasil disuntikkan ke origin yang sama (XSS) bisa membacanya dan memakainya sampai
   sesi berakhir (7 hari) atau dicabut. Mitigasi: Content Security Policy yang ketat di proxy, tanpa
   skrip pihak ketiga yang tidak tepercaya, `MemoryAuthStore` bawaan SDK bila persistensi tidak
-  dibutuhkan, dan cabut sesi lewat endpoint sesi.
+  dibutuhkan, dan cabut sesi lewat endpoint sesi. Access token yang dicuri saja tidak bisa menjadi
+  pengambilalihan akun permanen: mengganti `password` atau `email` pengguna butuh password saat ini
+  (`oldPassword`, dengan batas laju login), dan ganti password mencabut sesi lain
+  ([panduan Auth](/id/guide/auth#mengganti-password-atau-email)).
 - **Token admin di query string `/api/realtime`.** `EventSource` tidak bisa mengirim header, jadi
   peramban mengirim access token lewat `?token=`. Log request KancilBase hanya mencatat **path**
   (tanpa query), tetapi **log proxy, load balancer, atau CDN di depannya mungkin mencatat URL penuh**.

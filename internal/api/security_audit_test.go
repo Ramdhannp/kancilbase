@@ -48,7 +48,14 @@ func TestEmailChangeResetsVerified(t *testing.T) {
 		t.Fatal("email yang sama mereset verified")
 	}
 
-	code, out = e.as(id, "PATCH", usersRecords+"/"+id, map[string]any{"email": "ceo@perusahaan.id"})
+	// Ganti email oleh pemilik wajib oldPassword (F-04); tanpa itu 400 dan tidak ada yang berubah.
+	if code, out := e.as(id, "PATCH", usersRecords+"/"+id, map[string]any{"email": "ceo@perusahaan.id"}); code != 400 {
+		t.Fatalf("ganti email tanpa oldPassword: %d %v", code, out)
+	}
+	if !verified() {
+		t.Fatal("penolakan tanpa oldPassword mengubah verified")
+	}
+	code, out = e.as(id, "PATCH", usersRecords+"/"+id, map[string]any{"email": "ceo@perusahaan.id", "oldPassword": "rahasia123"})
 	if code != 200 {
 		t.Fatalf("ganti email: %d %v", code, out)
 	}

@@ -36,6 +36,23 @@ export interface BaseRecord {
 /** Record bertipe: field koleksimu (`T`) + kolom sistem. */
 export type RecordOf<T> = T & BaseRecord;
 
+/**
+ * Isi update record collection auth yang menyentuh kredensial (`password` atau `email`).
+ * Pemanggil non-superuser WAJIB mengirim `oldPassword` (password akun saat ini); tanpa itu atau bila
+ * salah server menjawab 400 dengan `fieldErrors.oldPassword`, dan percobaan salah dibatasi laju (429).
+ * Superuser tidak butuh `oldPassword`. Mengirim email yang sama (beda huruf besar-kecil saja) juga tidak.
+ * `oldPassword` tidak pernah disimpan atau dikembalikan.
+ */
+export interface AuthCredentialUpdate {
+  /** Password akun saat ini; bukti kepemilikan untuk mengganti `password` atau `email`. */
+  oldPassword?: string;
+  /** Password baru. */
+  password?: string;
+  passwordConfirm?: string;
+  /** Email baru; email yang berubah juga menurunkan `verified` ke false. */
+  email?: string;
+}
+
 /** Respons list server: `{ page, perPage, totalItems, totalPages, items }`; `skipTotal` membuat total bernilai -1. */
 export interface ListResult<R> {
   page: number;
@@ -138,8 +155,15 @@ export class RecordService<T = Record<string, unknown>> {
     return this.client.send(`${this.base}/records`, { method: "POST", body, query: { expand: csv(o.expand), fields: csv(o.fields) }, signal: o.signal });
   }
 
-  /** Ubah sebagian field (PATCH). Mengembalikan record terbaru. */
-  update(id: string, body: Partial<T> | Record<string, unknown> | FormData, o: RecordOptions = {}): Promise<RecordOf<T>> {
+  /**
+   * Ubah sebagian field (PATCH). Mengembalikan record terbaru.
+   *
+   * Collection auth: mengganti `password` atau `email` oleh pengguna biasa wajib menyertakan
+   * `oldPassword` (lihat {@link AuthCredentialUpdate}); salah/tidak ada → KancilError 400 dengan
+   * `fieldErrors.oldPassword`, terlalu banyak percobaan salah → 429. Mengganti password mencabut sesi
+   * lain akun itu; sesi yang dipakai tetap berlaku.
+   */
+  update(id: string, body: Partial<T> | AuthCredentialUpdate | Record<string, unknown> | FormData, o: RecordOptions = {}): Promise<RecordOf<T>> {
     return this.client.send(this.recordPath(id), { method: "PATCH", body, query: { expand: csv(o.expand), fields: csv(o.fields) }, signal: o.signal });
   }
 

@@ -4,7 +4,7 @@ export { KancilError, errorFromResponse, isKancilError } from "./errors.js";
 export type { ErrorData, KancilErrorInit } from "./errors.js";
 export { DEFAULT_STORAGE_KEY, LocalStorageAuthStore, MemoryAuthStore } from "./authStore.js";
 export { RecordService } from "./collection.js";
-export type { AuthMethods, BaseRecord, FullListOptions, ListOptions, ListResult, OAuth2Options, OAuth2PopupOptions, RecordOf, RecordOptions } from "./collection.js";
+export type { AuthCredentialUpdate, AuthMethods, BaseRecord, FullListOptions, ListOptions, ListResult, OAuth2Options, OAuth2PopupOptions, RecordOf, RecordOptions } from "./collection.js";
 export { filter, filterLiteral, quoteString } from "./filter.js";
 export type { FilterParams, FilterValue } from "./filter.js";
 export type { AuthChangeListener, AuthState, AuthStore } from "./authStore.js";

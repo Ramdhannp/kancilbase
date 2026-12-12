@@ -100,6 +100,27 @@ a value containing `{:other}` stays literal. Do not put placeholders inside quot
 A `400` error carries `fieldErrors` / `fieldDetails` (for example `data.filter = { code: "invalid_filter", message, pos }`);
 `401/403/404` are available as `isUnauthorized/isForbidden/isNotFound`.
 
+### Changing a password or email
+
+On an auth collection, a signed-in user who changes `password`, or changes `email` to a different
+address, must pass `oldPassword`, the account's current password. This is **breaking** for code that
+changed them without it. Other fields never need it, and superusers do not need it.
+
+```ts
+const users = pb.collection("users");
+try {
+  await users.update(me.id, { oldPassword: current, password: next, passwordConfirm: next });
+} catch (e) {
+  if (isKancilError(e) && e.fieldErrors.oldPassword) showError(e.fieldErrors.oldPassword); // missing or wrong
+  else if (isKancilError(e) && e.isRateLimited) wait(e.retryAfter); // too many wrong attempts: 429
+  else throw e;
+}
+```
+
+The types are `AuthCredentialUpdate` (`oldPassword`, `password`, `passwordConfirm`, `email`). The other
+sessions of the account are revoked; the session that made the change stays signed in. See
+[Changing your password or email](/guide/auth#changing-your-password-or-email).
+
 ## Realtime
 
 ```ts

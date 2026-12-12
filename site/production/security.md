@@ -83,7 +83,10 @@ The full pre-release review is in [`docs/security-audit-v0.5.md`](https://github
   is successfully injected into the same origin (XSS) can read it and use it until the session ends
   (7 days) or is revoked. Mitigations: a strict Content Security Policy on the proxy, no untrusted
   third-party scripts, the SDK's default `MemoryAuthStore` when persistence is not needed, and
-  revoking sessions through the session endpoints.
+  revoking sessions through the session endpoints. A stolen access token alone cannot turn into a
+  permanent takeover: changing a user's `password` or `email` needs the current password
+  (`oldPassword`, with the login rate limit), and a password change revokes the other sessions
+  ([Auth guide](/guide/auth#changing-your-password-or-email)).
 - **The admin token is in the `/api/realtime` query string.** `EventSource` cannot send headers, so
   browsers send the access token as `?token=`. KancilBase's request log records only the **path**
   (no query), but **the logs of a proxy, load balancer, or CDN in front of it may record the full

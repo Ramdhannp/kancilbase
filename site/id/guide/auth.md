@@ -86,6 +86,38 @@ DELETE /api/collections/users/sessions        # keluarkan semua perangkat lain
 Mengganti password mencabut semua sesi lain akun itu, kecuali sesi yang dipakai untuk menggantinya.
 Superuser bisa melihat dan mencabut sesi siapa pun lewat admin UI (`/api/admin/sessions`).
 
+## Mengganti password atau email
+
+Pengguna yang sudah login mengganti `password` atau `email` miliknya lewat update record biasa
+(`PATCH /api/collections/users/records/{id}`, diizinkan rule `update` collection). Supaya access token
+yang dicuri tidak bisa menjadi pengambilalihan akun permanen, perubahan ini juga butuh **password
+saat ini** di field `oldPassword`:
+
+```bash
+curl -s -X PATCH $B/api/collections/users/records/$USER_ID -H "$H2" -H "Authorization: Bearer $USER_TOKEN" \
+  -d '{"oldPassword":"a-long-secret-1","password":"a-new-long-secret-2","passwordConfirm":"a-new-long-secret-2"}'
+# oldPassword tidak ada atau salah → 400 {"data":{"oldPassword":{"message":"…"}}}
+# terlalu banyak percobaan salah   → 429 dengan Retry-After
+```
+
+- `oldPassword` wajib bila body mengubah `password`, atau mengganti `email` ke alamat yang berbeda
+  (alamat yang sama, atau hanya beda huruf besar-kecil, tidak membutuhkannya). Field lain tidak
+  pernah membutuhkannya.
+- `oldPassword` yang salah dihitung di pembatas laju yang sama dengan login (5 kegagalan per 60 detik
+  per akun, 20 per 5 menit per IP); setelah itu jawabannya `429` walau passwordnya benar.
+- Pemeriksaan memakai password **akun target**, setelah rule `update` mengizinkan request. Pemanggil
+  yang bukan pemilik tetapi lolos rule `update` kustom juga butuh password akun target, jadi praktis
+  hanya pemilik (atau superuser) yang bisa. Untuk "admin mereset password orang lain" pakai sesi
+  superuser, atau [reset password lewat email](#verifikasi-email-dan-reset-password).
+- Superuser (API admin atau token superuser) tidak butuh `oldPassword`; akun superuser sendiri memakai
+  `PATCH /api/admin/me` dengan `currentPassword`.
+- `oldPassword` tidak pernah disimpan, dikembalikan, atau dicatat di log, dan tidak terlihat oleh rule
+  (`@request.body.*`) maupun JS hook. Perubahan oleh kode server di hook berjalan dengan hak penuh dan
+  tidak terkena aturan ini. Reset password lewat token email juga tidak membutuhkannya.
+- Ini **perubahan yang tidak kompatibel** bagi klien yang mengganti password atau email tanpa
+  `oldPassword`. Dengan [JS SDK](/id/guide/sdk#mengganti-password-atau-email) kirim `oldPassword` ke
+  `update()`.
+
 ## Verifikasi email dan reset password
 
 Butuh SMTP. Pengaturan non-rahasia (server, port, mode TLS, pengirim, `app.url`) disimpan di
@@ -162,7 +194,9 @@ akunnya sudah ada.
   skrip yang berhasil disuntikkan (XSS) di origin yang sama bisa membacanya. Mitigasi: Content
   Security Policy yang ketat, jangan menyisipkan HTML/skrip pihak ketiga yang tidak tepercaya,
   dan hindari `LocalStorageAuthStore` bila tidak perlu (penyimpanan memori default SDK hilang saat
-  tab ditutup). Pengguna bisa mencabut sesi lewat endpoint sesi di atas.
+  tab ditutup). Pengguna bisa mencabut sesi lewat endpoint sesi di atas. Access token yang dicuri
+  saja tidak cukup untuk mengganti password atau email, karena itu butuh password saat ini
+  ([Mengganti password atau email](#mengganti-password-atau-email)).
 - **Token di query realtime.** `EventSource` tidak bisa mengirim header, jadi peramban mengirim
   access token lewat `?token=` di `/api/realtime`. Log request KancilBase hanya mencatat **path**,
   tanpa query, tetapi log proxy atau load balancer di depannya bisa mencatat URL lengkap. Atur

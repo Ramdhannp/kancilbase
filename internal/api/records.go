@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ramdhannp/kancilbase/internal/auth"
 	"github.com/Ramdhannp/kancilbase/internal/files"
 	"github.com/Ramdhannp/kancilbase/internal/filter"
 	"github.com/Ramdhannp/kancilbase/internal/hooks"
@@ -314,6 +315,13 @@ func (s *Server) updateRecord(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
+	// oldPassword hanyalah bukti kepemilikan: dicabut dari body sebelum rule, hook, dan validasi, jadi
+	// tidak pernah terlihat di @request.body.*, e.record, atau disimpan.
+	gate, err := takeOldPassword(c, body)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
 	var args filter.Args
 	res := s.rule(r, c, c.Rules.Update, body, &args)
 	check := records.Cond{SQL: res.SQL, Args: args.Values}
@@ -325,7 +333,11 @@ func (s *Server) updateRecord(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	rec, err := s.Records.Update(s.hookCtx(r), c, r.PathValue("id"), body, s.superuser(r), check)
+	id := r.PathValue("id")
+	if gate.Given != "" {
+		gate.Verify = s.verifyOldPassword(r, c, id)
+	}
+	rec, err := s.Records.Update(records.WithPasswordGate(s.hookCtx(r), gate), c, id, body, s.superuser(r), check)
 	if errors.Is(err, records.ErrNotFound) {
 		s.denyWrite(w, r, c, c.Rules.Update, body)
 		return
@@ -444,4 +456,49 @@ func (s *Server) relationTargetErrors(ctx context.Context, c *schema.Collection,
 		return errs
 	}
 	return nil
+}
+
+// takeOldPassword mencabut `oldPassword` dari body collection auth (collection lain tidak mengenalnya,
+// field itu tetap diperlakukan sebagai field biasa). Bukan teks = galat 400 per field.
+func takeOldPassword(c *schema.Collection, body map[string]any) (records.PasswordGate, error) {
+	if c.Type != schema.TypeAuth {
+		return records.PasswordGate{}, nil
+	}
+	v, ok := body["oldPassword"]
+	if !ok {
+		return records.PasswordGate{}, nil
+	}
+	delete(body, "oldPassword")
+	given, isText := v.(string)
+	if !isText && v != nil {
+		return records.PasswordGate{}, records.FieldErrors{"oldPassword": "Harus berupa teks."}
+	}
+	return records.PasswordGate{Given: given}, nil
+}
+
+// verifyOldPassword memeriksa oldPassword terhadap hash record target dengan batas laju yang sama dengan
+// login (loginLimiter per target + ipLimiter per IP, kunci terpisah dari login). Percobaan yang melewati
+// batas dijawab 429 tanpa memeriksa hash; salah dihitung gagal, benar mereset hitungan target.
+func (s *Server) verifyOldPassword(r *http.Request, c *schema.Collection, id string) func(context.Context, string, string) error {
+	return func(_ context.Context, given, hash string) error {
+		lim, ipLim, now := s.loginLimiter(), s.ipLimiter(), time.Now()
+		key, ipKey := "oldpw|"+c.Name+"|"+id, "oldpw-ip|"+clientIP(r)
+		for _, k := range []struct {
+			l   *auth.LoginLimiter
+			key string
+		}{{lim, key}, {ipLim, ipKey}} {
+			if ok, retry := k.l.Allow(k.key, now); !ok {
+				return &records.RateLimitedError{RetryAfter: retry}
+			}
+		}
+		if len(given) <= auth.MaxPasswordBytes {
+			if valid, _ := auth.VerifyPassword(given, hash); valid {
+				lim.Reset(key)
+				return nil
+			}
+		}
+		lim.Fail(key, now)
+		ipLim.Fail(ipKey, now)
+		return records.OldPasswordWrong()
+	}
 }

@@ -317,6 +317,15 @@ func Build(baseURL string, c *schema.Collection, first map[string]any, total int
 		createLogin = "" // pendaftaran pengguna baru tidak perlu login
 	}
 
+	updateDesc := "Mengubah sebagian field. Rule update dinilai terhadap data SEBELUM diubah; nilai baru divalidasi lewat @request.body.*."
+	updateStatuses := []Status{
+		{200, "Record diperbarui"}, {400, "Validasi field gagal"}, unauthorized,
+		{403, "Boleh dilihat, tapi rule update menolak"}, {404, "Tidak ada, atau tidak lolos rule view"},
+	}
+	if c.Type == schema.TypeAuth {
+		updateDesc += " Mengganti password, atau email ke alamat lain, oleh non-superuser wajib menyertakan oldPassword (password akun saat ini); salah atau kosong menjawab 400 pada field oldPassword."
+		updateStatuses = append(updateStatuses, Status{429, "Terlalu banyak oldPassword salah (batas laju seperti login)"})
+	}
 	createDesc := "Membuat record baru. Bila rule create tidak lolos, transaksi di-rollback dan tidak ada baris tersimpan."
 	if c.Type == schema.TypeAuth {
 		createDesc = "Mendaftarkan pengguna baru. Password disimpan sebagai hash argon2id dan tidak pernah dikirim balik."
@@ -358,16 +367,13 @@ func Build(baseURL string, c *schema.Collection, first map[string]any, total int
 		}),
 		op(Endpoint{
 			ID: "update", Method: "PATCH", Path: base + "/{id}", Title: "Ubah record", Op: "update",
-			Description:    "Mengubah sebagian field. Rule update dinilai terhadap data SEBELUM diubah; nilai baru divalidasi lewat @request.body.*.",
+			Description:    updateDesc,
 			Curl:           curl("PATCH", baseURL+base+"/"+id, needsAuth("update"), patch),
 			Fetch:          fetchSnippet("PATCH", baseURL+base+"/"+id, needsAuth("update"), patch),
 			SDK:            sdkSnippet(baseURL, "const record = await "+col+`.update("`+id+`", `+jsJSON(patch)+")", sdkLogin("update")),
 			ResponseStatus: "200 OK",
 			Response:       record.with(patch),
-			Statuses: []Status{
-				{200, "Record diperbarui"}, {400, "Validasi field gagal"}, unauthorized,
-				{403, "Boleh dilihat, tapi rule update menolak"}, {404, "Tidak ada, atau tidak lolos rule view"},
-			},
+			Statuses:       updateStatuses,
 		}),
 		op(Endpoint{
 			ID: "delete", Method: "DELETE", Path: base + "/{id}", Title: "Hapus record", Op: "delete",

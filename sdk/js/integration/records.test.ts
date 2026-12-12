@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import type { KancilError} from "./helpers.js";
-import { client, newUser, uniq } from "./helpers.js";
+import { baseUrl, client, newUser, uniq } from "./helpers.js";
 
 const rejects = (p: Promise<unknown>) => p.then(() => { throw new Error("harus gagal"); }, (e: unknown) => e as KancilError);
 
@@ -138,5 +138,59 @@ describe("records (server sungguhan)", () => {
     const nocoll = await rejects(pb.collection("tidak_ada").getList(1, 1));
     expect(nocoll.status).toBe(404);
     expect(nocoll.requestId === undefined || typeof nocoll.requestId === "string").toBe(true);
+  });
+});
+
+describe("ganti password/email butuh oldPassword (F-04, server sungguhan)", () => {
+  it("pemilik: tanpa/salah → 400 fieldErrors.oldPassword; benar → 200; sesi lain dicabut; password baru bisa login", async () => {
+    // Rule update "milik sendiri" untuk users (bawaan setup integrasi tidak mengizinkan update).
+    const adminToken = inject("adminToken");
+    const rules = await fetch(`${baseUrl()}/api/admin/collections/users/rules`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ rules: { create: "@public", view: '@request.auth.id != ""', update: "id = @request.auth.id" } }),
+    });
+    expect(rules.status).toBe(200);
+
+    const { pb, email, password, id } = await newUser();
+    const other = client();
+    await other.collection("users").authWithPassword(email, password);
+    const users = pb.collection("users");
+    const next = "password-baru-456!";
+
+    const missing = await rejects(users.update(id, { password: next, passwordConfirm: next }));
+    expect(missing.status).toBe(400);
+    expect(missing.fieldErrors.oldPassword).toBeTruthy();
+    const wrong = await rejects(users.update(id, { password: next, passwordConfirm: next, oldPassword: "salah-total-999" }));
+    expect(wrong.status).toBe(400);
+    expect(wrong.fieldErrors.oldPassword).toBeTruthy();
+    const mail = await rejects(users.update(id, { email: `${uniq("baru")}@contoh.id` }));
+    expect(mail.fieldErrors.oldPassword).toBeTruthy();
+
+    // Field lain dan email yang tidak berubah tidak butuh oldPassword.
+    await users.update(id, { name: "Rani" });
+    await users.update(id, { email: email.toUpperCase() });
+
+    const upd = await users.update(id, { password: next, passwordConfirm: next, oldPassword: password });
+    expect(upd.id).toBe(id);
+    expect(JSON.stringify(upd)).not.toContain("oldPassword");
+    expect(JSON.stringify(upd)).not.toContain(password);
+
+    // Sesi pemanggil tetap berlaku, sesi lain dicabut, password lama mati.
+    expect((await users.getOne(id)).id).toBe(id);
+    expect((await rejects(other.collection("users").getOne(id))).status).toBe(401);
+    expect((await rejects(client().collection("users").authWithPassword(email, password))).status).toBe(400);
+    await client().collection("users").authWithPassword(email, next);
+  });
+
+  it("percobaan oldPassword salah berulang → 429 (isRateLimited, retryAfter)", async () => {
+    const { pb, id } = await newUser();
+    let last: KancilError | undefined;
+    for (let i = 0; i < 6; i++) {
+      last = await rejects(pb.collection("users").update(id, { password: "password-baru-456!", oldPassword: `salah-total-${i}` }));
+    }
+    expect(last!.status).toBe(429);
+    expect(last!.isRateLimited).toBe(true);
+    expect(last!.retryAfter).toBeGreaterThan(0);
   });
 });

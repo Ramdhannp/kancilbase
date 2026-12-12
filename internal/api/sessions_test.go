@@ -256,7 +256,7 @@ func TestPasswordChangeRevokesOtherSessions(t *testing.T) {
 	}
 
 	code, out := e.send("PATCH", "/api/collections/users/records/"+id,
-		map[string]any{"password": "baru-rahasia1", "passwordConfirm": "baru-rahasia1"}, bearer(laptop["token"].(string)))
+		map[string]any{"password": "baru-rahasia1", "passwordConfirm": "baru-rahasia1", "oldPassword": "rahasia123"}, bearer(laptop["token"].(string)))
 	if code != 200 {
 		t.Fatalf("ganti password: %d %v", code, out)
 	}

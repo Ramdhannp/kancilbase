@@ -1,6 +1,8 @@
 module github.com/Ramdhannp/kancilbase
 
-go 1.25.0
+go 1.27.0
+
+toolchain go1.27.5
 
 require (
 	github.com/dop251/goja v0.0.0-20260603125802-cfe4039cb6d7
@@ -9,8 +11,8 @@ require (
 	github.com/gabriel-vasile/mimetype v1.4.8
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/minio/minio-go/v7 v7.0.98
-	golang.org/x/crypto v0.46.0
-	golang.org/x/term v0.38.0
+	golang.org/x/crypto v0.61.0
+	golang.org/x/term v0.49.0
 )
 
 require (
@@ -35,8 +37,8 @@ require (
 	github.com/tinylib/msgp v1.6.1 // indirect
 	github.com/xi2/xz v0.0.0-20171230120015-48954b6210f8 // indirect
 	go.yaml.in/yaml/v3 v3.0.4 // indirect
-	golang.org/x/net v0.48.0 // indirect
-	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.39.0 // indirect
-	golang.org/x/text v0.41.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )

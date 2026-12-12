@@ -16,7 +16,7 @@ Tanpa framework UI: seluruh logika ada di [`src/main.ts`](src/main.ts) (± 250 b
 
 ## Menjalankan
 
-Kebutuhan: Go 1.25+ dan Node.js 22+ (SDK belum terbit di npm, jadi contoh ini memakai SDK dari
+Kebutuhan: Go 1.27+ dan Node.js 22+ (SDK belum terbit di npm, jadi contoh ini memakai SDK dari
 repo lewat path lokal `file:../../sdk/js` dan SDK-nya dibangun dulu). Jalankan dari akar repo:
 
 ```bash

@@ -16,8 +16,10 @@ concurrency:
 env:
   # Rilis patch terbaru dari seri di go.mod, supaya govulncheck tidak menandai celah stdlib
   # yang sudah ditambal di patch yang lebih baru.
-  GO_VERSION: "1.25"
-  GOLANGCI_LINT_VERSION: v2.5.0
+  GO_VERSION: "1.27"
+  # Harus dibangun dengan Go >= versi di go.mod (golangci-lint menolak menganalisis modul yang
+  # lebih baru dari Go pembangunnya); v2.5.0 dibangun dengan Go 1.25.
+  GOLANGCI_LINT_VERSION: v2.16.0
   GOVULNCHECK_VERSION: v1.10.0
 
 jobs:
@@ -53,8 +55,16 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
 
+      # GOTOOLCHAIN=local: govulncheck memindai pustaka standar milik toolchain yang menjalankannya.
+      # Dulu (Go 1.25, govulncheck v1.10.0 butuh Go >= 1.26) `go run` beralih diam-diam ke Go 1.26
+      # lalu memindai stdlib yang sudah ditambal, sehingga job hijau padahal toolchain proyek rentan
+      # (#265). Dengan `local`, ketidakcocokan versi menggagalkan job, bukan meloloskannya.
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./...
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go version
+          go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./...
 
   test:
     name: Test (Postgres ${{ matrix.postgres }})

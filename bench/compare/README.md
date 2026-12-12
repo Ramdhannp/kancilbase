@@ -22,7 +22,7 @@ Persentil nearest-rank. Setiap run: database/folder data baru, seed ulang, peman
 
 ## Menjalankan
 
-Prasyarat: Go 1.25+ (toolchain yang lebih baru diunduh otomatis untuk modul PocketBase), Node 22 (membangun UI yang
+Prasyarat: Go 1.27+ (toolchain yang lebih baru diunduh otomatis untuk modul PocketBase), Node 22 (membangun UI yang
 tertanam di binary kancil), `psql`, `curl`, dan sebuah Postgres yang **boleh dipakai skrip** (skrip menjalankan
 `DROP DATABASE cmp_kancil` + `CREATE DATABASE`).
 

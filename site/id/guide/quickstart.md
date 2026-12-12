@@ -22,7 +22,7 @@ Compose menyalakan PostgreSQL 16, menjalankan `kancil migrate up`, lalu menyajik
 
 ## Jalur B: `kancil dev`
 
-Butuh Go 1.25+ dan Node.js 22+ untuk membangun dari sumber.
+Butuh Go 1.27+ dan Node.js 22+ untuk membangun dari sumber.
 
 ```bash
 git clone https://github.com/Ramdhannp/kancilbase.git

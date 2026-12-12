@@ -22,7 +22,7 @@ Compose starts PostgreSQL 16, runs `kancil migrate up`, and serves KancilBase at
 
 ## Path B: `kancil dev`
 
-You need Go 1.25+ and Node.js 22+ to build from source.
+You need Go 1.27+ and Node.js 22+ to build from source.
 
 ```bash
 git clone https://github.com/Ramdhannp/kancilbase.git

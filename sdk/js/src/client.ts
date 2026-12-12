@@ -1,4 +1,5 @@
-import { MemoryAuthStore, type AuthStore } from "./authStore.js";
+import { MemoryAuthStore, type AuthState, type AuthStore } from "./authStore.js";
+import { RecordService } from "./collection.js";
 import { errorFromResponse, KancilError } from "./errors.js";
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -15,6 +16,8 @@ export interface KancilBaseOptions {
   headers?: Record<string, string>;
   /** Batas waktu per permintaan (ms); 0 = tanpa batas. */
   timeout?: number;
+  /** Refresh token lebih awal sekian detik sebelum access token kedaluwarsa (bawaan 30). */
+  refreshSkew?: number;
 }
 
 export interface SendOptions {
@@ -30,6 +33,12 @@ export interface SendOptions {
   raw?: boolean;
   /** Menimpa batas waktu bawaan klien (ms). */
   timeout?: number;
+}
+
+/** Jalankan fn dengan kunci lintas tab (Web Locks) bila ada, supaya rotasi refresh token tidak saling menimpa. */
+async function withTabLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = (globalThis as { navigator?: { locks?: { request<R>(name: string, cb: () => Promise<R>): Promise<R> } } }).navigator?.locks;
+  return locks?.request ? locks.request("kancilbase-refresh", fn) : fn();
 }
 
 const PASSTHROUGH_BODY = [
@@ -61,6 +70,8 @@ export class KancilBase {
   private readonly fetchImpl: Fetch;
   private readonly defaultHeaders: Record<string, string>;
   private readonly defaultTimeout: number;
+  private readonly refreshSkewMs: number;
+  private refreshing: Promise<AuthState> | null = null;
 
   /**
    * @param baseUrl alamat server, mis. `https://api.contoh.id`. Kosong = relatif ke origin halaman (SPA yang disajikan server yang sama).
@@ -72,6 +83,48 @@ export class KancilBase {
     this.fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.defaultHeaders = options.headers ?? {};
     this.defaultTimeout = options.timeout ?? 0;
+    this.refreshSkewMs = (options.refreshSkew ?? 30) * 1000;
+  }
+
+  /** Layanan per collection: auth (dan record CRUD). */
+  collection<T extends Record<string, unknown> = Record<string, unknown>>(name: string): RecordService<T> {
+    return new RecordService<T>(this, name);
+  }
+
+  /**
+   * Tukar refresh token dengan sesi baru (rotasi). Panggilan bersamaan berbagi satu permintaan, dan antartab dikunci
+   * (Web Locks) supaya refresh token berputar tidak dipakai dua kali.
+   *
+   * Sesi yang ditolak server (401/400: kedaluwarsa, dicabut, token dipakai ulang) dihapus dari `authStore`;
+   * galat sementara (jaringan, 429, 5xx) mempertahankan sesi dan dilempar apa adanya.
+   * @param staleToken access token yang gagal dipakai; bila tab lain sudah memperbaruinya, sesi baru itu dipakai tanpa refresh lagi.
+   */
+  refresh(staleToken?: string): Promise<AuthState> {
+    this.refreshing ??= withTabLock(() => this.runRefresh(staleToken)).finally(() => {
+      this.refreshing = null;
+    });
+    return this.refreshing;
+  }
+
+  private async runRefresh(staleToken?: string): Promise<AuthState> {
+    const cur = this.authStore.get(); // dibaca ulang di dalam kunci: tab lain mungkin sudah merotasi
+    if (!cur) throw new KancilError({ status: 401, message: "Belum login.", data: { reason: "no_session" } });
+    if (staleToken && cur.token !== staleToken && !this.expiresSoon(cur)) return cur;
+    try {
+      const next = await this.send<AuthState>(`/api/collections/${encodeURIComponent(cur.collection)}/auth-refresh`, {
+        method: "POST", body: { refreshToken: cur.refreshToken }, auth: false,
+      });
+      this.authStore.set(next);
+      return next;
+    } catch (e) {
+      if (e instanceof KancilError && (e.status === 401 || e.status === 400)) this.authStore.set(null);
+      throw e;
+    }
+  }
+
+  private expiresSoon(s: AuthState): boolean {
+    const exp = Date.parse(s.expiresAt);
+    return Number.isFinite(exp) && exp - Date.now() <= this.refreshSkewMs;
   }
 
   /** URL lengkap untuk path API (mis. `/api/health`) dengan query opsional. */
@@ -99,8 +152,30 @@ export class KancilBase {
     return (await res.text()) as T;
   }
 
-  /** Seperti `send` tetapi selalu mengembalikan `Response` (non-2xx tetap melempar `KancilError`). */
+  /**
+   * Seperti `send` tetapi selalu mengembalikan `Response` (non-2xx tetap melempar `KancilError`).
+   * Dengan auth: refresh lebih dulu bila access token hampir kedaluwarsa, dan bila server menjawab 401
+   * refresh sekali lalu ulangi (kecuali badan berupa stream yang tak bisa diputar ulang).
+   */
   async sendRaw(path: string, o: SendOptions = {}): Promise<Response> {
+    const useAuth = o.auth !== false && !o.headers?.Authorization;
+    let state = useAuth ? this.authStore.get() : null;
+    if (state && this.expiresSoon(state)) {
+      // Gagal sementara (mis. jaringan) tidak menghalangi: coba saja dengan token yang ada.
+      state = await this.refresh(state.token).catch(() => this.authStore.get());
+    }
+    try {
+      return await this.attempt(path, o, state?.token);
+    } catch (e) {
+      const replayable = !(typeof ReadableStream !== "undefined" && o.body instanceof ReadableStream);
+      if (!(e instanceof KancilError) || e.status !== 401 || !state || !replayable) throw e;
+      const fresh = await this.refresh(state.token).catch(() => null);
+      if (!fresh) throw e;
+      return this.attempt(path, o, fresh.token);
+    }
+  }
+
+  private async attempt(path: string, o: SendOptions, token: string | undefined): Promise<Response> {
     const headers: Record<string, string> = { Accept: "application/json", ...this.defaultHeaders, ...o.headers };
     let body: BodyInit | undefined;
     if (o.body !== undefined) {
@@ -110,7 +185,7 @@ export class KancilBase {
         headers["Content-Type"] = "application/json";
       }
     }
-    if (o.auth !== false && !headers.Authorization) Object.assign(headers, this.authHeaders());
+    if (token && !headers.Authorization) headers.Authorization = `Bearer ${token}`;
 
     const timeout = o.timeout ?? this.defaultTimeout;
     const ctl = new AbortController();

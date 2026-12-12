@@ -1,5 +1,6 @@
 import { MemoryAuthStore, type AuthState, type AuthStore } from "./authStore.js";
 import { RecordService } from "./collection.js";
+import { filter, type FilterParams } from "./filter.js";
 import { errorFromResponse, KancilError } from "./errors.js";
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -87,8 +88,13 @@ export class KancilBase {
   }
 
   /** Layanan per collection: auth (dan record CRUD). */
-  collection<T extends Record<string, unknown> = Record<string, unknown>>(name: string): RecordService<T> {
+  collection<T = Record<string, unknown>>(name: string): RecordService<T> {
     return new RecordService<T>(this, name);
+  }
+
+  /** Pembangun filter aman: `pb.filter("title ~ {:q} && owner = {:id}", { q, id })` meng-escape setiap nilai. */
+  filter(expr: string, params?: FilterParams): string {
+    return filter(expr, params);
   }
 
   /**

@@ -10,7 +10,7 @@ Dokumen ini tidak memuat rahasia. Tidak ada berkas `.env*` yang dibaca.
 
 | ID | Tingkat | Temuan | Status |
 | --- | --- | --- | --- |
-| F-01 | **Tinggi** | Toolchain Go 1.25 tidak punya patch untuk 17 celah pustaka standar yang terjangkau kode kita | **Terbuka**: [#265](https://github.com/Ramdhannp/kancilbase/issues/265), harus tertutup sebelum tag `v0.5.0` |
+| F-01 | **Tinggi** | Toolchain Go 1.25 tidak punya patch untuk 17 celah pustaka standar yang terjangkau kode kita | **Diperbaiki di PR terpisah** [#268](https://github.com/Ramdhannp/kancilbase/pull/268) (naik ke Go 1.27, [#265](https://github.com/Ramdhannp/kancilbase/issues/265)); terbuka sampai PR itu di-merge, harus tertutup sebelum tag `v0.5.0` |
 | F-02 | Sedang | Mengganti email akun auth tidak menurunkan `verified` | Diperbaiki di PR ini (+ tes) |
 | F-03 | Rendah | Admin UI bisa dibingkai situs lain (clickjacking) | Diperbaiki di PR ini (+ tes) |
 | F-04 | Rendah | Pengguna biasa mengganti password/email tanpa password lama | Terbuka, dijadwalkan setelah v0.5.0: [#266](https://github.com/Ramdhannp/kancilbase/issues/266) |
@@ -19,24 +19,30 @@ Dokumen ini tidak memuat rahasia. Tidak ada berkas `.env*` yang dibaca.
 | F-07 | Info | Trade-off desain yang sudah dicatat jujur di `site/production/security.md` | Diterima, dirujuk di bawah |
 | F-08 | Info | `npm audit` di `site/`: 3 temuan di rantai VitePress/Vite/esbuild (hanya dev server) | Diterima |
 
-**Kriteria terima #192** (tidak ada temuan kritis/tinggi terbuka saat rilis): **belum terpenuhi** selama F-01
-terbuka. Tidak ada temuan kritis. F-01 dilaporkan ke koordinator sebelum audit dilanjutkan.
+**Kriteria terima #192** (tidak ada temuan kritis/tinggi terbuka saat rilis): terpenuhi begitu #268 (F-01) di-merge.
+Tidak ada temuan kritis. F-01 dilaporkan ke koordinator saat ditemukan; keputusannya: naik ke Go 1.27 (Go 1.26
+berhenti didukung sekitar Februari 2027, dua bulan setelah v0.5.0).
 
 ## Hasil alat
 
 | Alat | Hasil |
 | --- | --- |
-| `govulncheck ./...` (v1.10.0, Go 1.25.14) | 17 celah stdlib terjangkau, semuanya hanya diperbaiki di Go ≥ 1.26.9 (**F-01**); 10 di paket yang diimpor dan 23 di modul yang dibutuhkan tetapi tidak terpanggil oleh kode kita |
+| `govulncheck ./...` (v1.10.0, Go 1.25.14) | 17 celah stdlib terjangkau, semuanya hanya diperbaiki di Go ≥ 1.26.9 (**F-01**; bersih dengan Go 1.27.5 di #268); 10 di paket yang diimpor dan 23 di modul yang dibutuhkan tetapi tidak terpanggil oleh kode kita |
 | `npm audit` di `ui` | 0 temuan |
 | `npm audit` di `sdk/js` | 0 temuan |
 | `npm audit` di `examples/notes` | 0 temuan |
 | `npm audit` di `site` | 3 temuan (1 tinggi, 2 sedang), semuanya transitif lewat `vitepress` ke `vite`/`esbuild`, tanpa perbaikan dari hulu (**F-08**) |
 | Fuzz `FuzzParse` (parser rule/filter) | 10 menit, 22,5 juta eksekusi, 579 entri korpus, tanpa panic atau kegagalan |
-| Fuzz `FuzzCompileClientFilter` (baru: parser + compiler + evaluator, filter dari klien) | sedang berjalan saat commit ini; hasil diisi di commit berikutnya |
+| Fuzz `FuzzCompileClientFilter` (baru: parser + compiler + evaluator, filter dari klien) | 10 menit, 19,0 juta eksekusi, 792 entri korpus, tanpa pelanggaran invarian atau panic |
 | `golangci-lint run ./...` v2.5.0, `go vet`, `gofmt` | bersih |
 
-`govulncheck` di mesin audit memakai toolchain lokal; job Lint CI (go1.25.14) hijau di PR lain sementara
-pemindaian ini merah. Selisih itu belum dipahami (lihat #265), jadi hijau CI tidak dipakai sebagai bukti.
+Dengan Go 1.27.5 (PR #268) hasilnya: `govulncheck ./...` **No vulnerabilities found** (0 terjangkau).
+
+**Mengapa govulncheck di CI hijau padahal pemindaian lokal merah:** `govulncheck@v1.10.0` mensyaratkan Go
+≥ 1.26, jadi di CI dengan Go 1.25.14 perintah `go run` beralih diam-diam ke go1.26.12
+(`requires go >= 1.26.0; switching to go1.26.12`) dan memindai pustaka standar 1.26.12 yang sudah ditambal,
+bukan toolchain proyek. Job itu hijau palsu selama proyek memakai Go 1.25. #268 menjalankan step tersebut dengan
+`GOTOOLCHAIN=local` dan mencetak `go version`, sehingga ketidakcocokan versi menggagalkan job.
 
 Fuzz baru `internal/filter/fuzz_security_test.go` menjaga tiga invarian untuk filter dari klien
 (`AllowHidden=false`): SQL tidak pernah memuat kolom hidden, tidak memuat `;`, `--`, `/*`, `*/`, dan parser,
@@ -113,9 +119,10 @@ pertama (lihat tabel publik).
 dipakai di semua handler JSON), alokasi berlebih di parsing multipart (GO-2026-7037/7039/6608, lewat `POST
 /api/files`), header Range tanpa batas di `webui` (GO-2026-6609), serta beberapa DoS HTTP/2 lewat klien S3
 dan OAuth. `golang.org/x/net` ≥ v0.64.0 saja tidak cukup karena menaikkan direktif `go` ke 1.26.0.
-**Perbaikan:** naik ke Go 1.26.12+ (`go.mod`, `Dockerfile`, `GO_VERSION` di workflow) lalu `govulncheck` bersih
-dan gerbang ukuran binary 30 MB; ini lebih dari perbaikan kecil sehingga dikerjakan di
-[#265](https://github.com/Ramdhannp/kancilbase/issues/265), bukan di PR ini.
+**Perbaikan:** naik ke Go 1.27 (`go.mod`, `Dockerfile`, `GO_VERSION` di workflow, `x/net` dan modul terkait,
+golangci-lint v2.16.0) dan memperbaiki step govulncheck CI; ini lebih dari perbaikan kecil sehingga dikerjakan
+di [#268](https://github.com/Ramdhannp/kancilbase/pull/268) (issue [#265](https://github.com/Ramdhannp/kancilbase/issues/265)),
+bukan di PR ini.
 **Mitigasi sementara:** `client_max_body_size` dan batas laju di reverse proxy (checklist produksi sudah
 menyebutnya), dan jangan menayangkan HTTP/2 langsung dari proses KancilBase.
 

@@ -579,11 +579,11 @@ func (r *runner) files(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("driver %s: unggah di A: %w", drv, err)
 		}
-		got, err := r.want(ctx, 200, "GET", r.c.b, "/api/files/"+id, r.admin, nil)
+		got, err := r.fetchFile(ctx, r.c.b, id)
 		if err != nil {
 			return "", fmt.Errorf("driver %s: ambil di B: %w", drv, err)
 		}
-		if sha256.Sum256(got.body) != sum {
+		if sha256.Sum256(got) != sum {
 			return "", fmt.Errorf("driver %s: isi berkas di B berbeda dari yang diunggah di A", drv)
 		}
 		rec, err := r.do(ctx, "POST", r.c.a, "/api/collections/mi_items/records", r.admin, map[string]any{"title": "file-" + drv, "doc": id})
@@ -616,6 +616,38 @@ func (r *runner) ensureBucket(ctx context.Context) error {
 		return err
 	}
 	return cl.MakeBucket(ctx, "kancil", minio.MakeBucketOptions{Region: "us-east-1"})
+}
+
+// fetchFile mengambil berkas lewat instance base. Berkas di driver S3 disajikan sebagai redirect ke URL bertanda tangan
+// (hostnya alamat internal Docker, mis. s3:9090); host itu diganti dengan alamat yang terlihat dari mesin uji (-s3-admin).
+// Driver postgres/local menjawab langsung 200.
+func (r *runner) fetchFile(ctx context.Context, base, id string) ([]byte, error) {
+	res, err := r.call(ctx, r.noRedir, "GET", base, "/api/files/"+id, r.admin, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch res.status {
+	case 200:
+		return res.body, nil
+	case 301, 302, 303, 307, 308:
+		u, err := url.Parse(res.hdr.Get("Location"))
+		if err != nil || u.Host == "" {
+			return nil, fmt.Errorf("redirect tanpa Location valid: %q", res.hdr.Get("Location"))
+		}
+		u.Host = r.c.s3Admin
+		req, _ := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+		o, err := r.hc.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer o.Body.Close()
+		b, _ := io.ReadAll(o.Body)
+		if o.StatusCode != 200 {
+			return nil, fmt.Errorf("objek S3: status %d: %s", o.StatusCode, trunc(b))
+		}
+		return b, nil
+	}
+	return nil, fmt.Errorf("GET /api/files/%s di %s: status %d: %s", id, base, res.status, trunc(res.body))
 }
 
 func (r *runner) upload(ctx context.Context, base string, data []byte) (string, error) {

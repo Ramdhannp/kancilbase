@@ -22,3 +22,12 @@ SITE_BASE=/ npm run build   # build dengan base '/' (mis. untuk pratinjau lokal)
 
 Aturan: setiap halaman `en` punya pasangan `id` di path yang sama (dan sebaliknya).
 `docs/` hanya untuk dokumen internal (plans, design, audit).
+
+## Pemeriksaan otomatis
+
+- **Tautan rusak** menggagalkan `npm run build`.
+- **Referensi env** (`production/env.md`, EN dan ID) harus memuat setiap variabel `KANCIL_*` yang dibaca kode
+  dan setiap pengaturan plugin bawaan, dan tidak boleh memuat variabel yang sudah tidak ada di kode:
+  `go run ./scripts/envdocs` (juga dijalankan oleh `go test ./scripts/envdocs` dan workflow `site.yml`).
+  Menambah variabel di kode berarti menambah barisnya di kedua halaman. `go run ./scripts/envdocs -list`
+  mencetak semua variabel yang dikenal kode.

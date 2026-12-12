@@ -102,7 +102,7 @@ repository. Preview it locally with `cd site && npm ci && npm run dev`. The page
 as Markdown in the repository:
 
 - Guides: [Quickstart](site/guide/quickstart.md), [Collections](site/guide/collections.md), [Access rules](site/guide/rules.md), [Auth](site/guide/auth.md), [Files](site/guide/files.md), [JS hooks](site/guide/hooks.md), [Realtime](site/guide/realtime.md), [Plugins](site/guide/plugins.md), [JS SDK](site/guide/sdk.md), [CLI reference](site/guide/cli.md)
-- [Docker and deployment](site/production/docker.md)
+- Production: [Docker and deployment](site/production/docker.md), [environment reference](site/production/env.md), [migrations on deploy](site/production/migrations.md), [reverse proxy](site/production/proxy.md), [CORS](site/production/cors.md), [multiple instances](site/production/multi-instance.md), [observability](site/production/observability.md), [request logs](site/production/logs.md), [housekeeping](site/production/housekeeping.md), [backup and restore](site/production/backup.md), [security checklist](site/production/security.md)
 - Reference: [Realtime SSE](site/reference/realtime-sse.md), [writing Go plugins](site/reference/plugin-authoring.md), [plugin hooks](site/reference/plugin-hooks.md), [`_plugins` schema](site/reference/plugins-schema.md), [Midtrans](site/reference/plugin-midtrans.md), [Xendit](site/reference/plugin-xendit.md), [WhatsApp OTP](site/reference/plugin-otp-whatsapp.md)
 - [Quickstart audit](docs/quickstart-audit.md) (internal)
 - [Admin UI](ui/README.md)

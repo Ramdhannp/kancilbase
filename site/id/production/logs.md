@@ -1,8 +1,8 @@
 # Log request dan `GET /api/admin/logs`
 
 KancilBase mencatat request penting ke tabel `_logs` (satu tabel untuk semua log sistem) dan menyediakan endpoint baca untuk superuser.
-Retensi `_logs` diatur di `PATCH /api/admin/settings/logs` (`retentionDays`, bawaan 30 hari); lihat juga pembersihan berkala di
-`site/id/reference/realtime-sse.md` (housekeeping).
+Retensi `_logs` diatur di `PATCH /api/admin/settings/logs` (`retentionDays`, bawaan 30 hari); lihat juga
+[Pembersihan berkala](housekeeping.md).
 
 ## Apa yang dicatat
 

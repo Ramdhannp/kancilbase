@@ -15,7 +15,7 @@ Yang diikuti peserta adalah halaman quickstart saja: [`site/guide/quickstart.md`
       minimal satu yang lebih nyaman dengan bahasa Inggris.
 - [ ] Pakai mesin peserta sendiri (atau mesin bersih yang setara). Catat prasyarat yang sudah ada.
 - [ ] Tentukan jalur. Sebelum `v0.5.0` belum ada binary rilis, jadi pakai **Jalur B** (bangun dari
-      sumber: butuh Go 1.25+ dan Node.js 22+ terpasang) atau **Jalur A** (`docker compose up`). Setelah
+      sumber: butuh Go 1.27+ dan Node.js 22+ terpasang) atau **Jalur A** (`docker compose up`). Setelah
       `v0.5.0`, uji juga unduhan binary rilis. Catat jalur yang dipakai di formulir.
 - [ ] Siapkan pencatat waktu. Mulai saat peserta membuka halaman quickstart; berhenti saat record
       pertama muncul **dan** terbaca lewat API sebagai anonim (langkah 4).

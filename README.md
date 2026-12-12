@@ -65,7 +65,7 @@ Details: [site/id/production/docker.md](site/id/production/docker.md).
 
 ### Path B: `kancil dev`
 
-Requires Go 1.25+ and Node.js 22+ to build from source (prebuilt binaries arrive with `v0.5.0`).
+Requires Go 1.27+ and Node.js 22+ to build from source (prebuilt binaries arrive with `v0.5.0`).
 
 ```bash
 git clone https://github.com/Ramdhannp/kancilbase.git

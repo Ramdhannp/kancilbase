@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.25"
+  GO_VERSION: "1.27"
 
 jobs:
   # Setiap KANCIL_* yang dibaca kode (dan setiap pengaturan plugin bawaan) harus tertulis di referensi

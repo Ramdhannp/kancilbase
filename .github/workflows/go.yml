@@ -16,8 +16,10 @@ concurrency:
 env:
   # Rilis patch terbaru dari seri di go.mod, supaya govulncheck tidak menandai celah stdlib
   # yang sudah ditambal di patch yang lebih baru.
-  GO_VERSION: "1.25"
-  GOLANGCI_LINT_VERSION: v2.5.0
+  GO_VERSION: "1.27"
+  # Harus dibangun dengan Go >= versi di go.mod (golangci-lint menolak menganalisis modul yang
+  # lebih baru dari Go pembangunnya); v2.5.0 dibangun dengan Go 1.25.
+  GOLANGCI_LINT_VERSION: v2.16.0
   GOVULNCHECK_VERSION: v1.10.0
 
 jobs:
@@ -53,8 +55,19 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
 
+      # govulncheck memindai pustaka standar milik toolchain yang menjalankannya. Dulu (Go 1.25,
+      # govulncheck v1.10.0 butuh Go >= 1.26) `go run` beralih diam-diam ke Go 1.26 lalu memindai
+      # stdlib yang sudah ditambal, sehingga job hijau padahal toolchain proyek rentan (#265).
+      # Di sini toolchain dipatok ke direktif `toolchain` di go.mod (yang juga dipakai build rilis):
+      # bila govulncheck suatu saat butuh Go yang lebih baru, `go run` GAGAL dengan pesan jelas,
+      # bukan beralih diam-diam. setup-go bisa tertinggal satu patch dari go.mod, jadi toolchain
+      # yang dipatok akan diunduh bila perlu.
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./...
+        run: |
+          tc="$(awk '/^toolchain /{print $2}' go.mod)"
+          export GOTOOLCHAIN="${tc:-local}"
+          go version
+          go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./...
 
   test:
     name: Test (Postgres ${{ matrix.postgres }})

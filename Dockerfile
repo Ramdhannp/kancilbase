@@ -17,7 +17,7 @@ COPY ui/ ./
 RUN npm run build && node scripts/embed.mjs /out/dist
 
 # 2) Binary Go statis (tanpa cgo), jadi bisa jalan di image runtime minimal.
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 WORKDIR /src
 ENV GOTOOLCHAIN=local
 # scripts/build.sh butuh bash (image alpine hanya membawa ash).

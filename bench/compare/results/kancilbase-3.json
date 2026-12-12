@@ -1,0 +1,118 @@
+{
+  "target": "kancilbase",
+  "label": "kancil dev",
+  "time": "2026-12-12T06:56:10Z",
+  "machine": {
+    "CPU": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "OS": "linux/amd64",
+    "Kernel": "6.18.44-fc-v1607",
+    "Go": "go1.25.0",
+    "Cores": 4,
+    "RAMMB": 16087
+  },
+  "seed_records": 1000,
+  "params": "seq=300 conc=32 dur=10s auth=100×/conc 4 rt=50 subs, 100 events @ 20/s, warmup=100",
+  "results": [
+    {
+      "name": "list",
+      "sequential": {
+        "n": 300,
+        "errors": 0,
+        "p50_ms": 2.31,
+        "p95_ms": 3.26,
+        "p99_ms": 4.16,
+        "max_ms": 6.1
+      },
+      "concurrent": {
+        "connections": 32,
+        "seconds": 10.02,
+        "requests": 14889,
+        "errors": 0,
+        "rps": 1485.9,
+        "p50_ms": 21.22,
+        "p95_ms": 27.05,
+        "p99_ms": 30.1
+      },
+      "notes": "GET 30 record (halaman pertama, perPage/limit=30), terotentikasi",
+      "scenario_seconds": 10.790673504
+    },
+    {
+      "name": "create",
+      "sequential": {
+        "n": 300,
+        "errors": 0,
+        "p50_ms": 1.44,
+        "p95_ms": 2.1,
+        "p99_ms": 2.74,
+        "max_ms": 3.98
+      },
+      "concurrent": {
+        "connections": 32,
+        "seconds": 10.01,
+        "requests": 19306,
+        "errors": 0,
+        "rps": 1928.1,
+        "p50_ms": 16.3,
+        "p95_ms": 20.64,
+        "p99_ms": 23.14
+      },
+      "notes": "POST 1 record (4 field), terotentikasi, respons memuat record",
+      "scenario_seconds": 10.502149463
+    },
+    {
+      "name": "auth",
+      "sequential": {
+        "n": 100,
+        "errors": 0,
+        "p50_ms": 29.48,
+        "p95_ms": 36.41,
+        "p99_ms": 40.29,
+        "max_ms": 40.51
+      },
+      "concurrent": {
+        "connections": 4,
+        "seconds": 10.03,
+        "requests": 1160,
+        "errors": 0,
+        "rps": 115.7,
+        "p50_ms": 32.29,
+        "p95_ms": 46.46,
+        "p99_ms": 57.92
+      },
+      "notes": "login email+password (hash password: lihat catatan metodologi)",
+      "scenario_seconds": 13.786529141
+    },
+    {
+      "name": "realtime",
+      "realtime": {
+        "subscribers": 50,
+        "published": 100,
+        "expected_deliveries": 5000,
+        "delivered": 5000,
+        "missing": 0,
+        "p50_ms": 4.22,
+        "p95_ms": 6.47,
+        "p99_ms": 12.03,
+        "max_ms": 19.66,
+        "writes_per_sec": 20
+      },
+      "notes": "50 pelanggan SSE pada koleksi items; 100 record ditulis 20/dtk; latensi = terima − kirim"
+    }
+  ],
+  "processes": [
+    {
+      "name": "kancil",
+      "processes": 1,
+      "rss_mb_before": 44.2,
+      "rss_mb_after": 195.5,
+      "pss_mb_after": 195.5
+    },
+    {
+      "name": "postgres",
+      "processes": 10,
+      "rss_mb_before": 112.2,
+      "rss_mb_after": 255.1,
+      "pss_mb_after": 81.9
+    }
+  ]
+}

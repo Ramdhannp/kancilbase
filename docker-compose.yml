@@ -29,10 +29,13 @@ services:
       KANCIL_ENV: ${KANCIL_ENV:-dev}
       KANCIL_PUBLIC_URL: ${KANCIL_PUBLIC_URL:-http://localhost:8090}
     volumes: &kancil-volumes
-      # Mode dev menulis file migrasi baru ke sini (di-commit ke repo). Container berjalan
-      # sebagai uid 1000; di Linux pastikan folder ini milik uid itu atau bisa ditulis.
+      # Mode dev menulis file migrasi baru ke sini (di-commit ke repo).
       - ./migrations:/app/migrations
       - ./kb_hooks:/app/kb_hooks
+    # Bind mount di atas harus bisa ditulis container. Bawaannya uid 1000 (user `kancil` di image);
+    # bila folder proyek milik uid lain (mis. runner CI = 1001), tanpa ini penulisan migrasi gagal
+    # "permission denied". Setel KANCIL_UID/KANCIL_GID di .env atau shell: KANCIL_UID=$(id -u) docker compose up.
+    user: &kancil-user "${KANCIL_UID:-1000}:${KANCIL_GID:-1000}"
     depends_on:
       db:
         condition: service_healthy
@@ -44,6 +47,15 @@ services:
       - "8090:8090"
     environment: *kancil-env
     volumes: *kancil-volumes
+    user: *kancil-user
+    # Readiness (database terhubung + migrasi sistem terpasang); healthcheck bawaan image hanya
+    # liveness. `docker compose up --wait` dan `docker compose ps` memakai ini.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/api/health?ready=1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
     depends_on:
       db:
         condition: service_healthy

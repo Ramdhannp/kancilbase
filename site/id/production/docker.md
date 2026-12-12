@@ -34,10 +34,16 @@ docker compose run --rm migrate up --yes
 ```
 
 Variabel yang bisa diubah lewat file `.env` di sebelah `docker-compose.yml`:
-`POSTGRES_PASSWORD` (bawaan `kancil-dev`), `KANCIL_ENV`, `KANCIL_PUBLIC_URL`.
+`POSTGRES_PASSWORD` (bawaan `kancil-dev`), `KANCIL_ENV`, `KANCIL_PUBLIC_URL`, `KANCIL_UID` dan
+`KANCIL_GID` (bawaan 1000, lihat di bawah).
 
 Container berjalan sebagai uid 1000. Di Linux, folder `./migrations` dan `./kb_hooks` harus bisa
 ditulis uid itu (biasanya sudah, karena milik user pertama di mesin).
+Bila user Anda memakai uid lain, server mencatat `permission denied` saat menulis file migrasi;
+jalankan sebagai uid Anda sendiri: `KANCIL_UID=$(id -u) KANCIL_GID=$(id -g) docker compose up`.
+
+Service `kancil` juga punya healthcheck readiness (`/api/health?ready=1`): `docker compose ps`
+menampilkan `healthy` dan `docker compose up --wait` selesai setelah itu.
 
 ## Production
 

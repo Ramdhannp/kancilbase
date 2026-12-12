@@ -747,7 +747,9 @@ func (b *bench) uploadLoop(ctx context.Context, s *server, tok string) error {
 // ---- util ----
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
-func mb(b int64) float64         { return float64(b) / (1 << 20) }
+
+// mb: megabyte DESIMAL (1 MB = 1.000.000 byte), satuan yang sama dengan gerbang ukuran di CI.
+func mb(b int64) float64 { return float64(b) / 1e6 }
 
 // pct persentil nearest-rank dari slice terurut.
 func pct(sorted []float64, p float64) float64 {

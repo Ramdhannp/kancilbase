@@ -56,6 +56,18 @@ Jalankan dengan Postgres 14+ eksternal:
 docker run -e DATABASE_URL=postgres://user:pass@host:5432/db -e KANCIL_ENV=production -p 8090:8090 proyek-saya
 ```
 
+### Image rilis
+
+Setiap rilis `v*` menerbitkan image multi-arsitektur (linux/amd64 dan linux/arm64) ke GitHub
+Container Registry, bertag versi dan, untuk rilis stabil, `latest`:
+
+```bash
+docker pull ghcr.io/ramdhannp/kancilbase:v0.5.0
+docker run --rm ghcr.io/ramdhannp/kancilbase:v0.5.0 version
+```
+
+Pakai sebagai `FROM` image proyek di atas (`FROM ghcr.io/ramdhannp/kancilbase:v0.5.0`).
+
 ### Fakta tentang image
 
 - **Pengguna non-root** (`kancil`, uid 1000). Folder yang perlu ditulis proses ini:

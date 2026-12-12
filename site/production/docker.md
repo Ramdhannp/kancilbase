@@ -56,6 +56,18 @@ Run it against an external Postgres 14+:
 docker run -e DATABASE_URL=postgres://user:pass@host:5432/db -e KANCIL_ENV=production -p 8090:8090 my-project
 ```
 
+### Released images
+
+Every `v*` release publishes a multi-arch image (linux/amd64 and linux/arm64) to GitHub Container
+Registry, tagged with the version and, for stable releases, `latest`:
+
+```bash
+docker pull ghcr.io/ramdhannp/kancilbase:v0.5.0
+docker run --rm ghcr.io/ramdhannp/kancilbase:v0.5.0 version
+```
+
+Use it as the `FROM` of the project image above (`FROM ghcr.io/ramdhannp/kancilbase:v0.5.0`).
+
 ### Facts about the image
 
 - **A non-root user** (`kancil`, uid 1000). The folders this process must be able to write:

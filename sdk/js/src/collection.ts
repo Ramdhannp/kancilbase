@@ -24,6 +24,53 @@ export interface OAuth2PopupOptions extends OAuth2Options {
   features?: string;
 }
 
+/** Kolom sistem pada setiap record; `expand` terisi bila diminta lewat opsi `expand`. */
+export interface BaseRecord {
+  id: string;
+  created_at?: string;
+  updated_at?: string;
+  expand?: Record<string, unknown>;
+}
+
+/** Record bertipe: field koleksimu (`T`) + kolom sistem. */
+export type RecordOf<T> = T & BaseRecord;
+
+/** Respons list server: `{ page, perPage, totalItems, totalPages, items }`; `skipTotal` membuat total bernilai -1. */
+export interface ListResult<R> {
+  page: number;
+  perPage: number;
+  totalItems: number;
+  totalPages: number;
+  items: R[];
+}
+
+type Csv = string | readonly string[];
+
+export interface RecordOptions {
+  /** Relasi yang diperluas, mis. `"author,comments.user"` atau `["author", "comments.user"]`. */
+  expand?: Csv;
+  /** Batasi field yang dikembalikan. */
+  fields?: Csv;
+  signal?: AbortSignal;
+}
+
+export interface ListOptions extends RecordOptions {
+  /** Ekspresi filter. Nilai dari pengguna harus lewat `pb.filter("a = {:x}", { x })`, jangan digabung manual. */
+  filter?: string;
+  /** Mis. `"-created_at,title"`; `"@random"` mengacak. */
+  sort?: string;
+  /** true: lewati hitung total (lebih cepat untuk tabel besar); `totalItems`/`totalPages` = -1. */
+  skipTotal?: boolean;
+}
+
+export interface FullListOptions extends ListOptions {
+  /** Ukuran halaman saat mengambil semua (bawaan 200, maksimum server 500). */
+  batch?: number;
+}
+
+const MAX_PER_PAGE = 500;
+const csv = (v: Csv | undefined): string | undefined => (v === undefined ? undefined : typeof v === "string" ? v : v.join(","));
+
 const OAUTH_PARAMS = ["oauth_code", "error", "provider"];
 
 type Win = {
@@ -37,11 +84,8 @@ function win(): Win | undefined {
   return (globalThis as { window?: Win }).window;
 }
 
-/** Layanan satu collection: auth (modul records menambahkan CRUD di kelas yang sama). */
-export class RecordService<T extends Record<string, unknown> = Record<string, unknown>> {
-  /** Menahan jenis `T` supaya tidak dibuang oleh kompiler sebelum modul records memakainya. */
-  protected readonly _record?: T;
-
+/** Layanan satu collection: CRUD record dan auth. `T` = bentuk field collection (kolom sistem ditambahkan otomatis). */
+export class RecordService<T = Record<string, unknown>> {
   constructor(
     protected readonly client: KancilBase,
     readonly name: string,
@@ -49,6 +93,62 @@ export class RecordService<T extends Record<string, unknown> = Record<string, un
 
   protected get base(): string {
     return `/api/collections/${encodeURIComponent(this.name)}`;
+  }
+
+  // ---- records --------------------------------------------------------------------------------
+
+  /** Satu halaman record (`page` mulai 1, `perPage` 1–500, bawaan server 30). Selalu 200; record yang tak lolos rule list tersaring diam-diam. */
+  getList(page = 1, perPage = 30, o: ListOptions = {}): Promise<ListResult<RecordOf<T>>> {
+    return this.client.send(`${this.base}/records`, {
+      query: { page, perPage, filter: o.filter, sort: o.sort, expand: csv(o.expand), fields: csv(o.fields), skipTotal: o.skipTotal },
+      signal: o.signal,
+    });
+  }
+
+  /**
+   * Semua record yang cocok, halaman demi halaman (`batch` per permintaan, tanpa hitung total).
+   * Hati-hati pada collection besar; gunakan `filter` atau `getList`.
+   */
+  async getFullList(o: FullListOptions = {}): Promise<RecordOf<T>[]> {
+    const batch = Math.min(Math.max(Math.floor(o.batch ?? 200), 1), MAX_PER_PAGE);
+    const all: RecordOf<T>[] = [];
+    for (let page = 1; ; page++) {
+      const res = await this.getList(page, batch, { ...o, skipTotal: true });
+      all.push(...res.items);
+      if (res.items.length < batch) return all;
+    }
+  }
+
+  /** Record pertama yang cocok dengan `filter`; tidak ada → `KancilError` 404. */
+  async getFirstListItem(filter: string, o: Omit<ListOptions, "filter" | "skipTotal"> = {}): Promise<RecordOf<T>> {
+    const res = await this.getList(1, 1, { ...o, filter, skipTotal: true });
+    const first = res.items[0];
+    if (!first) throw new KancilError({ status: 404, message: "Record tidak ditemukan.", data: { filter } });
+    return first;
+  }
+
+  /** Satu record; 404 bila tidak ada atau tidak lolos rule view. */
+  getOne(id: string, o: RecordOptions = {}): Promise<RecordOf<T>> {
+    return this.client.send(this.recordPath(id), { query: { expand: csv(o.expand), fields: csv(o.fields) }, signal: o.signal });
+  }
+
+  /** Buat record. `body` objek (JSON) atau `FormData` (untuk berkas; lihat modul berkas). Mengembalikan record yang dibuat. */
+  create(body: Partial<T> | Record<string, unknown> | FormData, o: RecordOptions = {}): Promise<RecordOf<T>> {
+    return this.client.send(`${this.base}/records`, { method: "POST", body, query: { expand: csv(o.expand), fields: csv(o.fields) }, signal: o.signal });
+  }
+
+  /** Ubah sebagian field (PATCH). Mengembalikan record terbaru. */
+  update(id: string, body: Partial<T> | Record<string, unknown> | FormData, o: RecordOptions = {}): Promise<RecordOf<T>> {
+    return this.client.send(this.recordPath(id), { method: "PATCH", body, query: { expand: csv(o.expand), fields: csv(o.fields) }, signal: o.signal });
+  }
+
+  /** Hapus record (204). Record yang masih dirujuk record lain → 409. */
+  async delete(id: string, o: { signal?: AbortSignal } = {}): Promise<void> {
+    await this.client.send(this.recordPath(id), { method: "DELETE", signal: o.signal });
+  }
+
+  private recordPath(id: string): string {
+    return `${this.base}/records/${encodeURIComponent(id)}`;
   }
 
   // ---- auth -----------------------------------------------------------------------------------

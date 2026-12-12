@@ -2,7 +2,7 @@
 
 SDK JavaScript/TypeScript untuk [KancilBase](https://github.com/Ramdhannp/kancilbase) (Go + PostgreSQL BaaS). Berjalan di peramban dan Node 18+, tanpa dependensi runtime.
 
-> Status: pra-rilis. Transport, error baku, dan modul auth sudah ada; records, realtime, dan berkas menyusul (Plan 3 Fase E).
+> Status: pra-rilis. Transport, error baku, auth, dan records sudah ada; realtime dan berkas menyusul (Plan 3 Fase E).
 
 ```ts
 import { KancilBase, LocalStorageAuthStore } from "kancilbase";
@@ -32,6 +32,32 @@ await pb.collection("users").logout();
 **Refresh otomatis.** Sebelum permintaan berotorisasi, token yang kedaluwarsa dalam ≤ 30 detik (`refreshSkew`) ditukar dulu; bila server tetap menjawab 401, SDK me-refresh sekali lalu mengulang permintaan. Banyak permintaan serentak berbagi satu refresh (refresh token berotasi dan tidak boleh dipakai dua kali); antartab dikunci lewat Web Locks. Sesi yang ditolak server (401/400) dihapus dari `authStore`; galat sementara (jaringan, 429, 5xx) mempertahankannya.
 
 **OAuth2.** `redirect` adalah path di **server KancilBase** (server menolak URL penuh), tempat provider mengembalikan pengguna dengan `?oauth_code=…` atau `?error=…`. Paling mudah bila aplikasi dan API satu origin (reverse proxy). Setelah kembali panggil `await pb.collection("users").completeOAuth2()`: ia menukar kode, menyimpan sesi, dan membersihkan URL; `?error=` melempar `KancilError` (`reason` = kode galat server).
+
+## Records
+
+```ts
+interface Post { title: string; owner: string; views?: number }
+const posts = pb.collection<Post>("posts");
+
+const page = await posts.getList(1, 20, {
+  filter: pb.filter("title ~ {:q} && owner = {:id}", { q: userInput, id: me.id }), // nilai di-escape
+  sort: "-created_at",
+  expand: ["owner"],
+  fields: ["id", "title"],
+});
+page.items; page.totalItems; // skipTotal: true → total = -1
+
+const all = await posts.getFullList({ filter: "views > 10", batch: 200 });
+const one = await posts.getOne("RECORD_ID", { expand: "owner" });
+const first = await posts.getFirstListItem(pb.filter("slug = {:s}", { s: "halo" })); // tak ada → KancilError 404
+const made = await posts.create({ title: "Halo" });
+await posts.update(made.id, { views: 1 });
+await posts.delete(made.id);
+```
+
+**Jangan menggabung input pengguna ke filter dengan string biasa.** `pb.filter()` mengganti `{:nama}` dengan literal yang di-escape sesuai grammar server (`'…'`, `\` dan `\'`); nilai bisa string, angka, boolean, `null`, atau `Date`, tipe lain ditolak (`TypeError`). Penggantian satu lintasan, jadi nilai yang berisi `{:lain}` tetap literal. Jangan taruh placeholder di dalam tanda kutip.
+
+Galat: `400` memuat `fieldErrors` / `fieldDetails` (mis. `data.filter = { code: "invalid_filter", message, pos }`), `401/403/404` tersedia sebagai `isUnauthorized/isForbidden/isNotFound`.
 
 ## Error
 

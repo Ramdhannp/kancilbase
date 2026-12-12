@@ -54,6 +54,15 @@ export class KancilError extends Error {
     return out;
   }
 
+  /** Rincian per field dari `data.<field>`: `message` plus sub-kode `code` bila ada (mis. `invalid_filter`, `invalid_sort`). */
+  get fieldDetails(): Record<string, { message: string; code?: string; [k: string]: unknown }> {
+    const out: Record<string, { message: string; code?: string }> = {};
+    for (const [k, v] of Object.entries(this.data)) {
+      if (v && typeof v === "object" && typeof (v as { message?: unknown }).message === "string") out[k] = v as { message: string; code?: string };
+    }
+    return out;
+  }
+
   /** Tidak ada respons dari server (jaringan putus, dibatalkan, atau timeout). */
   get isNetwork(): boolean {
     return this.status === 0;

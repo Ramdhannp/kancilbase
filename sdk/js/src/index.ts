@@ -14,3 +14,5 @@ export { RealtimeService } from "./realtime.js";
 export type { EventSourceLike, RealtimeAction, RealtimeEvent, RealtimeOptions, RealtimeStatus, SubscribeOptions, Unsubscribe } from "./realtime.js";
 export { SSEParser } from "./sse.js";
 export type { SSEMessage } from "./sse.js";
+export { FileService, FileUploadError, isFileUploadError } from "./files.js";
+export type { FileErrorKind, FileInfo, FileSource, FileUrl, UploadOptions, UploadProgress } from "./files.js";

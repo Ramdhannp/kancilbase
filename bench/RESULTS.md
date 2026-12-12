@@ -15,6 +15,34 @@ make -C bench all BENCH_DATABASE_URL='postgres://user:pass@localhost:5432/kbbenc
 Atau jalankan workflow **Benchmark** (Actions → Benchmark → Run workflow); hasilnya menjadi artefak `bench-results`
 dan ringkasan di halaman run. Tempel angka yang dipercaya ke bagian di bawah lewat PR, lengkap dengan lingkungannya.
 
+## Ringkasan untuk rilis v0.5.0
+
+Rangkuman angka yang **sudah ada** di dokumen ini dan di CI; tidak ada angka baru yang diukur untuk bagian ini.
+Rincian, lingkungan, dan data mentah ada di bagian masing-masing di bawah.
+
+| Metrik | Hasil | Ambang | Sumber |
+|---|---|---|---|
+| Ukuran binary linux/amd64 (UI tertanam) | 27,54 MB (Go 1.25.0, run D1); 28,20 MB (Go 1.27, gate rilis di CI) | < 30 MB | Fase D (P3-D1) dan gate rilis (P3-D4) |
+| Startup sampai `/api/health` 200 | 24 ms warm / 90 ms database kosong (run D1); 48 ms warm / 125 ms database kosong (gate CI) | < 1 detik | idem |
+| RAM idle (RSS) | 25,6 MB (5 menit idle, 1.000 record; run D1); 23,84 MB (60 detik idle, database hampir kosong; gate CI) | < 50 MB | idem |
+| Admin UI gzip | 0,24 MB (232 KB JS + 9,5 KB CSS + HTML) | ≤ 1,5 MB | gate rilis (P3-D4) |
+| Realtime: RSS dengan 1.000 koneksi SSE @ 50 event/detik | 101,7 MB, 0 event hilang / duplikat | < 150 MB | Fase D (P3-D2) |
+| Realtime: overhead outbox pada throughput write | 22,5% | ≤ 10% | **tidak lulus**, issue #247 (bukan penghalang rilis) |
+| Multi-instance (2 instance + nginx + Postgres + S3) | 8 skenario lulus di CI | semua lulus | Fase D (P3-D3) |
+
+Catatan:
+
+- Angka "run D1" dan realtime diukur dengan Go 1.25.0 pada commit sebelum perpindahan ke Go 1.27 (#268). Angka "gate CI"
+  datang dari job `Release gate` yang dijalankan workflow `Release gate (uji perubahan gate)` pada commit `1b46cfa`
+  (cabang `chore/p3-go-1.27`, Go 1.27, run 48972304437), memakai jeda idle 60 detik dan database hampir kosong; itu
+  bukan benchmark penuh. Selisih ukuran binary ±0,66 MB antara dua sumber itu tidak dipisahkan antara toolchain
+  dan kode yang bertambah; keduanya di bawah batas 30 MB.
+- Angka gate untuk commit rilis sebenarnya muncul di check `Release gate` pada PR `develop` → `main` dan pada tag
+  `v0.5.0`; angka di tabel ini tidak diganti sebelum angka itu ada.
+- Workflow **Benchmark** (`bench.yml`) dan **Realtime** (`bench-realtime.yml`) memakai `workflow_dispatch`, sehingga baru
+  bisa dijalankan dari Actions setelah berkas workflow ada di `main`, yaitu setelah PR rilis di-merge. Setelah rilis,
+  jalankan keduanya dari `main` dengan Go 1.27, lalu perbarui bagian di bawah lewat PR.
+
 ## Ringkasan terhadap ambang (Definition of Done plan 3 §5)
 
 | Metrik | Hasil run 2026-12-12 | Ambang | Status |

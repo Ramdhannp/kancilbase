@@ -4,16 +4,13 @@
 berkas, tanpa dependensi runtime. Berjalan di peramban dan Node 18+ (juga Deno dan Bun untuk
 realtime streaming). Ukuran bundle sekitar 8,8 KB gzip.
 
-::: warning Status pra-rilis
-Versi saat ini `0.5.0-alpha.0` dan **belum dipublikasikan ke npm**; paket terbit saat rilis
-`v0.5.0` (membutuhkan `NPM_TOKEN` dari maintainer). Sampai itu, bangun dari sumber:
+Pasang dari npm (terbit bersama setiap rilis `v*`, versinya sama dengan server):
 
 ```bash
-cd sdk/js && npm ci && npm run build      # hasil di sdk/js/dist
+npm install kancilbase
 ```
 
-Setelah rilis: `npm install kancilbase`.
-:::
+Untuk membangun dari sumber: `cd sdk/js && npm ci && npm run build` (hasil di `sdk/js/dist`).
 
 ```ts
 import { KancilBase, LocalStorageAuthStore } from "kancilbase";

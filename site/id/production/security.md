@@ -105,4 +105,3 @@ Tinjauan lengkap pra-rilis ada di [`docs/security-audit-v0.5.md`](https://github
   [`bench/RESULTS.md`](https://github.com/Ramdhannp/kancilbase/blob/develop/bench/RESULTS.md#analisis-overhead-outbox-247)
   (issue #247).
 - **Tidak ada TLS dan header keamanan penuh di server.** Lihat daftar di atas.
-- **Status pra-rilis.** Sampai `v0.5.0` terbit, jangan menjalankan beban kerja production yang kritis.

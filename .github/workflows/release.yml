@@ -65,8 +65,14 @@ jobs:
       # SBOM dibuat dengan syft.
       - uses: anchore/sbom-action/download-syft@v0
 
-      - name: Uji skrip catatan rilis (bagian Unreleased)
-        run: .github/scripts/release-notes.sh Unreleased > "$RUNNER_TEMP/notes-unreleased.md"
+      # Bagian [Unreleased] dibiarkan kosong setelah rilis, jadi yang diuji adalah bagian versi terbaru
+      # (judul "## [x.y.z]" pertama di CHANGELOG.md).
+      - name: Uji skrip catatan rilis (versi terbaru di CHANGELOG)
+        run: |
+          set -euo pipefail
+          latest="$(sed -n 's/^## \[\([0-9][^]]*\)\].*/\1/p' CHANGELOG.md | head -1)"
+          [ -n "$latest" ] || { echo "::error::CHANGELOG.md tidak punya bagian versi"; exit 1; }
+          .github/scripts/release-notes.sh "v$latest" > "$RUNNER_TEMP/notes-latest.md"
 
       - name: goreleaser release --snapshot
         uses: goreleaser/goreleaser-action@v6

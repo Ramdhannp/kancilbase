@@ -2,15 +2,15 @@
 
 ## Versi yang didukung / Supported versions
 
-KancilBase masih pra-rilis menuju `v0.5.0`. Perbaikan keamanan diberikan untuk:
+`v0.5.0` adalah rilis pertama KancilBase. Perbaikan keamanan diberikan untuk:
 
 | Versi | Didukung |
 | --- | --- |
 | cabang `develop` (rilis `v0.5.x` bila sudah terbit) | ✅ |
 | rilis dan cabang lain | ❌ |
 
-*KancilBase is pre-release on the way to `v0.5.0`. Security fixes target `develop` and, once
-published, the latest `v0.5.x` release.*
+*`v0.5.0` is the first KancilBase release. Security fixes target `develop` and the latest
+`v0.5.x` release.*
 
 ## Melaporkan kerentanan / Reporting a vulnerability
 

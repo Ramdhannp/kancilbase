@@ -281,10 +281,10 @@ describe("auth: OAuth2", () => {
     expect(pb.authStore.get()).toEqual(sess);
   });
 
-  it("kode kedaluwarsa → 400 dengan data.code oauth_state_mismatch", async () => {
-    const f = mockFetch(() => json(400, { code: 400, message: "Kode login OAuth2 tidak valid atau sudah kedaluwarsa. Silakan ulangi.", data: { code: "oauth_state_mismatch" } }));
+  it("kode kedaluwarsa → 400 dengan data.code state_mismatch", async () => {
+    const f = mockFetch(() => json(400, { code: 400, message: "Kode login OAuth2 tidak valid atau sudah kedaluwarsa. Silakan ulangi.", data: { code: "state_mismatch" } }));
     const e = await rejects(new KancilBase("", { fetch: f }).collection("users").authWithOAuth2Code("x"));
-    expect(e.reason).toBe("oauth_state_mismatch");
+    expect(e.reason).toBe("state_mismatch");
   });
 
   it("completeOAuth2: null tanpa parameter; ?oauth_code ditukar; ?error melempar dengan reason; URL dibersihkan", async () => {

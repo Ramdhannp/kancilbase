@@ -2,7 +2,7 @@
 
 SDK JavaScript/TypeScript untuk [KancilBase](https://github.com/Ramdhannp/kancilbase) (Go + PostgreSQL BaaS). Berjalan di peramban dan Node 18+, tanpa dependensi runtime.
 
-> Status: pra-rilis. Transport, error baku, auth, records, realtime, dan berkas sudah ada; tes integrasi dan publish menyusul (Plan 3 Fase E).
+> Status: pra-rilis (`0.5.0-alpha.0`). Auth, records, realtime, berkas, dan error baku sudah ada, diuji terhadap server `kancil` sungguhan (Plan 3 Fase E).
 
 ```ts
 import { KancilBase, LocalStorageAuthStore } from "kancilbase";
@@ -79,7 +79,8 @@ Satu koneksi SSE (`GET /api/realtime?topics=…`) melayani semua topik; beberapa
 
 - **Transport.** Peramban memakai `EventSource` (token dan `lastEventId` lewat query); Node, Deno, Bun memakai fetch stream (header `Authorization` dan `Last-Event-ID`, tanpa dependensi). Atur dengan `new KancilBase(url, { realtime: { transport: "fetch" | "eventsource", EventSource } })`.
 - **Sambung ulang.** Backoff eksponensial dengan jitter (dasar = `retry:` dari server, maksimum 30 dtk, `Retry-After` dihormati) dan `Last-Event-ID` otomatis, jadi event yang terlewat dikirim ulang (`e.replay === true`). Langganan yang baru dibuat tidak menerima event lama dari replay. Server mengakhiri stream saat access token habis (`token_expired`): SDK me-refresh token lalu menyambung lagi dari id terakhir. Login/logout/ganti akun juga menyambung ulang (hak akses berubah).
-- **`reset`.** Bila server tak bisa memutar ulang semua event yang terlewat, `onReset` dipanggil; muat ulang datamu dengan REST. Aplikasi yang tidak boleh melewatkan satu event pun sebaiknya memuat ulang datanya setelah tiap sambung ulang (lihat `docs/realtime-sse.md`).
+- **`reset` → muat ulang data.** Bila server tak bisa memutar ulang semua event yang terlewat (sudah dibersihkan dari outbox), `onReset` dipanggil: muat ulang datamu dengan REST. SDK lalu **melupakan id replay**, jadi sambung ulang berikutnya tidak memutar ulang dari id lama dan tidak memicu `reset` berulang. Aplikasi yang tidak boleh melewatkan satu event pun sebaiknya memuat ulang datanya setelah tiap sambung ulang (lihat `docs/realtime-sse.md`).
+- **Sesi hilang (refresh gagal, dicabut, kedaluwarsa).** Bila refresh ditolak server (401/400), `authStore` **dikosongkan** dan, karena identitas berubah, langganan **berlanjut sebagai anonim**: hanya event yang lolos rule `view` untuk pengguna anonim yang diterima, event privat tidak lagi. Bila rule collection menolak anonim, `onError` dipanggil (401/403) dan koneksi berhenti sampai ada login baru atau langganan baru. Stream yang diakhiri server dengan `session_revoked` memanggil `onError` (`reason: "session_revoked"`) dan tidak menyambung ulang; begitu `authStore` dikosongkan (mis. permintaan REST berikutnya gagal refresh) atau pengguna login lagi, perilaku di atas berlaku. Galat jaringan/5xx saat refresh **tidak** mengosongkan sesi. Pasang `authStore.onChange` bila aplikasi perlu mengarahkan pengguna ke halaman login.
 - **Galat fatal** (400 `realtime_topic_limit`, 401, 403 `realtime_hidden_rule`, 404, sesi dicabut) tidak disambung ulang: `onError` dipanggil dan status menjadi `error` sampai ada langganan baru, login/logout, atau `pb.realtime.reconnect()`. 429 dan 5xx dicoba lagi.
 - Record yang dihapus: setelah event `delete`, langganan record itu dilepas (sama seperti server).
 
@@ -115,7 +116,23 @@ Semua kegagalan melempar `KancilError { status, code, message, data }` (bentuk s
 ## Pengembangan
 
 ```bash
+cd sdk/js
 npm ci
-npm run typecheck && npm run lint && npm test
-npm run build && npm run check:size && npm run check:pack
+npm run typecheck && npm run lint && npm test          # tes unit (server tiruan), tanpa jaringan
+npm run build && npm run check:size && npm run check:pack && npm run smoke
 ```
+
+**Tes integrasi** menjalankan binary `kancil` sungguhan dengan Postgres kosong (CORS aktif) lalu menguji paket hasil build (`dist/`): auth + refresh berotasi, CRUD + pembangun filter, realtime (replay setelah koneksi diputus), unggah berkas dari Node, dan header CORS.
+
+```bash
+go build -o /tmp/kancil ./cmd/kancil            # dari root repo
+createdb kancil_sdk                             # database KOSONG: tes mengisinya
+cd sdk/js && npm run build
+KANCIL_BIN=/tmp/kancil KANCIL_TEST_DATABASE_URL='postgres://postgres:kancil@localhost:5432/kancil_sdk?sslmode=disable' npm run test:integration
+```
+
+Setiap run butuh database kosong (tes membuat superuser pertama). Di CI (`.github/workflows/sdk.yml`) variabel yang hilang membuat tes gagal, bukan dilewati.
+
+## Rilis
+
+Workflow `sdk-publish.yml`: di PR yang menyentuh `sdk/` ia menjalankan verifikasi penuh + `npm publish --dry-run` (tidak pernah memublikasikan). Saat tag `sdk-v<versi>` atau `v<versi>` didorong dan `<versi>` sama dengan `sdk/js/package.json`, ia menjalankan `npm publish --provenance` memakai secret repo `NPM_TOKEN` (ditambahkan maintainer; tanpa secret, job gagal dengan pesan yang jelas). Versi prarilis (`-alpha`, `-rc`) terbit di dist-tag `next`. Tag `v*` yang tidak sama dengan versi SDK hanya memberi peringatan; `sdk-v*` yang tidak sama menggagalkan workflow.

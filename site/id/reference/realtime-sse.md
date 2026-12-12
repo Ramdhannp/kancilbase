@@ -171,7 +171,7 @@ koneksi membebaskan tempatnya. Pengguna login dan superuser tidak dihitung dan t
 Atur dengan `--realtime-anon-max` / `KANCIL_REALTIME_ANON_MAX` dan `--realtime-anon-per-ip` /
 `KANCIL_REALTIME_ANON_PER_IP` (0 = bawaan, negatif = tanpa batas). Alamat yang dipakai adalah alamat
 koneksi langsung; `X-Forwarded-For` hanya dipercaya dari proxy yang didaftarkan di `KANCIL_TRUSTED_PROXIES`
-(lihat [proxy.md](proxy.md)), karena header itu bisa diisi klien. **Di belakang proxy/load balancer yang belum
+(lihat [proxy.md](https://github.com/Ramdhannp/kancilbase/blob/develop/docs/proxy.md)), karena header itu bisa diisi klien. **Di belakang proxy/load balancer yang belum
 didaftarkan, semua klien tampak satu alamat: daftarkan proxy-nya, atau naikkan batas per alamat (atau `-1`) dan
 andalkan batas total.** Batas dihitung per instance, bukan global. Uji beban V03-10
 (1.000 koneksi dari satu mesin) perlu menaikkan keduanya.

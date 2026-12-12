@@ -5,7 +5,7 @@ import { getAccessToken, getSession } from "@/lib/sessionStore";
 import { applyFeedEvent, BACKGROUND_RETRY_MS, backoffMs, dismissDeleted, emptyFeed, initialSse, POLL_MS, RETRY_LIMIT, topicCollection, type FeedState, type RealtimeEvent, type SseState } from "@/lib/realtime";
 
 // Klien SSE admin UI: EventSource ke GET /api/realtime?topics=… dengan token admin di query
-// (internal/api/realtime.go, docs/realtime-sse.md). Sambung ulang dengan Last-Event-ID + jitter,
+// (internal/api/realtime.go, site/id/reference/realtime-sse.md). Sambung ulang dengan Last-Event-ID + jitter,
 // fallback polling REST setelah beberapa kali gagal, dan penanganan event reset/disconnect.
 
 export interface RtError {

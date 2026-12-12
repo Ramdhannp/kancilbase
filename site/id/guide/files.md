@@ -1,8 +1,68 @@
-# Berkas: field `file`, penghapusan, dan akses publik
+# Berkas dan storage
 
-Berkas diunggah dulu lewat `POST /api/files?collection=&field=` (status `pending`), lalu id-nya diisikan
-ke field `file` saat membuat atau mengubah record (status `attached`). Berkas yang tidak pernah dipasang
-dibersihkan otomatis (`files.orphan_ttl_hours`).
+Berkas dipakai lewat field bertipe `file`. Alurnya dua langkah: **unggah** berkasnya (statusnya
+`pending`), lalu **pasang id-nya** ke record (statusnya `attached`). Berkas yang tidak pernah
+dipasang dibersihkan otomatis (`files.orphan_ttl_hours`, bawaan 24 jam).
+
+```bash
+# Field file pada collection posts (admin)
+curl -s -X POST $B/api/admin/collections/posts/fields -H "$H1" -H "$H2" \
+  -d '{"name":"cover","type":"file","mimeTypes":["image/*"],"maxSizeMB":1}'
+
+# 1) Unggah (harus login; part multipart bernama "file")
+curl -s -X POST "$B/api/files?collection=posts&field=cover" -H "Authorization: Bearer $USER_TOKEN" -F file=@foto.png
+# {"id":"2f2c4ce9-…","name":"foto.png","mimeType":"image/png","size":70,"sha256":"…","status":"pending",
+#  "collection":"posts","field":"cover","public":false,"createdAt":"…"}
+
+# 2) Pasang id-nya ke record
+curl -s -X POST $B/api/collections/posts/records -H "Authorization: Bearer $USER_TOKEN" -H "$H2" \
+  -d '{"title":"Dengan cover","cover":"2f2c4ce9-…"}'
+# {"cover":"2f2c4ce9-…","title":"Dengan cover", …}
+
+# 3) URL bertanda tangan berumur pendek (5 menit)
+curl -s $B/api/files/2f2c4ce9-…/url -H "Authorization: Bearer $USER_TOKEN"
+# {"url":"http://…/api/files/2f2c4ce9-…?token=…","token":"…","expiresIn":300,"expiresAt":"…","public":false}
+```
+
+- Jenis berkas ditentukan dari **isi** (bukan nama atau header klien). Jenis yang tidak ada di
+  `mimeTypes` dijawab `415` (`data.code = mime_not_allowed`, `data.detected`, `data.allowed`);
+  melebihi batas ukuran `413`.
+- Pengguna hanya boleh menyimpan 10 berkas `pending` sekaligus dan mengunggah 30 kali per menit
+  per instance (`429`). Superuser dikecualikan dari kuota `pending`, tetapi tidak dari batas per menit.
+- Tanpa token, berkas privat dijawab `401`; dengan token yang akses `view` record pemiliknya tidak
+  lolos, `404`.
+- Dari [JS SDK](/id/guide/sdk): `pb.files.upload()`, `pb.files.getUrl()`, `pb.files.delete()`.
+
+## Driver penyimpanan
+
+Driver dipilih untuk **unggahan baru** lewat admin UI (**Settings → Storage**) atau
+`PATCH /api/admin/settings/storage`. Berkas lama tetap dilayani driver yang tercatat di barisnya,
+jadi mengganti driver tidak memindahkan berkas yang sudah ada (alat migrasi antar-driver belum ada).
+
+| Driver | Cocok untuk | Trade-off |
+| --- | --- | --- |
+| `local` (bawaan) | Satu server, pengembangan, VPS tunggal | Berkas ada di disk server (`--storage-dir` / `KANCIL_STORAGE_DIR`, bawaan `./kb_storage`). Tidak bisa dipakai bersama beberapa instance kecuali folder itu volume bersama. Backup database **tidak** mencakup berkas. |
+| `s3` | Production, beberapa instance, berkas besar | Layanan S3 umum (AWS S3, Cloudflare R2, dsb. — yang kompatibel dengan API S3). Instance stateless; unduhan dialihkan (`302`) ke URL S3 berumur pendek. Butuh bucket dan kredensial; backup berkas di sisi penyedia. |
+| `postgres` | Berkas kecil, satu sumber backup | Isi berkas disimpan di database: backup/restore sederhana, tetapi ukuran database, backup, dan waktu restore ikut membesar. Batas bawaan 5 MB per berkas (`postgresMaxSizeMB`, maksimum 100). |
+
+Pengaturan S3 non-rahasia disimpan di database; **kredensial hanya dari environment**:
+`KANCIL_S3_ACCESS_KEY` dan `KANCIL_S3_SECRET_KEY`.
+
+```bash
+curl -s -X PATCH $B/api/admin/settings/storage -H "$H1" -H "$H2" -d '{
+  "driver": "s3",
+  "s3": { "endpoint": "https://s3.ap-southeast-1.amazonaws.com", "region": "ap-southeast-1",
+          "bucket": "app-berkas", "prefix": "prod/", "pathStyle": false }
+}'
+```
+
+`endpoint` berupa URL tanpa path. Memilih `s3` menguji koneksi dan bucket lebih dulu dan menolak
+bila kredensial atau bucket tidak bisa dipakai. Untuk penyedia yang memakai alamat path-style
+(umum pada layanan S3-kompatibel yang dihosting sendiri), set `"pathStyle": true`. Batas ukuran
+global ada di `maxSizeMB` (1–100); field yang batasnya lebih besar dipotong ke angka itu.
+
+URL bertanda tangan memakai kunci HMAC: set `KANCIL_FILE_SECRET` agar sama di semua instance
+(bila kosong, kuncinya diturunkan dari secret JWT bersama yang disimpan di database, jadi semua instance tetap memakai kunci yang sama).
 
 ## Opsi field `file`
 

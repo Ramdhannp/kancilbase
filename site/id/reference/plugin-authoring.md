@@ -2,7 +2,7 @@
 
 Panduan membuat plugin KancilBase dari nol, dengan satu contoh utuh: **`slug-artikel`**, plugin
 kecil yang mengisi kolom `slug` dari `judul` sebelum record `artikel` disimpan. Kodenya ada di
-[`internal/plugins/examples/slugartikel`](../internal/plugins/examples/slugartikel/slugartikel.go)
+[`internal/plugins/examples/slugartikel`](https://github.com/Ramdhannp/kancilbase/blob/develop/internal/plugins/examples/slugartikel/slugartikel.go)
 dan diuji penuh (`slugartikel_test.go`), jadi potongan kode di bawah ini diambil dari kode yang
 dikompilasi (bagian yang diringkas ditandai `…`). Plugin contoh **tidak dimuat** oleh `serve`; plugin resmi (Midtrans, Xendit, OTP
 WhatsApp) memakai pola yang sama.
@@ -201,7 +201,7 @@ func (p *plug) report(ctx context.Context, job *plugins.JobContext) error {
   ([tiga lapis anti-dobel](plugin-hooks.md#anti-dobel-tiga-lapis)). Untuk efek ke luar database gunakan
   `job.Key()` sebagai idempotency key, karena eksekusi yang di-ROLLBACK bisa diulang.
 - Batas waktu bawaan 1 menit; teruskan `ctx` ke semua query dan panggilan HTTP.
-- Admin dapat menjalankan job lewat "Jalankan sekarang" (`Scheduler.RunNow`).
+- Dari kode, `Scheduler.RunNow` menjalankan job di luar jadwal (admin UI belum punya tombol "Jalankan sekarang" untuk job plugin).
 
 ## 6. Transaksi dan kunci
 
@@ -274,7 +274,7 @@ tersentuh, serta kebocoran (kunci/data sensitif tidak ada di respons maupun log)
 - [ ] `ctx` diteruskan ke semua query dan panggilan jaringan; panggilan keluar punya batas waktu dan tidak mengikuti redirect bila membawa kredensial.
 - [ ] Efek samping ke luar ada di `after*` atau job (bukan `before*`), dan idempoten.
 - [ ] Tes menutup jalur gagal; mutasi sederhana (mengubah `>=` jadi `>`, menghapus `FOR UPDATE`) membuat tes gagal.
-- [ ] Dokumen `docs/plugin-<nama>.md`: pengaturan, endpoint, kode galat, dan **batas saat ini** (hal yang belum diuji atau belum didukung).
+- [ ] Halaman `plugin-<nama>.md` di `site/id/reference/` (dan terjemahan Inggrisnya di `site/reference/`): pengaturan, endpoint, kode galat, dan **batas saat ini** (hal yang belum diuji atau belum didukung).
 
 ## Batas saat ini
 

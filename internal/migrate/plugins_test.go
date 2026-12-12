@@ -24,7 +24,7 @@ func TestPluginsSchemaShape(t *testing.T) {
 	}
 	for name := range got {
 		if _, ok := want[name]; !ok {
-			t.Errorf("_plugins punya kolom tak terdaftar %q: perbarui kontrak, docs/plugins-schema.md, dan PRD", name)
+			t.Errorf("_plugins punya kolom tak terdaftar %q: perbarui kontrak, site/id/reference/plugins-schema.md, dan PRD", name)
 		}
 	}
 	// id adalah primary key dan name unik (lewat constraint, bukan hanya indeks biasa).

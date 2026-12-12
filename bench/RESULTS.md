@@ -182,6 +182,65 @@ Biaya subscriber (tanpa subscriber → 1000 subscriber, penulis closed-loop): **
   RSS naik dari 25,1 MB (setelah start) menjadi 45,7 MB setelah satu login (hash password memakai memori sementara yang tidak
   langsung dikembalikan ke OS). Pertambahan akibat 1.000 koneksi ±37 MB (±37 KB per koneksi); puncak 101,7 MB.
 
+### Analisis overhead outbox (#247)
+
+Maintainer meminta optimasi ringan tanpa mengubah semantik (replay `Last-Event-ID`, `reset`, watermark, urutan event):
+NOTIFY sekali per transaksi/statement dan tinjauan indeks `_realtime_outbox`. **Hasilnya: tidak ada optimasi yang memenuhi
+syarat itu yang menurunkan overhead secara berarti**, jadi PR ini tidak mengubah kode produksi; hanya skrip pengukuran dan
+bukti. Overhead e2e tetap ±20% (22,5% pada run penuh di atas). Keputusan berikutnya ada di maintainer (lihat opsi di bawah).
+
+**Metode.** Benchmark e2e (HTTP) terlalu berisik untuk membedakan efek kecil: dalam satu varian yang sama throughput antar
+putaran bervariasi hingga ±15% (mis. "tanpa outbox" 2.868–3.901 req/detik). Karena itu biayanya diisolasi di level SQL dengan
+`pgbench` (`bench/realtime/outbox/pgbench.sh`): satu transaksi = `BEGIN; INSERT record; INSERT outbox; COMMIT`, 16 klien,
+8 detik per putaran, 6 putaran bergantian antar varian, median. Dua sesi pengukuran (angka antar sesi tidak boleh
+dibandingkan langsung karena baseline bergeser ±10%; bandingkan dalam satu sesi). Postgres 16.15, 4 core, mesin yang sama.
+
+| Varian (sesi 1) | median tps | vs baseline | overhead vs tanpa outbox |
+|---|---|---|---|
+| tanpa outbox | 11.673 | +68,7% | 0% |
+| baseline (trigger per baris + 2 indeks) | 6.921 | 0% | 40,7% |
+| tanpa trigger (tanpa NOTIFY) | 10.409 | +50,4% | 10,8% |
+| trigger per statement (transition table) | 6.485 | −6,3% | 44,4% |
+| tanpa indeks `created_at` | 6.263 | −9,5% | 46,3% |
+| tanpa kedua indeks | 6.885 | −0,5% | 41,0% |
+| tanpa trigger dan tanpa indeks `created_at` | 10.652 | +53,9% | 8,7% |
+
+| Varian (sesi 2) | median tps | vs baseline | overhead vs tanpa outbox |
+|---|---|---|---|
+| tanpa outbox | 11.951 | +94,1% | 0% |
+| baseline | 6.157 | 0% | 48,5% |
+| trigger plpgsql kosong (tanpa NOTIFY) | 10.096 | +64,0% | 15,5% |
+| NOTIFY dari statement INSERT yang sama (CTE), trigger dilewati lewat `WHEN` | 5.958 | −3,2% | 50,1% |
+| tanpa trigger (tanpa NOTIFY) | 9.816 | +59,4% | 17,9% |
+
+Bacaan:
+
+- **Biaya utamanya `pg_notify` itu sendiri**, bukan trigger plpgsql dan bukan indeks: trigger kosong (tanpa NOTIFY) hampir sama
+  dengan tanpa trigger sama sekali (+64% / +59%), sedangkan memindahkan NOTIFY dari trigger ke statement INSERT yang sama tidak
+  menghemat apa pun (−3%, dalam noise). Tiap tulis record adalah satu transaksi dengan satu NOTIFY, jadi "NOTIFY sekali per
+  transaksi/statement" sudah terpenuhi dan tidak bisa dikurangi lagi. Mengapa NOTIFY semahal itu **belum diverifikasi**;
+  dugaan yang masuk akal: transaksi yang mengirim NOTIFY diserialkan saat commit (antrean notifikasi global Postgres),
+  sehingga group commit tidak bekerja. Itu hipotesis, bukan temuan.
+- **Trigger per statement lebih lambat** (−6%) untuk tulis satu baris (transition table menambah biaya, tidak ada baris lain
+  untuk digabung). Trigger per baris juga tidak bisa diganti NOTIFY dari kode: `internal/migrate/realtime_test.go` menjamin
+  bahwa INSERT mentah ke `_realtime_outbox` tetap NOTIFY (assertion tidak boleh diubah).
+- **Indeks tidak terukur memengaruhi throughput tulis** (−0,5% sampai −9,5%, di dalam rentang noise antar putaran). Bukti
+  EXPLAIN query nyata (`bench/realtime/outbox/explain.sql`, 600.000 baris): replay `Last-Event-ID` memakai `_realtime_outbox_pkey`
+  (24 buffer, 0,25 ms); `DeleteSince` memakai `_realtime_outbox_record_idx` (4 buffer, 0,03 ms; tanpa indeks itu harus memindai
+  rentang id); purge batch penuh memakai `pkey` dengan atau tanpa `created_idx` (0,17 ms keduanya); pada langkah terakhir purge
+  (tersisa <1.000 baris kedaluwarsa) `created_idx` tidak jelas lebih baik (22 ms dengan indeks, 14 ms seq scan paralel tanpa indeks
+  pada 300.000 baris). Tidak ada indeks yang layak dibuang dengan dasar bukti; keduanya dibiarkan.
+
+Opsi untuk maintainer (tidak dikerjakan di sini):
+
+1. **Terima apa adanya**: overhead e2e ±20% adalah batas atas pada beban sintetis (create record kecil, 16 penulis tanpa pekerjaan
+   lain per request); write nyata dengan hook/validasi/relasi menanggung persentase lebih kecil.
+2. **Outbox hanya untuk `delete`** (keputusan PRD): menghilangkan INSERT dan NOTIFY untuk create/update, tetapi mengubah replay
+   `Last-Event-ID` untuk create/update.
+3. **Kurangi NOTIFY, bukan outbox**: broker membaca outbox berdasarkan id secara berkala (poll) dan NOTIFY dikirim lebih jarang atau
+   dibuang. Replay/reset/watermark/urutan tidak berubah, tetapi latensi event dan perilaku trigger yang dijamin tes berubah.
+   Batas atasnya terukur: tanpa NOTIFY throughput SQL naik ±50–60% (tabel di atas).
+
 ## Multi-instance (P3-D3)
 
 Belum diukur; diisi oleh P3-D3 (#176).

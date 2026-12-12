@@ -298,7 +298,6 @@ func (s *supabase) Setup(ctx context.Context) error {
 		`CREATE POLICY items_select ON public.items FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL)`,
 		`CREATE POLICY items_insert ON public.items FOR INSERT TO authenticated WITH CHECK (auth.uid() IS NOT NULL)`,
 		`GRANT SELECT, INSERT ON public.items TO authenticated`,
-		`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN ALTER PUBLICATION supabase_realtime ADD TABLE public.items; END IF; END $$`,
 		`NOTIFY pgrst, 'reload schema'`,
 	} {
 		if _, err := conn.Exec(ctx, q); err != nil {

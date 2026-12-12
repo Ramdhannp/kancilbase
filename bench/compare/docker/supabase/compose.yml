@@ -56,6 +56,9 @@ services:
       GOTRUE_JWT_ISSUER: http://localhost:9999
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
       GOTRUE_MAILER_AUTOCONFIRM: "true"
+      # Bawaan GoTrue membatasi /token per IP (150 per 5 menit); benchmark mengirim ribuan login dari satu IP.
+      # Batas dilonggarkan HANYA di sini; instalasi nyata tetap memakai bawaan (selisih ini dicatat di COMPARE.md).
+      GOTRUE_RATE_LIMIT_TOKEN_REFRESH: 1000000
 
   rest:
     image: ${SUPABASE_REST_IMAGE:-postgrest/postgrest:v14.18}

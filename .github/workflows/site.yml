@@ -68,6 +68,13 @@ jobs:
       - name: npm ci
         run: npm ci --no-audit --no-fund
 
+      # Setiap halaman EN punya pasangan ID (dan sebaliknya) dengan struktur heading yang sama.
+      - name: Terjemahan EN ↔ ID lengkap
+        run: npm run check:i18n
+
+      - name: Tes pemeriksa terjemahan
+        run: npm run test:i18n
+
       - name: Build
         run: npm run build
 

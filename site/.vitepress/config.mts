@@ -72,6 +72,8 @@ export default defineConfig({
   title: 'KancilBase',
   base,
   cleanUrls: true,
+  // site/README.md adalah dokumentasi pengembang folder ini, bukan halaman situs.
+  srcExclude: ['README.md'],
   lastUpdated: false,
   // Tautan rusak membuat build gagal (dicek otomatis di CI). Hanya localhost yang dikecualikan.
   ignoreDeadLinks: [/^https?:\/\/localhost/],

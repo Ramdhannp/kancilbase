@@ -124,5 +124,5 @@ Balasan sukses `200`: `{ "ok": true, "status": "paid" }`.
 - Hanya Invoice (bukan VA/e-wallet/QR langsung, bukan refund). Metode bayar dipilih pembeli di halaman invoice.
 - Batas laju callback per instance (memori), bukan terpusat di database.
 - Seperti Midtrans: hasil di `_payment_transactions` saja (bukan collection aplikasi; collection hanya
-  mendapat status lewat `order_status_field`), tanpa endpoint baca atau tampilan admin; `invoice`
-  memanggil Xendit selagi transaksi database terbuka.
+  mendapat status lewat `order_status_field`), tanpa endpoint baca dari sisi aplikasi (superuser bisa melihatnya di
+  admin UI, Plugins → Log pembayaran); `invoice` memanggil Xendit selagi transaksi database terbuka.

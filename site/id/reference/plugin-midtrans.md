@@ -126,7 +126,7 @@ memanggil `GET /v2/{order_id}/status` lagi (berbeda dengan Xendit yang tokennya 
 ## Batas saat ini
 
 - Hasil pembayaran ada di `_payment_transactions` (bukan collection, tidak lewat `/api/collections`);
-  collection aplikasi hanya mendapat status lewat `order_status_field`. Tampilan admin menyusul.
+  collection aplikasi hanya mendapat status lewat `order_status_field`. Superuser bisa melihatnya di admin UI (Plugins → Log pembayaran, `GET /api/admin/plugins/logs/payments`).
 - Belum ada endpoint baca status/riwayat atau refund dari sisi aplikasi.
 - Batas laju callback per instance (memori), bukan terpusat di database.
 - `checkout` memanggil Midtrans selagi transaksi database terbuka (maks. batas waktu route, 5 detik).

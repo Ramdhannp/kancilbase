@@ -16,10 +16,8 @@ only dependency. No extra services to run.
 > [`docs/plans/plan-3.md`](docs/plans/plan-3.md) and the issues labelled `plan-3`. Until that
 > release, do not rely on KancilBase for production workloads.
 >
-> The admin UI at `/_/` is still a **preview with mock data**: a fresh install shows a mock login,
-> not the setup page, and changes made in it never reach the database. Manage collections,
-> rules, and records through the REST API (and the `kancil` CLI) until phase C of plan 3 connects
-> the UI.
+> The admin UI at `/_/` is connected to the real API: a fresh install shows the setup page, and
+> every change reaches the database.
 
 <!-- TODO(P3-F5): add the demo GIF here once examples/notes exists. -->
 <p align="center"><em>Demo GIF coming soon.</em></p>
@@ -36,7 +34,7 @@ only dependency. No extra services to run.
 | JS hooks | `kb_hooks/` with before/after record hooks, `routerAdd`, `cronAdd`; TypeScript via embedded esbuild, hot reload in dev. |
 | Realtime | Server-Sent Events with an outbox, `LISTEN/NOTIFY`, replay with `Last-Event-ID`, and rule-checked fan-out. Hidden fields never leave the server. |
 | Plugins | Compiled-in Go plugins (hooks, routes, jobs) with official Midtrans, Xendit, and WhatsApp OTP plugins. |
-| Admin UI | React admin panel embedded in the binary and served at `/_/` (preview, mock data until plan 3 phase C). |
+| Admin UI | React admin panel embedded in the binary and served at `/_/` (setup page, collections, rules, records, files, logs, and more). |
 
 Features by release are listed in [CHANGELOG.md](CHANGELOG.md).
 
@@ -54,8 +52,8 @@ docker compose up
 ```
 
 This starts PostgreSQL, applies migrations, and serves KancilBase at <http://localhost:8090>.
-Create the first superuser from the terminal (the admin UI setup page becomes available once
-the UI is connected to the API, plan 3 phase C):
+Create the first superuser from the terminal, or open the admin UI at <http://localhost:8090/_/>
+and use its setup page:
 
 ```bash
 docker compose exec kancil kancil superuser create --email admin@example.com
@@ -91,20 +89,22 @@ The response contains a token to use as `Authorization: Bearer <token>` on `/api
 (If you run `kancil dev` with your own `DATABASE_URL`, `kancil superuser create --email …` works too.)
 
 In dev mode, schema changes made through the admin API (`/api/admin/collections`) are written
-as files to `./migrations`, and JS hooks in `./kb_hooks` reload automatically. Changes made in the
-preview admin UI do not do this yet.
+as files to `./migrations` (also when you make the change in the admin UI), and JS hooks in
+`./kb_hooks` reload automatically.
 
 Run `kancil --help` or `kancil <command> --help` for all commands and flags.
 
 ## Documentation
 
-The documentation site (English and Indonesian, built with VitePress from [`site/`](site)) is published at <https://ramdhannp.github.io/kancilbase/> once GitHub Pages is enabled for the repository. The English pages are still being written (plan 3 phase F); until then most pages are in Indonesian.
+The documentation site (English and Indonesian, built with VitePress from [`site/`](site)) is
+published at <https://ramdhannp.github.io/kancilbase/> once GitHub Pages is enabled for the
+repository. Preview it locally with `cd site && npm ci && npm run dev`. The pages are also readable
+as Markdown in the repository:
 
-- [Docker and deployment](site/id/production/docker.md)
-- [Quickstart audit](docs/quickstart-audit.md)
-- [Writing Go plugins](site/id/reference/plugin-authoring.md), [plugin hooks](site/id/reference/plugin-hooks.md), [`_plugins` schema](site/id/reference/plugins-schema.md)
-- Plugins: [Midtrans](site/id/reference/plugin-midtrans.md), [Xendit](site/id/reference/plugin-xendit.md), [WhatsApp OTP](site/id/reference/plugin-otp-whatsapp.md)
-- Realtime: [SSE](site/id/reference/realtime-sse.md), [schema](site/id/reference/realtime-schema.md)
+- Guides: [Quickstart](site/guide/quickstart.md), [Collections](site/guide/collections.md), [Access rules](site/guide/rules.md), [Auth](site/guide/auth.md), [Files](site/guide/files.md), [JS hooks](site/guide/hooks.md), [Realtime](site/guide/realtime.md), [Plugins](site/guide/plugins.md), [JS SDK](site/guide/sdk.md), [CLI reference](site/guide/cli.md)
+- [Docker and deployment](site/production/docker.md)
+- Reference: [Realtime SSE](site/reference/realtime-sse.md), [writing Go plugins](site/reference/plugin-authoring.md), [plugin hooks](site/reference/plugin-hooks.md), [`_plugins` schema](site/reference/plugins-schema.md), [Midtrans](site/reference/plugin-midtrans.md), [Xendit](site/reference/plugin-xendit.md), [WhatsApp OTP](site/reference/plugin-otp-whatsapp.md)
+- [Quickstart audit](docs/quickstart-audit.md) (internal)
 - [Admin UI](ui/README.md)
 
 ## Contributing and security

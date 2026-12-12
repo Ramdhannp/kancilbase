@@ -16,9 +16,8 @@ sebagai satu-satunya dependensi. Tidak ada layanan tambahan yang harus dijalanka
 > [`docs/plans/plan-3.md`](docs/plans/plan-3.md) dan issue berlabel `plan-3`. Sebelum rilis itu,
 > jangan andalkan KancilBase untuk beban kerja production.
 >
-> Admin UI di `/_/` masih **pratinjau dengan data tiruan**: instalasi baru menampilkan login
-> tiruan, bukan halaman setup, dan perubahan dari UI tidak sampai ke database. Kelola collection,
-> rule, dan record lewat REST API (dan CLI `kancil`) sampai Fase C plan 3 menyambungkan UI.
+> Admin UI di `/_/` sudah tersambung ke API sungguhan: instalasi baru menampilkan halaman setup,
+> dan setiap perubahan sampai ke database.
 
 <!-- TODO(P3-F5): pasang GIF demo di sini setelah examples/notes tersedia. -->
 <p align="center"><em>GIF demo menyusul.</em></p>
@@ -35,7 +34,7 @@ sebagai satu-satunya dependensi. Tidak ada layanan tambahan yang harus dijalanka
 | JS hooks | `kb_hooks/` dengan hook before/after record, `routerAdd`, `cronAdd`; TypeScript lewat esbuild tertanam, hot reload di dev. |
 | Realtime | Server-Sent Events dengan outbox, `LISTEN/NOTIFY`, replay lewat `Last-Event-ID`, dan penyebaran yang dicek rule. Field hidden tidak pernah keluar dari server. |
 | Plugin | Plugin Go yang dikompilasi ke binary (hook, route, job) dengan plugin resmi Midtrans, Xendit, dan OTP WhatsApp. |
-| Admin UI | Panel admin React tertanam di binary, disajikan di `/_/` (pratinjau, data tiruan sampai Fase C plan 3). |
+| Admin UI | Panel admin React tertanam di binary, disajikan di `/_/` (halaman setup, collections, rule, record, berkas, log, dan lainnya). |
 
 Daftar fitur per rilis ada di [CHANGELOG.md](CHANGELOG.md).
 
@@ -53,8 +52,8 @@ docker compose up
 ```
 
 Perintah ini menyalakan PostgreSQL, menerapkan migrasi, dan menyajikan KancilBase di
-<http://localhost:8090>. Buat superuser pertama dari terminal (halaman setup di admin UI baru
-tersedia setelah UI tersambung ke API, Fase C plan 3):
+<http://localhost:8090>. Buat superuser pertama dari terminal, atau buka admin UI di <http://localhost:8090/_/>
+dan pakai halaman setupnya:
 
 ```bash
 docker compose exec kancil kancil superuser create --email admin@contoh.id
@@ -91,21 +90,23 @@ Respons berisi token untuk header `Authorization: Bearer <token>` pada `/api/adm
 juga bisa dipakai.)
 
 Di mode dev, perubahan skema lewat API admin (`/api/admin/collections`) ditulis sebagai file ke
-`./migrations`, dan JS hooks di `./kb_hooks` dimuat ulang otomatis. Perubahan dari admin UI
-pratinjau belum melakukan ini.
+`./migrations` (juga bila perubahan dibuat dari admin UI), dan JS hooks di `./kb_hooks`
+dimuat ulang otomatis.
 
 Jalankan `kancil --help` atau `kancil <perintah> --help` untuk semua perintah dan flag.
 
 ## Dokumentasi
 
-- [Docker dan deploy](site/id/production/docker.md)
-- [Audit alur mulai cepat](docs/quickstart-audit.md)
-- [Menulis plugin Go](site/id/reference/plugin-authoring.md), [hook plugin](site/id/reference/plugin-hooks.md), [skema `_plugins`](site/id/reference/plugins-schema.md)
-- Plugin: [Midtrans](site/id/reference/plugin-midtrans.md), [Xendit](site/id/reference/plugin-xendit.md), [OTP WhatsApp](site/id/reference/plugin-otp-whatsapp.md)
-- Realtime: [SSE](site/id/reference/realtime-sse.md), [skema](site/id/reference/realtime-schema.md)
-- [Admin UI](ui/README.md)
+Situs dokumentasi (Inggris dan Indonesia, VitePress, sumber di [`site/`](site)) terbit di
+<https://ramdhannp.github.io/kancilbase/> setelah GitHub Pages diaktifkan untuk repositori ini.
+Pratinjau lokal: `cd site && npm ci && npm run dev`. Halamannya juga bisa dibaca sebagai Markdown
+di repositori:
 
-Situs dokumentasi (Inggris dan Indonesia, VitePress, sumber di [`site/`](site)) terbit di <https://ramdhannp.github.io/kancilbase/> setelah GitHub Pages diaktifkan untuk repositori ini. Pratinjau lokal: `cd site && npm ci && npm run dev`.
+- Panduan: [Quickstart](site/id/guide/quickstart.md), [Collections](site/id/guide/collections.md), [Access rules](site/id/guide/rules.md), [Auth](site/id/guide/auth.md), [Berkas](site/id/guide/files.md), [JS hooks](site/id/guide/hooks.md), [Realtime](site/id/guide/realtime.md), [Plugin](site/id/guide/plugins.md), [JS SDK](site/id/guide/sdk.md), [CLI reference](site/id/guide/cli.md)
+- [Docker dan deploy](site/id/production/docker.md)
+- Referensi: [Realtime SSE](site/id/reference/realtime-sse.md), [menulis plugin Go](site/id/reference/plugin-authoring.md), [hook plugin](site/id/reference/plugin-hooks.md), [skema `_plugins`](site/id/reference/plugins-schema.md), [Midtrans](site/id/reference/plugin-midtrans.md), [Xendit](site/id/reference/plugin-xendit.md), [OTP WhatsApp](site/id/reference/plugin-otp-whatsapp.md)
+- [Audit alur mulai cepat](docs/quickstart-audit.md) (internal)
+- [Admin UI](ui/README.md)
 
 ## Berkontribusi dan keamanan
 

@@ -17,7 +17,7 @@ ke pemanggil. Plugin tidak menerbitkan token login, tidak membuat user, dan tida
 | `sender` | Twilio | Nomor pengirim WhatsApp Twilio, format `+14155238886`. |
 | `provider_url` | tidak | Alamat dasar provider (Wablas: server milik Anda). Harus `https`, tanpa user/query. Bawaan Wablas `https://console.wablas.com`. |
 | `otp_ttl_minutes` | tidak | Masa berlaku kode, 1–10 menit (bawaan 5). |
-| `template` | tidak | Isi pesan; wajib memuat `{{code}}`, boleh `{{minutes}}`; maksimal 300 karakter, tanpa karakter kontrol selain baris baru. |
+| `template` | tidak | Isi pesan; wajib memuat <code v-pre>{{code}}</code>, boleh <code v-pre>{{minutes}}</code>; maksimal 300 karakter, tanpa karakter kontrol selain baris baru. |
 
 Dibaca dari variabel lingkungan dulu, baru (kecuali `api_key`) dari `_plugins.config`:
 
@@ -125,6 +125,7 @@ atau respons. Provider lain dapat didaftarkan lewat `Options.Providers` (antarmu
   mereka; belum pernah dipanggil ke API sungguhan. Coba dulu dengan nomor sendiri.
 - Endpoint publik bisa disalahgunakan untuk menghabiskan kuota pesan; batas laju per nomor dan
   global hanya membatasi, bukan mencegah. Tambahkan pembatasan per IP/CAPTCHA di depan bila perlu.
-- Tidak ada token atau sesi yang diterbitkan, dan tidak ada endpoint baca/tampilan admin untuk log.
+- Tidak ada token atau sesi yang diterbitkan, dan tidak ada endpoint baca log dari sisi aplikasi (superuser
+  bisa melihat `_otp_logs` di admin UI, Plugins → Log OTP, `GET /api/admin/plugins/logs/otp`).
 - Pesan dikirim selagi transaksi database terbuka (maksimal 10 detik per permintaan; kunci per nomor).
 - Hanya satu `template` untuk semua `purpose`, dan hanya bahasa yang Anda tulis sendiri.

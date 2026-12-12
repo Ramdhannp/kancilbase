@@ -1,0 +1,43 @@
+name: Multi-instance
+
+# Uji ujung ke ujung dua instance KancilBase di belakang nginx dengan Postgres dan server S3 bersama (P3-D3).
+# Berat, jadi bukan di setiap PR: nightly, manual, dan PR yang menyentuh berkas ujinya sendiri.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [develop]
+    paths:
+      - deploy/multi/**
+      - .github/workflows/multi-instance.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: multi-instance-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.25"
+
+jobs:
+  multi:
+    name: 2 instance + nginx + Postgres + S3
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Uji multi-instance (deploy/multi/run.sh)
+        run: deploy/multi/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: multi-instance
+          path: bench/out/multi
+          retention-days: 14

@@ -1,0 +1,90 @@
+# Uji multi-instance (P3-D3): Postgres + server S3 + dua instance KancilBase di belakang nginx (round-robin).
+# Dijalankan oleh deploy/multi/run.sh (CI: .github/workflows/multi-instance.yml). Hanya untuk uji, bukan contoh production:
+# kredensial di sini sengaja dummy.
+name: kancil-multi
+
+x-kancil-env: &kancil-env
+  DATABASE_URL: postgres://kancil:kancil-multi@postgres:5432/kancil?sslmode=disable
+  KANCIL_ENV: production
+  # Alamat yang dilihat klien = load balancer.
+  KANCIL_PUBLIC_URL: http://localhost:8080
+  # nginx berada di jaringan compose (172.16.0.0/12 mencakup jaringan bridge Docker); hanya dari sana
+  # X-Forwarded-For/-Proto dipercaya (P3-B7, docs/proxy.md).
+  KANCIL_TRUSTED_PROXIES: 172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
+  # Kredensial S3 hanya dari environment; setelan non-rahasia (endpoint, bucket) disimpan di database oleh skenario uji.
+  KANCIL_S3_ACCESS_KEY: kancilminio
+  KANCIL_S3_SECRET_KEY: kancilminio-secret
+  # Kunci URL berkas bertanda tangan harus sama di semua instance.
+  KANCIL_FILE_SECRET: multi-instance-file-secret-0123456789
+
+x-kancil: &kancil
+  image: kancilbase:multi
+  build:
+    context: ../..
+    dockerfile: Dockerfile
+  environment: *kancil-env
+  volumes:
+    - ./project/migrations:/app/migrations:ro
+    - ./project/kb_hooks:/app/kb_hooks:ro
+  # Provider OAuth2 tiruan berjalan di host (driver uji); dari container dijangkau lewat host-gateway.
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  depends_on:
+    postgres:
+      condition: service_healthy
+    s3:
+      condition: service_started
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: kancil
+      POSTGRES_PASSWORD: kancil-multi
+      POSTGRES_DB: kancil
+    ports:
+      - "55432:5432" # untuk driver uji (cron dan setelan OAuth2 tiruan)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kancil -d kancil"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Server S3 untuk driver S3. Awalnya MinIO, tetapi image MinIO sudah tidak bisa diambil (Docker Hub minio/minio dihapus,
+  # quay.io/minio/minio menjawab 401), jadi dipakai adobe/s3mock (API S3, path-style, bucket dibuat otomatis, tanpa verifikasi
+  # tanda tangan). Yang diuji adalah driver S3 KancilBase lintas instance, bukan MinIO.
+  s3:
+    image: adobe/s3mock:latest
+    environment:
+      initialBuckets: kancil
+    ports:
+      - "9090:9090"
+
+  # Sekali jalan, dipanggil dua kali bersamaan oleh run.sh: `docker compose run --rm migrate` (profil tools).
+  migrate:
+    <<: *kancil
+    profiles: ["tools"]
+    entrypoint: ["kancil", "migrate"]
+    command: ["up", "--yes"]
+
+  kancil-a:
+    <<: *kancil
+    ports:
+      - "8091:8090"
+
+  kancil-b:
+    <<: *kancil
+    ports:
+      - "8092:8090"
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      kancil-a:
+        condition: service_healthy
+      kancil-b:
+        condition: service_healthy

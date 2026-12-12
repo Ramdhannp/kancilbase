@@ -33,4 +33,4 @@ make -C bench realtime BENCH_DATABASE_URL='postgres://user:pass@localhost:5432/k
 
 - Penggerak beban, server, dan Postgres berbagi CPU mesin yang sama; latency termasuk waktu penjadwalan klien.
   Dengan 1.000 klien membaca dan menguraikan JSON di mesin yang sama, angka latency adalah batas atas.
-- RSS server termasuk satu kali `login` superuser (hash password memakai memori sementara yang tidak langsung kembali ke OS).
+- RSS server termasuk satu kali `login` superuser: diukur, satu login menaikkan RSS ±20 MB (25,1 → 45,7 MB) karena hash password.

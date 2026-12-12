@@ -28,27 +28,31 @@ export const PATHS: Record<QuickstartPath, { label: string; tagline: string; ste
     steps: [
       { title: "Jalankan", body: "Pemakaian pertama mengunduh binary Postgres (butuh internet sekali) ke ~/.kancilbase/postgres/, lalu menyalakannya dengan data di ./kb_data/.", command: "kancil dev" },
       { title: "Buka admin UI", body: "Alamatnya dicetak saat start (http://localhost:8090 diarahkan ke /_/). File migrasi yang tertunda dijalankan otomatis; yang destruktif menunggu konfirmasi lewat kancil migrate up. ./kb_data/ otomatis masuk .gitignore. Pemakaian berikutnya langsung start, tanpa internet pun jalan.", command: "http://localhost:8090" },
-      { title: "Buat superuser", body: "Lewat halaman setup, atau CLI di terminal lain.", command: "kancil superuser create --email admin@contoh.id" },
+      { title: "Buat superuser", body: "Isi halaman setup di admin UI (email + password minimal 10 karakter). CLI kancil superuser create butuh DATABASE_URL, sedangkan kancil dev tidak mencetak alamat Postgres tertanamnya, jadi di jalur ini pakai halaman setup." },
     ],
   },
 };
 
-/** Langkah yang sama untuk kedua jalur (PRD 4.1 langkah 4–6). */
+/**
+ * Langkah yang sama untuk kedua jalur (langkah 2–4 di site/guide/quickstart.md). Urutan, nama
+ * collection/field, dan rule HARUS sama dengan panduan situs (EN dan ID) dan dengan
+ * ui/e2e-quickstart/quickstart.spec.ts.
+ */
 export const COMMON_STEPS: QuickstartStep[] = [
   {
-    title: "Buat collection pertama",
-    body: "Klik New Collection → nama posts → tambah field title (text), status (select), owner (relation ke users). Simpan: tabel Postgres asli dibuat beserta file migrasi (DDL + metadata) yang bisa langsung di-commit.",
+    title: "Buat collection dan field",
+    body: "Klik Collection baru → ketik posts → Buat collection. Di tab Fields klik Field baru → ketik title, biarkan tipenya text, centang Wajib diisi → Tambah field. Tabel Postgres asli dibuat beserta file migrasi (DDL + metadata) yang bisa langsung di-commit.",
     link: { label: "Buka Collections", href: "#/collections" },
   },
   {
-    title: "Buka akses seperlunya",
-    body: "Collection baru terkunci (rule kosong). Atur rule per operasi, mis. list/view = @public, create = @request.auth.id != \"\".",
+    title: "Buka akses baca dengan rule",
+    body: "Collection baru selalu terkunci (semua rule kosong, hanya superuser yang boleh membaca dan menulis). Di tab Rules, tampilan Ringkas, atur Baca (list dan view) ke Publik → Simpan rule → konfirmasi dengan Simpan. Sekarang siapa pun boleh membaca posts, sedangkan menulis tetap khusus superuser.",
     link: { label: "Atur rule di tab Rules", href: "#/collections" },
   },
   {
-    title: "Coba API",
-    body: "Dengan rule di atas, create butuh login (tanpa token jawabannya 401). Collection users juga terkunci: buat user pertama dari admin UI, atau buka pendaftaran dengan rule create users = @public. Login lewat POST /api/collections/users/auth-with-password, lalu kirim token sebagai header Authorization. Membaca daftar (list = @public) tidak perlu token. Tab API Preview berisi contoh curl siap salin.",
-    command: `curl -X POST http://localhost:8090/api/collections/posts/records -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d '{"title":"Halo KancilBase"}'`,
+    title: "Tulis dan baca record",
+    body: "Di tab Records klik Record baru → isi title dengan Hello KancilBase → Buat record. Lalu bacalah sebagai pemanggil anonim (tanpa token): daftar record terbaca, sedangkan menulis ditolak rule dengan 403. Tab API Preview berisi contoh curl siap salin.",
+    command: "curl http://localhost:8090/api/collections/posts/records",
     link: { label: "Buka API Explorer", href: "#/api-explorer" },
   },
 ];

@@ -40,8 +40,7 @@ Bila `DATABASE_URL` kosong, `kancil dev` mengunduh PostgreSQL 16 lokal satu kali
   REST API   http://localhost:8090/api/
   Health     http://localhost:8090/api/health (siap: http://localhost:8090/api/health?ready=1)
 
-  Belum ada superuser. Buka http://localhost:8090/_/ untuk membuatnya,
-  atau jalankan: kancil superuser create --email admin@contoh.id
+  Belum ada superuser. Buka http://localhost:8090/_/ untuk membuatnya.
 ```
 
 Tidak bisa memakai `kancil dev` (platform tidak didukung, tanpa internet, atau berjalan sebagai

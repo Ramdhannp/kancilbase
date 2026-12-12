@@ -33,8 +33,7 @@ func TestPrintStartup(t *testing.T) {
 		"KancilBase v0.1.0 berjalan (mode dev)",
 		"Admin UI   http://localhost:8090/_/",
 		"REST API   http://localhost:8090/api/",
-		"Belum ada superuser",
-		"kancil superuser create",
+		"Belum ada superuser. Buka http://localhost:8090/_/ untuk membuatnya.",
 		"2 tertunda: kancil migrate up",
 		"3 file, dimuat ulang otomatis",
 		"Postgres   lokal, data di ./kb_data",
@@ -56,6 +55,46 @@ func TestPrintStartup(t *testing.T) {
 	}
 	if strings.Contains(out, "superuser") || strings.Contains(out, "Postgres ") || !strings.Contains(out, "tidak aktif") || !strings.Contains(out, "semua sudah dijalankan") {
 		t.Errorf("production:\n%s", out)
+	}
+}
+
+// Pada `kancil dev` (Postgres tertanam) DSN tidak dicetak, padahal `kancil superuser create`
+// butuh DATABASE_URL: banner tidak boleh menyarankan perintah yang tidak bisa langsung dijalankan.
+func TestPrintStartupSuperuserHint(t *testing.T) {
+	render := func(si startupInfo) string {
+		var b strings.Builder
+		si.Version, si.BaseURL, si.Pending = "v1", "http://localhost:8090", 0
+		printStartup(&b, si)
+		return b.String()
+	}
+	const local = "lokal, data di ./kb_data"
+	for name, si := range map[string]startupInfo{
+		"dev":              {Env: "dev", NeedsSetup: true, Postgres: local},
+		"dev dengan token": {Env: "dev", NeedsSetup: true, SetupToken: true, Postgres: local},
+	} {
+		out := render(si)
+		if !strings.Contains(out, "Belum ada superuser. Buka http://localhost:8090/_/") {
+			t.Errorf("%s: tanpa petunjuk admin UI:\n%s", name, out)
+		}
+		if strings.Contains(out, "kancil superuser create") || strings.Contains(out, "DATABASE_URL") || strings.Contains(out, "postgres://") {
+			t.Errorf("%s: saran CLI/DSN tak semestinya muncul:\n%s", name, out)
+		}
+	}
+	if out := render(startupInfo{Env: "dev", NeedsSetup: true, SetupToken: true, Postgres: local}); !strings.Contains(out, EnvSetupToken) {
+		t.Errorf("token setup harus tetap disebut:\n%s", out)
+	}
+	// DATABASE_URL sendiri (serve, atau dev dengan DATABASE_URL): CLI tetap berlaku.
+	for name, si := range map[string]startupInfo{
+		"serve":       {Env: "dev", NeedsSetup: true},
+		"serve+token": {Env: "production", NeedsSetup: true, SetupToken: true},
+	} {
+		if out := render(si); !strings.Contains(out, "kancil superuser create --email") {
+			t.Errorf("%s: tanpa saran CLI:\n%s", name, out)
+		}
+	}
+	// Sudah ada superuser: tidak ada petunjuk sama sekali.
+	if out := render(startupInfo{Env: "dev", Postgres: local}); strings.Contains(out, "superuser") {
+		t.Errorf("superuser sudah ada:\n%s", out)
 	}
 }
 

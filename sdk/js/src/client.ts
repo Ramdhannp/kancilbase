@@ -1,6 +1,7 @@
 import { MemoryAuthStore, type AuthState, type AuthStore } from "./authStore.js";
 import { RecordService } from "./collection.js";
 import { filter, type FilterParams } from "./filter.js";
+import { RealtimeService, type RealtimeOptions } from "./realtime.js";
 import { errorFromResponse, KancilError } from "./errors.js";
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -17,6 +18,8 @@ export interface KancilBaseOptions {
   headers?: Record<string, string>;
   /** Batas waktu per permintaan (ms); 0 = tanpa batas. */
   timeout?: number;
+  /** Pengaturan realtime (transport SSE). */
+  realtime?: RealtimeOptions;
   /** Refresh token lebih awal sekian detik sebelum access token kedaluwarsa (bawaan 30). */
   refreshSkew?: number;
 }
@@ -73,6 +76,8 @@ export class KancilBase {
   private readonly defaultTimeout: number;
   private readonly refreshSkewMs: number;
   private refreshing: Promise<AuthState> | null = null;
+  /** Langganan realtime (SSE). */
+  readonly realtime: RealtimeService;
 
   /**
    * @param baseUrl alamat server, mis. `https://api.contoh.id`. Kosong = relatif ke origin halaman (SPA yang disajikan server yang sama).
@@ -85,6 +90,15 @@ export class KancilBase {
     this.defaultHeaders = options.headers ?? {};
     this.defaultTimeout = options.timeout ?? 0;
     this.refreshSkewMs = (options.refreshSkew ?? 30) * 1000;
+    this.realtime = new RealtimeService(this, options.realtime);
+  }
+
+  /** Sesi saat ini dengan access token yang masih berlaku (di-refresh dulu bila hampir kedaluwarsa); `null` bila belum login. */
+  async freshAuth(): Promise<AuthState | null> {
+    const state = this.authStore.get();
+    if (!state || !this.expiresSoon(state)) return state;
+    // Gagal sementara (mis. jaringan) tidak menghalangi: pakai token yang ada.
+    return this.refresh(state.token).catch(() => this.authStore.get());
   }
 
   /** Layanan per collection: auth (dan record CRUD). */
@@ -165,11 +179,7 @@ export class KancilBase {
    */
   async sendRaw(path: string, o: SendOptions = {}): Promise<Response> {
     const useAuth = o.auth !== false && !o.headers?.Authorization;
-    let state = useAuth ? this.authStore.get() : null;
-    if (state && this.expiresSoon(state)) {
-      // Gagal sementara (mis. jaringan) tidak menghalangi: coba saja dengan token yang ada.
-      state = await this.refresh(state.token).catch(() => this.authStore.get());
-    }
+    const state = useAuth ? await this.freshAuth() : null;
     try {
       return await this.attempt(path, o, state?.token);
     } catch (e) {
@@ -206,6 +216,7 @@ export class KancilBase {
     const init: RequestInit & { duplex?: "half" } = { method: o.method ?? "GET", headers, body, signal: ctl.signal };
     if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) init.duplex = "half"; // wajib di Node/undici untuk badan stream
     try {
+      if (ctl.signal.aborted) throw new DOMException("aborted", "AbortError"); // sudah dibatalkan sebelum sempat dikirim
       const res = await this.fetchImpl(this.url(path, o.query), init);
       if (!res.ok) throw await errorFromResponse(res);
       return res;

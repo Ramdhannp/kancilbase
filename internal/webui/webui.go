@@ -165,6 +165,11 @@ func Handler() http.Handler { return handler(dist()) }
 func handler(fsys fs.FS) http.Handler {
 	st := &store{fsys: fsys}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Admin UI tidak boleh dibingkai situs lain (clickjacking pada aksi superuser). Hanya
+		// frame-ancestors: CSP penuh bergantung pada bundel dan dipasang di proxy (lihat
+		// site/production/security.md).
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "Method tidak diizinkan.", http.StatusMethodNotAllowed)

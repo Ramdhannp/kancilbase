@@ -11,9 +11,9 @@ that configuration cannot remove.
 - [ ] **TLS terminates at the reverse proxy.** KancilBase only speaks HTTP; put a proxy with a valid
   certificate in front, redirect HTTP to HTTPS, and enable HSTS on the proxy.
 - [ ] **Extra security headers are set on the proxy.** KancilBase sends `X-Content-Type-Options:
-  nosniff` and `Referrer-Policy: no-referrer` on API responses, and a CSP `sandbox` for files. HSTS,
-  a CSP for the admin UI, and `X-Frame-Options` are not sent by the server; add them on the proxy
-  and test your admin UI.
+  nosniff` and `Referrer-Policy: no-referrer` on API responses, a CSP `sandbox` for files, and
+  `X-Frame-Options: DENY` plus `frame-ancestors 'none'` on the admin UI. HSTS and a full CSP for the
+  admin UI are not sent by the server; add them on the proxy and test your admin UI.
 - [ ] **`KANCIL_TRUSTED_PROXIES`** lists only the CIDRs of proxies/load balancers that are really on
   the path, and the proxy **overwrites** `X-Forwarded-For` ([Reverse proxy](/production/proxy)).
   Without it every client looks like one address and every rate limiter is wrong.
@@ -76,6 +76,7 @@ that configuration cannot remove.
 ## Trade-offs you should know about
 
 Some limits are known design decisions, not configuration mistakes.
+The full pre-release review is in [`docs/security-audit-v0.5.md`](https://github.com/Ramdhannp/kancilbase/blob/develop/docs/security-audit-v0.5.md).
 
 - **Refresh tokens are kept in `localStorage`.** The admin UI keeps the superuser's refresh token in
   `localStorage`, and the JS SDK's `LocalStorageAuthStore` does the same for app users. A script that

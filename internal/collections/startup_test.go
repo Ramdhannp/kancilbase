@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -193,5 +194,45 @@ func TestStartupCheckWarnsWhenProductionSchemaUnlocked(t *testing.T) {
 	dev := &collections.Service{Pool: pool, Env: collections.EnvDev, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
 	if rep := dev.StartupCheck(ctx, nil, collections.StartupOptions{}); rep.SchemaUnlocked || len(rep.Warnings) != 0 {
 		t.Errorf("dev: %+v", rep)
+	}
+}
+
+// Peringatan startup hanya boleh menyebut subperintah `kancil migrate` yang benar-benar ada di CLI
+// (lihat switch di internal/cli/migrate.go: up, down, status, snapshot). Sebelumnya peringatan
+// menyarankan `kancil migrate preview` yang tidak ada (#257).
+func TestStartupPendingWarningOnlyMentionsExistingMigrateSubcommands(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewDB(t)
+	if _, err := migrate.Up(ctx, pool, migrate.System()); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	svc := &collections.Service{Pool: pool, Env: collections.EnvProduction, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+
+	rep := svc.StartupCheck(ctx, []migrate.Migration{{Name: "0001_later.sql", SQL: "SELECT 1;"}}, collections.StartupOptions{})
+	if len(rep.Pending) != 1 || len(rep.Warnings) == 0 {
+		t.Fatalf("harus ada peringatan file tertunda: %+v", rep)
+	}
+
+	// Subperintah `kancil migrate` yang dikenal CLI; perbarui bersama internal/cli/migrate.go.
+	known := map[string]bool{"up": true, "down": true, "status": true, "snapshot": true}
+	mention := regexp.MustCompile("`kancil\\s+migrate(?:\\s+([a-z][a-z-]*))?")
+
+	mentioned := map[string]bool{}
+	texts := append([]string{logs.String()}, rep.Warnings...)
+	for _, text := range texts {
+		for _, m := range mention.FindAllStringSubmatch(text, -1) {
+			if m[1] == "" {
+				t.Errorf("peringatan menyebut `kancil migrate` tanpa subperintah: %q", text)
+				continue
+			}
+			mentioned[m[1]] = true
+			if !known[m[1]] {
+				t.Errorf("peringatan menyarankan `kancil migrate %s` yang tidak ada di CLI: %q", m[1], text)
+			}
+		}
+	}
+	if !mentioned["up"] || !mentioned["status"] {
+		t.Errorf("peringatan harus menyebut `kancil migrate up` dan `kancil migrate status`, dapat %v", mentioned)
 	}
 }

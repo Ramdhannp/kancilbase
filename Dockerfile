@@ -36,7 +36,7 @@ RUN apk add --no-cache ca-certificates tzdata \
  && mkdir -p /app/migrations /app/kb_hooks && chown -R kancil:kancil /app
 COPY --from=build /out/kancil /usr/local/bin/kancil
 WORKDIR /app
-# Image proyek menambahkan migrasinya sendiri (lihat docs/docker.md):
+# Image proyek menambahkan migrasinya sendiri (lihat site/id/production/docker.md):
 #   FROM kancilbase
 #   COPY --chown=kancil:kancil migrations/ /app/migrations/
 USER kancil

@@ -1,4 +1,4 @@
-// Package slugartikel adalah plugin contoh untuk panduan docs/plugin-authoring.md. Ia sengaja
+// Package slugartikel adalah plugin contoh untuk panduan site/id/reference/plugin-authoring.md. Ia sengaja
 // kecil dan tidak memakai tabel sendiri, tetapi memperlihatkan semua bagian plugin: manifest,
 // hook before*, endpoint, job terjadwal, dan pengaturan. Tidak dimuat oleh `serve`
 // (lihat builtinPlugins()); dipakai sebagai bahan belajar dan dikunci oleh tesnya.

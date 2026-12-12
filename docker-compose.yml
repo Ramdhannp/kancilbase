@@ -1,6 +1,6 @@
 # KancilBase + Postgres untuk development lokal: `docker compose up`, lalu buka
 # http://localhost:8090. Production: pakai image yang sama dengan DATABASE_URL eksternal dan
-# KANCIL_ENV=production (lihat docs/docker.md).
+# KANCIL_ENV=production (lihat site/id/production/docker.md).
 services:
   db:
     image: postgres:16-alpine

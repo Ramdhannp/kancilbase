@@ -20,3 +20,8 @@
 
 # Hasil benchmark lokal (make -C bench)
 /bench/out/
+
+# Situs dokumentasi (VitePress)
+/site/node_modules/
+/site/.vitepress/cache/
+/site/.vitepress/dist/

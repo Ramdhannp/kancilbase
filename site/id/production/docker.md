@@ -92,4 +92,4 @@ docker build -t kancilbase --build-arg VERSION=v0.1.0 .
 Tiga tahap: build admin UI (Node 22), binary Go statis (`CGO_ENABLED=0`), lalu runtime Alpine
 dengan sertifikat CA dan healthcheck ke `/api/health` (liveness). Untuk orkestrator, `GET /api/health?ready=1`
 adalah readiness (database, migrasi, realtime) dan `GET /api/metrics` adalah metrik Prometheus yang aktif
-hanya bila `KANCIL_METRICS_TOKEN` diisi; lihat `docs/observability.md`.
+hanya bila `KANCIL_METRICS_TOKEN` diisi; lihat [observability.md](https://github.com/Ramdhannp/kancilbase/blob/develop/docs/observability.md).

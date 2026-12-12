@@ -72,7 +72,7 @@ function reportUncaught(e: unknown): void {
 }
 
 /**
- * Realtime lewat SSE (`GET /api/realtime`, docs/realtime-sse.md). Satu koneksi melayani semua topik
+ * Realtime lewat SSE (`GET /api/realtime`, site/id/reference/realtime-sse.md). Satu koneksi melayani semua topik
  * (`<collection>` atau `<collection>/<id>`); koneksi dibuka ulang saat daftar topik berubah.
  */
 export class RealtimeService {

@@ -510,7 +510,7 @@ func devPostgresError(err error) error {
 	const alt = "isi DATABASE_URL dengan Postgres 14+ yang sudah ada, atau jalankan \"docker compose up\""
 	switch {
 	case errors.Is(err, devpg.ErrUnsupported):
-		return fmt.Errorf("%v; %s (lihat docs/docker.md)", err, alt)
+		return fmt.Errorf("%v; %s (lihat site/id/production/docker.md)", err, alt)
 	case errors.Is(err, devpg.ErrRoot):
 		return fmt.Errorf("%v: jalankan kancil dev sebagai user biasa, atau %s", err, alt)
 	case errors.Is(err, devpg.ErrDataDir), errors.Is(err, devpg.ErrInUse):

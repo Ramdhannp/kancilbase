@@ -15,7 +15,7 @@ Latency diukur dari sesaat sebelum POST dikirim sampai klien selesai membaca eve
 dan klien satu proses, jadi jamnya sama.
 
 Batas koneksi anonim dinaikkan untuk uji dari satu mesin (`KANCIL_REALTIME_ANON_MAX=5000`,
-`KANCIL_REALTIME_ANON_PER_IP=5000`; bawaan 1.000 total dan 20 per alamat, lihat `docs/realtime-sse.md`).
+`KANCIL_REALTIME_ANON_PER_IP=5000`; bawaan 1.000 total dan 20 per alamat, lihat `site/id/reference/realtime-sse.md`).
 
 ## Menjalankan
 

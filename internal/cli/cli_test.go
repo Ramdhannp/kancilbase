@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,15 +29,39 @@ func run(t *testing.T, env map[string]string, stdin string, args ...string) resu
 	return runCtx(t, context.Background(), env, stdin, args...)
 }
 
-func runCtx(t *testing.T, ctx context.Context, env map[string]string, stdin string, args ...string) result {
+// lockedBuffer bytes.Buffer yang aman dibaca saat App masih menulis (tes yang menunggu banner startup).
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func newApp(t *testing.T, env map[string]string, stdin string) (*cli.App, *lockedBuffer, *lockedBuffer) {
 	t.Helper()
-	var out, errb bytes.Buffer
+	var out, errb lockedBuffer
 	wd := env["_WD"]
 	if wd == "" {
 		wd = t.TempDir()
 	}
 	app := &cli.App{Stdout: &out, Stderr: &errb, Stdin: strings.NewReader(stdin), WorkDir: wd,
 		Getenv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }}
+	return app, &out, &errb
+}
+
+func runCtx(t *testing.T, ctx context.Context, env map[string]string, stdin string, args ...string) result {
+	t.Helper()
+	app, out, errb := newApp(t, env, stdin)
 	code := app.Run(ctx, args)
 	return result{code, out.String(), errb.String()}
 }
@@ -486,27 +511,60 @@ func TestServeRealtimeMaxTopics(t *testing.T) {
 	}
 }
 
-// serveOnce menjalankan `kancil serve` dan menunggu sehat, lalu menghentikannya dan
-// mengembalikan hasilnya (stderr berisi log startup).
+// serveReadyTimeout batas menunggu serveOnce sampai server siap. Hanya terpakai bila ada yang salah: startup
+// normal selesai dalam ratusan milidetik, tetapi di CI (-race, Postgres yang sedang sibuk membuat database
+// tes lain) migrasi sistem pernah memakan lebih dari 5 detik.
+const serveReadyTimeout = 60 * time.Second
+
+// serveOnce menjalankan `kancil serve`, menunggu sampai siap, lalu menghentikannya dan mengembalikan hasilnya
+// (stderr berisi log startup).
+//
+// Siap = banner startup tercetak (hanya setelah migrasi sistem selesai dan listener milik proses ini terbuka)
+// DAN /api/health menjawab. Menunggu banner, bukan hanya polling HTTP, menjamin ctx tidak dibatalkan di tengah
+// migrasi sistem ("kancil serve: migrasi sistem gagal: … context canceled") dan jawaban health bukan dari
+// server lain yang kebetulan memakai port bekas freeAddr. Bila serve berhenti lebih dulu, kegagalan aslinya
+// langsung dilaporkan, tanpa menunggu habis waktu.
 func serveOnce(t *testing.T, env map[string]string, extra ...string) result {
 	t.Helper()
 	addr := freeAddr(t)
+	app, out, errb := newApp(t, env, "")
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan result, 1)
-	go func() { done <- runCtx(t, ctx, env, "", append([]string{"serve", "--http", addr}, extra...)...) }()
+	defer cancel()
+	done := make(chan int, 1)
+	args := append([]string{"serve", "--http", addr}, extra...)
+	go func() { done <- app.Run(ctx, args) }()
+	finish := func() result {
+		cancel()
+		code := <-done
+		return result{code, out.String(), errb.String()}
+	}
+
+	timeout := time.After(serveReadyTimeout)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for !strings.Contains(out.String(), "/api/health") {
+		select {
+		case code := <-done:
+			t.Fatalf("serve berhenti sebelum siap: %+v", result{code, out.String(), errb.String()})
+		case <-timeout:
+			t.Fatalf("serve belum siap dalam %s: %+v", serveReadyTimeout, finish())
+		case <-tick.C:
+		}
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
 	var err error
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 20; i++ {
 		var resp *http.Response
-		if resp, err = http.Get("http://" + addr + "/api/health"); err == nil {
+		if resp, err = client.Get("http://" + addr + "/api/health"); err == nil {
 			resp.Body.Close()
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	cancel()
-	r := <-done
+	r := finish()
 	if err != nil {
-		t.Fatalf("server tidak menyala: %v %+v", err, r)
+		t.Fatalf("server tidak menjawab /api/health: %v %+v", err, r)
 	}
 	return r
 }

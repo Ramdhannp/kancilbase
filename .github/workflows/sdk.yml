@@ -1,0 +1,79 @@
+name: SDK
+
+on:
+  push:
+    branches: [develop, main]
+    paths: ["sdk/**", ".github/workflows/sdk.yml"]
+  pull_request:
+    branches: [develop, main]
+    paths: ["sdk/**", ".github/workflows/sdk.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  js:
+    name: Typecheck, lint, tes, build, ukuran, paket
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sdk/js
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # alat build/tes (vitest, tsup, eslint) butuh Node 22
+          cache: npm
+          cache-dependency-path: sdk/js/package-lock.json
+
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Tes unit (vitest)
+        run: npm test
+
+      - name: Build (ESM + CJS + d.ts)
+        run: npm run build
+
+      - name: Anggaran ukuran (< 15 KB gzip)
+        run: npm run check:size
+
+      - name: Paket bisa di-import dari ESM dan CJS
+        run: npm run check:pack
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-js-dist
+          path: sdk/js/dist
+          retention-days: 3
+
+  node18:
+    # Paket harus jalan di Node 18 (engines >=18): impor dist hasil build dan lakukan permintaan nyata.
+    name: Smoke runtime Node 18
+    needs: js
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-js-dist
+          path: sdk/js/dist
+      - name: Smoke ESM + CJS
+        working-directory: sdk/js
+        run: node scripts/smoke.mjs

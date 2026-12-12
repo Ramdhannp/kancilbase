@@ -1,0 +1,93 @@
+name: Quickstart
+
+# Uji quickstart di mesin bersih (P3-G4, PRD V01-20): scripts/quickstart-smoke.sh membangun binary,
+# menjalankan `kancil dev` (Postgres tertanam, HOME kosong sehingga unduhan pertama terjadi dan dicatat
+# terpisah), lalu menjalankan langkah 1–4 site/guide/quickstart.md lewat Playwright di admin UI.
+# Gagal bila total (di luar unduhan Postgres pertama) ≥ 300 detik. Rincian waktu ada di $GITHUB_STEP_SUMMARY.
+#
+# Manual (workflow_dispatch) bisa menguji artefak rilis: isi binary_url, atau version (pola URL bawaan
+# mengikuti nama arsip GoReleaser; periksa setelah #190 rilis).
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "scripts/quickstart-smoke.sh"
+      - "site/guide/quickstart.md"
+      - "site/id/guide/quickstart.md"
+      - "ui/**"
+      - "internal/**"
+      - "cmd/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/quickstart.yml"
+  push:
+    branches: [develop, main]
+    paths:
+      - "scripts/quickstart-smoke.sh"
+      - "site/guide/quickstart.md"
+      - "site/id/guide/quickstart.md"
+      - "ui/**"
+      - "internal/**"
+      - "cmd/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/quickstart.yml"
+  workflow_dispatch:
+    inputs:
+      binary_url:
+        description: "URL artefak rilis (.tar.gz/.zip/binary). Kosong = build lokal."
+        required: false
+        default: ""
+      version:
+        description: "Versi rilis (mis. v0.5.0), dipakai bila binary_url kosong. Kosong = build lokal."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quickstart-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quickstart:
+    name: Quickstart mesin bersih (< 5 menit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Alat uji, bukan bagian quickstart: tidak dihitung ke anggaran waktu.
+      - name: Chromium untuk Playwright
+        working-directory: ui
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Uji quickstart
+        env:
+          QUICKSTART_BINARY_URL: ${{ inputs.binary_url }}
+          QUICKSTART_VERSION: ${{ inputs.version }}
+          QUICKSTART_BUDGET_SECONDS: "300"
+        run: scripts/quickstart-smoke.sh
+
+      - name: Unggah hasil tes bila gagal
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickstart-test-results
+          path: ui/test-results
+          retention-days: 7
+          if-no-files-found: ignore

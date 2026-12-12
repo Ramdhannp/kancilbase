@@ -45,3 +45,14 @@ terbanyak dipakai membaca dan mengetik.
 ## Temuan terbuka
 
 - `docker compose up` perlu diuji di mesin dengan Docker (build image tiga tahap + compose).
+
+## Pembaruan (P3-G4)
+
+- Temuan terbuka pertama di atas (admin UI memakai data tiruan) sudah tidak berlaku: lapisan data
+  UI tersambung ke `/api/admin/*` dan `/api/collections/*` (P3-C1 sampai P3-C18), dan bundle diperiksa
+  bebas data tiruan di CI.
+- Langkah 1–4 panduan kini diuji lewat admin UI tertanam oleh `scripts/quickstart-smoke.sh`
+  (job CI `Quickstart`, anggaran total < 5 menit di luar unduhan Postgres pertama). Panduan
+  EN dan ID memuat jalur admin UI di samping contoh curl.
+- Uji dengan 3 developer baru: formulir di [`quickstart-trial.md`](quickstart-trial.md), diisi maintainer.
+- Yang masih terbuka: `docker compose up` (Jalur A) belum diuji di CI oleh skrip ini; itu tugas P3-G2.

@@ -1,6 +1,7 @@
 import type { AuthState } from "./authStore.js";
 import type { KancilBase } from "./client.js";
 import { KancilError } from "./errors.js";
+import type { RealtimeEvent, SubscribeOptions, Unsubscribe } from "./realtime.js";
 
 /** Respons `auth-methods` (internal/api/oauth.go). Client ID/secret tidak pernah dikirim server. */
 export interface AuthMethods {
@@ -145,6 +146,16 @@ export class RecordService<T = Record<string, unknown>> {
   /** Hapus record (204). Record yang masih dirujuk record lain → 409. */
   async delete(id: string, o: { signal?: AbortSignal } = {}): Promise<void> {
     await this.client.send(this.recordPath(id), { method: "DELETE", signal: o.signal });
+  }
+
+  // ---- realtime -------------------------------------------------------------------------------
+
+  /**
+   * Langganan perubahan collection ini: `subscribe("*", cb)` untuk semua record, atau `subscribe(id, cb)` untuk satu record.
+   * Mengembalikan fungsi berhenti. Lihat `pb.realtime` untuk status dan opsi (`onError`, `onReset`).
+   */
+  subscribe(topic: string, cb: (e: RealtimeEvent<T>) => void, o?: SubscribeOptions): Unsubscribe {
+    return this.client.realtime.subscribe<T>(topic === "*" ? this.name : `${this.name}/${topic}`, cb, o);
   }
 
   private recordPath(id: string): string {

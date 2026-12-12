@@ -2,7 +2,7 @@
 
 SDK JavaScript/TypeScript untuk [KancilBase](https://github.com/Ramdhannp/kancilbase) (Go + PostgreSQL BaaS). Berjalan di peramban dan Node 18+, tanpa dependensi runtime.
 
-> Status: pra-rilis. Transport, error baku, auth, dan records sudah ada; realtime dan berkas menyusul (Plan 3 Fase E).
+> Status: pra-rilis. Transport, error baku, auth, records, dan realtime sudah ada; berkas menyusul (Plan 3 Fase E).
 
 ```ts
 import { KancilBase, LocalStorageAuthStore } from "kancilbase";
@@ -58,6 +58,30 @@ await posts.delete(made.id);
 **Jangan menggabung input pengguna ke filter dengan string biasa.** `pb.filter()` mengganti `{:nama}` dengan literal yang di-escape sesuai grammar server (`'…'`, `\` dan `\'`); nilai bisa string, angka, boolean, `null`, atau `Date`, tipe lain ditolak (`TypeError`). Penggantian satu lintasan, jadi nilai yang berisi `{:lain}` tetap literal. Jangan taruh placeholder di dalam tanda kutip.
 
 Galat: `400` memuat `fieldErrors` / `fieldDetails` (mis. `data.filter = { code: "invalid_filter", message, pos }`), `401/403/404` tersedia sebagai `isUnauthorized/isForbidden/isNotFound`.
+
+## Realtime
+
+```ts
+const off = pb.collection("posts").subscribe("*", (e) => {
+  console.log(e.action, e.record.id, e.replay ? "(dikirim ulang)" : "");
+}, {
+  onReset: () => reloadPosts(),            // event lama sudah dibersihkan server: muat ulang datamu
+  onError: (err) => console.error(err),    // 401/403/404/400 atau sesi dicabut: tidak disambung ulang otomatis
+});
+pb.collection("posts").subscribe("RECORD_ID", (e) => { /* satu record */ });
+pb.realtime.subscribe("comments", (e) => { /* topik mentah: "collection" atau "collection/<id>" */ });
+
+pb.realtime.onStatus((status) => console.log(status)); // idle | connecting | connected | reconnecting | error
+off(); // berhenti; langganan terakhir dilepas = koneksi ditutup
+```
+
+Satu koneksi SSE (`GET /api/realtime?topics=…`) melayani semua topik; beberapa `subscribe` dalam satu tick berbagi satu koneksi, dan koneksi dibuka ulang saat daftar topik berubah.
+
+- **Transport.** Peramban memakai `EventSource` (token dan `lastEventId` lewat query); Node, Deno, Bun memakai fetch stream (header `Authorization` dan `Last-Event-ID`, tanpa dependensi). Atur dengan `new KancilBase(url, { realtime: { transport: "fetch" | "eventsource", EventSource } })`.
+- **Sambung ulang.** Backoff eksponensial dengan jitter (dasar = `retry:` dari server, maksimum 30 dtk, `Retry-After` dihormati) dan `Last-Event-ID` otomatis, jadi event yang terlewat dikirim ulang (`e.replay === true`). Langganan yang baru dibuat tidak menerima event lama dari replay. Server mengakhiri stream saat access token habis (`token_expired`): SDK me-refresh token lalu menyambung lagi dari id terakhir. Login/logout/ganti akun juga menyambung ulang (hak akses berubah).
+- **`reset`.** Bila server tak bisa memutar ulang semua event yang terlewat, `onReset` dipanggil; muat ulang datamu dengan REST. Aplikasi yang tidak boleh melewatkan satu event pun sebaiknya memuat ulang datanya setelah tiap sambung ulang (lihat `docs/realtime-sse.md`).
+- **Galat fatal** (400 `realtime_topic_limit`, 401, 403 `realtime_hidden_rule`, 404, sesi dicabut) tidak disambung ulang: `onError` dipanggil dan status menjadi `error` sampai ada langganan baru, login/logout, atau `pb.realtime.reconnect()`. 429 dan 5xx dicoba lagi.
+- Record yang dihapus: setelah event `delete`, langganan record itu dilepas (sama seperti server).
 
 ## Error
 

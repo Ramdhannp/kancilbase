@@ -20,8 +20,10 @@ sebagai satu-satunya dependensi. Tidak ada layanan tambahan yang harus dijalanka
 > tiruan, bukan halaman setup, dan perubahan dari UI tidak sampai ke database. Kelola collection,
 > rule, dan record lewat REST API (dan CLI `kancil`) sampai Fase C plan 3 menyambungkan UI.
 
-<!-- TODO(P3-F5): pasang GIF demo di sini setelah examples/notes tersedia. -->
-<p align="center"><em>GIF demo menyusul.</em></p>
+<p align="center">
+  <img src="docs/assets/notes-demo.gif" alt="Demo: kancil dev dengan migrasi contoh, lalu aplikasi catatan (daftar, catatan milik sendiri, lampiran berkas, realtime antartab)" width="720">
+  <br><em>Dari <code>kancil dev</code> sampai aplikasi berjalan: <a href="examples/notes">examples/notes</a> (SDK, rule pemilik, realtime, lampiran).</em>
+</p>
 
 ## Fitur
 

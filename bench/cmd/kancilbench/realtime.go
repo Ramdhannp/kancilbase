@@ -42,6 +42,8 @@ type rtConfig struct {
 	writeConc   int
 	writeRounds int
 	noOutbox    string
+	sweep       string
+	sweepDur    time.Duration
 }
 
 func registerRealtimeFlags(c *config) {
@@ -52,6 +54,8 @@ func registerRealtimeFlags(c *config) {
 	flag.DurationVar(&c.rt.writeDur, "rt-write-duration", 20*time.Second, "lama tiap fase throughput write")
 	flag.IntVar(&c.rt.writeConc, "rt-write-concurrency", 16, "penulis bersamaan pada throughput write")
 	flag.IntVar(&c.rt.writeRounds, "rt-write-rounds", 3, "putaran fase write (varian bergantian, median dilaporkan)")
+	flag.StringVar(&c.rt.sweep, "rt-sweep", "100,200,400", "laju event/detik tambahan (dipisah koma) untuk mencari batas fan-out dengan semua subscriber; kosong = lewati")
+	flag.DurationVar(&c.rt.sweepDur, "rt-sweep-duration", 15*time.Second, "lama tiap langkah sapuan laju")
 	flag.StringVar(&c.rt.noOutbox, "binary-noutbox", "", "binary kancil dengan emit() dimatikan (bench/realtime/noutbox.patch) untuk mengukur overhead outbox")
 }
 
@@ -64,9 +68,9 @@ type WriteVariant struct {
 	P50      float64 `json:"p50Ms"`
 	P95      float64 `json:"p95Ms"`
 	// Hanya varian dengan subscriber.
-	Delivered     int64 `json:"delivered,omitempty"`
-	ExpectedDeliv int64 `json:"expectedDeliveries,omitempty"`
-	SlowDisconn   int   `json:"slowDisconnects,omitempty"`
+	Delivered     int64   `json:"delivered,omitempty"`
+	ExpectedDeliv int64   `json:"expectedDeliveries,omitempty"`
+	SlowDisconn   int     `json:"slowDisconnects,omitempty"`
 	RSSMB         float64 `json:"serverRSSMB"`
 }
 
@@ -77,36 +81,36 @@ type WriteSummary struct {
 }
 
 type LoadResult struct {
-	Subscribers        int     `json:"subscribers"`
-	Connected          int     `json:"connected"`
-	ConnectFailed      int     `json:"connectFailed"`
-	ConnectSeconds     float64 `json:"connectSeconds"`
-	TargetRate         int     `json:"targetEventsPerSec"`
-	DurationSec        float64 `json:"durationSeconds"`
-	Published          int64   `json:"published"`
-	PublishErrors      int64   `json:"publishErrors"`
-	AchievedRate       float64 `json:"achievedEventsPerSec"`
-	PublishP50         float64 `json:"publishP50Ms"`
-	PublishP95         float64 `json:"publishP95Ms"`
-	ExpectedDeliveries int64   `json:"expectedDeliveries"`
-	Received           int64   `json:"received"`
-	Missing            int64   `json:"missing"`
-	Duplicates         int64   `json:"duplicates"`
-	ClientsWithLoss    int     `json:"clientsWithLoss"`
-	Disconnects        int     `json:"unexpectedDisconnects"`
+	Subscribers        int            `json:"subscribers"`
+	Connected          int            `json:"connected"`
+	ConnectFailed      int            `json:"connectFailed"`
+	ConnectSeconds     float64        `json:"connectSeconds"`
+	TargetRate         int            `json:"targetEventsPerSec"`
+	DurationSec        float64        `json:"durationSeconds"`
+	Published          int64          `json:"published"`
+	PublishErrors      int64          `json:"publishErrors"`
+	AchievedRate       float64        `json:"achievedEventsPerSec"`
+	PublishP50         float64        `json:"publishP50Ms"`
+	PublishP95         float64        `json:"publishP95Ms"`
+	ExpectedDeliveries int64          `json:"expectedDeliveries"`
+	Received           int64          `json:"received"`
+	Missing            int64          `json:"missing"`
+	Duplicates         int64          `json:"duplicates"`
+	ClientsWithLoss    int            `json:"clientsWithLoss"`
+	Disconnects        int            `json:"unexpectedDisconnects"`
 	DisconnectReasons  map[string]int `json:"disconnectReasons,omitempty"`
-	LatP50             float64 `json:"latencyP50Ms"`
-	LatP95             float64 `json:"latencyP95Ms"`
-	LatP99             float64 `json:"latencyP99Ms"`
-	LatMax             float64 `json:"latencyMaxMs"`
-	RSSBeforeMB        float64 `json:"serverRSSBeforeConnectMB"`
-	RSSConnectedMB     float64 `json:"serverRSSConnectedMB"`
-	RSSPeakMB          float64 `json:"serverRSSPeakMB"`
-	RSSEndMB           float64 `json:"serverRSSEndMB"`
-	HeapPeakMB         float64 `json:"serverHeapInusePeakMB"`
-	CPUAvgPct          float64 `json:"serverCPUAvgPercentOfOneCore"`
-	CPUPeakPct         float64 `json:"serverCPUPeakPercentOfOneCore"`
-	Samples            int     `json:"samples"`
+	LatP50             float64        `json:"latencyP50Ms"`
+	LatP95             float64        `json:"latencyP95Ms"`
+	LatP99             float64        `json:"latencyP99Ms"`
+	LatMax             float64        `json:"latencyMaxMs"`
+	RSSBeforeMB        float64        `json:"serverRSSBeforeConnectMB"`
+	RSSConnectedMB     float64        `json:"serverRSSConnectedMB"`
+	RSSPeakMB          float64        `json:"serverRSSPeakMB"`
+	RSSEndMB           float64        `json:"serverRSSEndMB"`
+	HeapPeakMB         float64        `json:"serverHeapInusePeakMB"`
+	CPUAvgPct          float64        `json:"serverCPUAvgPercentOfOneCore"`
+	CPUPeakPct         float64        `json:"serverCPUPeakPercentOfOneCore"`
+	Samples            int            `json:"samples"`
 }
 
 type RTResults struct {
@@ -115,9 +119,10 @@ type RTResults struct {
 	Writes    []WriteVariant `json:"writes,omitempty"`
 	Summary   []WriteSummary `json:"writeSummary,omitempty"`
 	// Overhead outbox = (tanpa outbox − dengan outbox) / tanpa outbox, dari median RPS. nil = tidak diukur.
-	OutboxOverheadPct *float64    `json:"outboxOverheadPercent,omitempty"`
-	SubscriberCostPct *float64    `json:"subscriberCostPercent,omitempty"`
-	Load              *LoadResult `json:"load,omitempty"`
+	OutboxOverheadPct *float64     `json:"outboxOverheadPercent,omitempty"`
+	SubscriberCostPct *float64     `json:"subscriberCostPercent,omitempty"`
+	Load              *LoadResult  `json:"load,omitempty"`
+	Sweep             []LoadResult `json:"sweep,omitempty"`
 }
 
 func runRealtime(c config) error {
@@ -135,7 +140,7 @@ func runRealtime(c config) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
+	defer func() { _ = os.RemoveAll(work) }() // folder sementara
 	noBin := ""
 	if c.rt.noOutbox != "" {
 		if noBin, err = filepath.Abs(c.rt.noOutbox); err != nil {
@@ -167,11 +172,24 @@ func runRealtime(c config) error {
 		}
 	}
 	if !skip["load"] {
-		lr, err := b.sustainedLoad(ctx)
+		lr, err := b.sustainedLoad(ctx, c.rt.rate, c.rt.duration, "load")
 		if err != nil {
 			return fmt.Errorf("load: %w", err)
 		}
 		res.Load = lr
+	}
+	if !skip["sweep"] && c.rt.sweep != "" {
+		for _, f := range strings.Split(c.rt.sweep, ",") {
+			rate, err := strconv.Atoi(strings.TrimSpace(f))
+			if err != nil || rate < 1 {
+				return fmt.Errorf("-rt-sweep %q tidak valid", f)
+			}
+			lr, err := b.sustainedLoad(ctx, rate, c.rt.sweepDur, "sweep")
+			if err != nil {
+				return fmt.Errorf("sweep %d/detik: %w", rate, err)
+			}
+			res.Sweep = append(res.Sweep, *lr)
+		}
 	}
 
 	js, _ := json.MarshalIndent(res, "", "  ")
@@ -361,7 +379,7 @@ func postJSON(cl *http.Client, url, tok, body string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, resp.Body) // kuras body supaya koneksi dipakai ulang
 	resp.Body.Close()
 	return resp.StatusCode, nil
 }
@@ -431,22 +449,22 @@ func (h *latHist) quantile(p float64) float64 {
 
 // rtRun himpunan klien SSE. parse=false: hanya menghitung event (tanpa decode JSON) untuk fase write.
 type rtRun struct {
-	s         *server
-	n         int
-	maxSeq    int
-	parse     bool
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	ready     sync.WaitGroup
-	connected atomic.Int64
-	failed    atomic.Int64
-	received  atomic.Int64
-	dups      atomic.Int64
+	s          *server
+	n          int
+	maxSeq     int
+	parse      bool
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	ready      sync.WaitGroup
+	connected  atomic.Int64
+	failed     atomic.Int64
+	received   atomic.Int64
+	dups       atomic.Int64
 	unexpected atomic.Int64
-	reasons   counter
-	hist      latHist
-	bits      [][]uint64
-	closing   atomic.Bool
+	reasons    counter
+	hist       latHist
+	bits       [][]uint64
+	closing    atomic.Bool
 }
 
 func newRTRun(s *server, n, maxSeq int, parse bool) *rtRun {
@@ -601,12 +619,13 @@ func (r *rtRun) missing(published int) (miss int64, clients int) {
 
 // ---- beban berkelanjutan ----
 
-func (b *bench) sustainedLoad(ctx context.Context) (*LoadResult, error) {
+func (b *bench) sustainedLoad(ctx context.Context, rate int, duration time.Duration, label string) (*LoadResult, error) {
 	if err := b.truncateRT(ctx); err != nil {
 		return nil, err
 	}
 	cfg := b.c.rt
-	s, err := b.startBin(ctx, b.bin, "production", "load", rtEnv()...)
+	cfg.rate, cfg.duration = rate, duration
+	s, err := b.startBin(ctx, b.bin, "production", label, rtEnv()...)
 	if err != nil {
 		return nil, err
 	}
@@ -793,6 +812,13 @@ func renderRealtime(r *RTResults, c config) string {
 		}
 		fmt.Fprintf(&b, "| RSS puncak vs target < %.0f MB | %.1f MB: %s |\n\n", targetRealtimeRSSMB, l.RSSPeakMB, st)
 	}
+	if len(r.Sweep) > 0 {
+		fmt.Fprintf(&b, "### Sapuan laju dengan %d subscriber (mencari batas fan-out; tiap langkah %.0f detik)\n\n| Event/detik (target → tercapai) | POST gagal | diterima / diharapkan | hilang | duplikat | putus | latency p50 / p95 / p99 | RSS puncak | CPU rata-rata |\n|---|---|---|---|---|---|---|---|---|\n", c.rt.subs, c.rt.sweepDur.Seconds())
+		for _, l := range r.Sweep {
+			fmt.Fprintf(&b, "| %d → %.0f | %d | %d / %d | %d | %d | %d %v | %.1f / %.1f / %.1f ms | %.1f MB | %.0f%% |\n", l.TargetRate, l.AchievedRate, l.PublishErrors, l.Received, l.ExpectedDeliveries, l.Missing, l.Duplicates, l.Disconnects, l.DisconnectReasons, l.LatP50, l.LatP95, l.LatP99, l.RSSPeakMB, l.CPUAvgPct)
+		}
+		b.WriteString("\n")
+	}
 	if len(r.Summary) > 0 {
 		fmt.Fprintf(&b, "### Throughput write (%d penulis bersamaan, %.0f detik per fase, %d putaran bergantian)\n\n| Varian | median req/detik | semua putaran |\n|---|---|---|\n", c.rt.writeConc, c.rt.writeDur.Seconds(), c.rt.writeRounds)
 		for _, s := range r.Summary {
@@ -811,7 +837,7 @@ func renderRealtime(r *RTResults, c config) string {
 			fmt.Fprintf(&b, "Overhead outbox (tanpa outbox → dengan outbox, tanpa subscriber): **%.1f%%** (%s).\n\n", *r.OutboxOverheadPct, v)
 		}
 		if r.SubscriberCostPct != nil {
-			fmt.Fprintf(&b, "Biaya subscriber (tanpa subscriber → %d subscriber): **%.1f%%** throughput write.\n\n", c.rt.subs, *r.SubscriberCostPct)
+			fmt.Fprintf(&b, "Biaya subscriber (tanpa subscriber → %d subscriber, penulis closed-loop): **%.1f%%** throughput write. Pada laju jenuh ini subscriber yang tertinggal diputus server (`slow`, lihat kolom terakhir tabel di bawah); angka ini menunjukkan batas fan-out, bukan laju kerja normal (lihat sapuan laju di atas).\n\n", c.rt.subs, *r.SubscriberCostPct)
 		}
 		fmt.Fprintf(&b, "| Varian | putaran | req/detik | p50 | p95 | error | RSS server | terkirim/diharapkan | putus `slow` |\n|---|---|---|---|---|---|---|---|---|\n")
 		for _, w := range r.Writes {

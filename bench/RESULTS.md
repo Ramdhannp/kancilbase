@@ -97,4 +97,33 @@ Belum diukur; diisi oleh P3-D2 (#175).
 
 ## Multi-instance (P3-D3)
 
-Belum diukur; diisi oleh P3-D3 (#176).
+Skenario: [`docs/multi-instance.md`](../docs/multi-instance.md); kode: `deploy/multi/` (compose: Postgres + MinIO + 2 instance +
+nginx; driver Go `deploy/multi/e2e`). Dijalankan di CI oleh workflow **Multi-instance** (nightly, manual, dan PR yang
+menyentuh `deploy/multi/**`).
+
+### Hasil CI
+
+Belum ada: workflow baru dan baru bisa dijalankan di GitHub Actions setelah PR P3-D3 dibuka. Tabel di bawah ditempel dari
+artefak `multi-instance` run CI pertama yang hijau (lihat PR P3-D3).
+
+### Run lokal tanpa Docker (2026-12-12)
+
+`deploy/multi/local.sh`: dua proses `kancil serve` (A, B; production) berbagi satu Postgres 16.15 dan folder proyek yang
+sama, 4 core. Tanpa nginx dan MinIO: skenario load balancer dan S3 dilewati; sisanya identik dengan CI. `migrate up`
+bersamaan dari dua proses: keduanya exit 0, `multi_probe` tercatat 1 kali, dijalankan oleh tepat 1 proses (proses lain
+melaporkan "Tidak ada migrasi baru").
+
+| Skenario | Hasil | Waktu | Catatan |
+|---|---|---|---|
+| Load balancer membagi trafik ke dua instance | dilewati | 0.0 s | dilewati (-skip) |
+| Login di A, refresh di B, logout di B mencabut sesi di A | lulus | 0.0 s | login A → refresh B (token berotasi) → pakai di A → logout B → A menolak (401) |
+| Rule, 404 dan 403 konsisten di A, B, dan LB | lulus | 0.0 s | 8 kasus identik di A, B, LB (status: 200,401,200,404,404,404,401,403) |
+| Realtime: tulis di A diterima subscriber di B (dan sebaliknya) | lulus | 0.0 s | A→B 2 ms; B→A 2 ms |
+| Berkas: unggah di A diambil di B (driver postgres, dan s3 bila diaktifkan) | lulus | 0.0 s | postgres: 300 KB A→B sha256 sama (69e26c43…); s3 dilewati (-s3 tidak diisi) |
+| OAuth2: state dibuat di A, callback di B, kode ditukar di A | lulus | 0.0 s | state dibuat di A, callback di B, kode ditukar di A; state tidak bisa dipakai ulang |
+| Rate limit login per instance (terdokumentasi, bukan global) | lulus | 0.2 s | A membatasi (429) pada percobaan ke-6; B tetap melayani (status 400): batas dihitung per instance |
+| Cron hooks: tiap jadwal dijalankan tepat sekali di dua instance | lulus | 108.1 s | 2 jadwal berurutan, masing-masing tepat 1 eksekusi; dieksekusi oleh 1 instance berbeda |
+
+Catatan: cron dijalankan tiap menit; skenario menunggu dua jadwal berbeda (±108 detik) dan memeriksa tabel penanda
+`mi_ticks`: tiap jadwal tepat satu baris. Rate limit login terbukti per instance (A membalas 429 setelah 5 percobaan
+gagal; B tetap melayani identitas yang sama), didokumentasikan di `docs/multi-instance.md`.

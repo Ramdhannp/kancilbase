@@ -101,10 +101,22 @@ Skenario: [`docs/multi-instance.md`](../docs/multi-instance.md); kode: `deploy/m
 nginx; driver Go `deploy/multi/e2e`). Dijalankan di CI oleh workflow **Multi-instance** (nightly, manual, dan PR yang
 menyentuh `deploy/multi/**`).
 
-### Hasil CI
+### Hasil CI (2026-12-12, run hijau pertama, job `2 instance + nginx + Postgres + S3`)
 
-Belum ada: workflow baru dan baru bisa dijalankan di GitHub Actions setelah PR P3-D3 dibuka. Tabel di bawah ditempel dari
-artefak `multi-instance` run CI pertama yang hijau (lihat PR P3-D3).
+Stack: nginx 1.27 round-robin → 2 instance KancilBase (production, `KANCIL_TRUSTED_PROXIES`) → Postgres 16 dan server S3
+(`adobe/s3mock`; image MinIO sudah tidak tersedia di Docker Hub maupun quay.io, lihat Deviations di PR P3-D3). `migrate up`
+bersamaan dari dua container: keduanya exit 0, `multi_probe` tercatat 1 kali, dijalankan oleh tepat 1 proses.
+
+| Skenario | Hasil | Waktu | Catatan |
+|---|---|---|---|
+| Load balancer membagi trafik ke dua instance | lulus | 0.0 s | 20 request terbagi ke 2 upstream (10 / 10) |
+| Login di A, refresh di B, logout di B mencabut sesi di A | lulus | 0.1 s | login A → refresh B (token berotasi) → pakai di A → logout B → A menolak (401) |
+| Rule, 404 dan 403 konsisten di A, B, dan LB | lulus | 0.0 s | 8 kasus identik di A, B, LB (status: 200,401,200,404,404,404,401,403) |
+| Realtime: tulis di A diterima subscriber di B (dan sebaliknya) | lulus | 0.0 s | A→B 3 ms; B→A 3 ms |
+| Berkas: unggah di A diambil di B | lulus | 0.9 s | s3 lalu postgres: 300 KB A→B, sha256 sama |
+| OAuth2: state dibuat di A, callback di B, kode ditukar di A | lulus | 0.1 s | state tidak bisa dipakai ulang |
+| Rate limit login per instance | lulus | 0.2 s | A membatasi (429) pada percobaan ke-6; B tetap melayani |
+| Cron hooks: tiap jadwal tepat sekali | lulus | 48.0 s | 2 jadwal berurutan, masing-masing tepat 1 eksekusi; dieksekusi oleh 2 instance berbeda |
 
 ### Run lokal tanpa Docker (2026-12-12)
 

@@ -1,0 +1,72 @@
+name: Release gate
+
+# Gate rilis (P3-D4): hanya untuk PR ke `main` dan tag rilis, bukan setiap PR ke develop.
+# Ambang ada di satu berkas: .github/release-gate.env. Hasil ada di $GITHUB_STEP_SUMMARY.
+# Benchmark penuh (idle 5 menit, latency, throughput) ada di workflow Benchmark (manual).
+on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.25"
+  NODE_VERSION: "22"
+
+jobs:
+  release-gate:
+    name: Release gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gate
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build admin UI (tertanam)
+        working-directory: ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:embed
+
+      # Ambang dari satu berkas; check-size.mjs membaca anggarannya dari UI_BUDGET_BYTES.
+      - name: Ukuran UI gzip
+        working-directory: ui
+        run: |
+          set -a; . ../.github/release-gate.env; set +a
+          UI_BUDGET_BYTES="$MAX_UI_GZIP_BYTES" npm run check:size
+
+      - name: Build binary linux/amd64 (scripts/build.sh)
+        run: GOOS=linux GOARCH=amd64 OUT="$RUNNER_TEMP/kancil" scripts/build.sh
+
+      - name: Binary, startup, RAM idle
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/gate?sslmode=disable
+        run: .github/scripts/release-gate.sh "$RUNNER_TEMP/kancil"

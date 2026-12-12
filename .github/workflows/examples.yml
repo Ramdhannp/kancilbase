@@ -1,0 +1,99 @@
+name: Examples
+
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - "examples/**"
+      - "sdk/**"
+      - ".github/workflows/examples.yml"
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "examples/**"
+      - "sdk/**"
+      - ".github/workflows/examples.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: examples-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  notes:
+    name: examples/notes (build + e2e, kancil sungguhan + Postgres 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: kancil
+          POSTGRES_DB: kancil_notes
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            sdk/js/package-lock.json
+            examples/notes/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build SDK (dipasang ke contoh lewat file:../../sdk/js)
+        working-directory: examples/notes
+        run: npm run setup:sdk
+
+      - name: npm ci
+        working-directory: examples/notes
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck + build
+        working-directory: examples/notes
+        run: npm run build
+
+      - name: Chromium untuk Playwright
+        working-directory: examples/notes
+        run: npx playwright install --with-deps chromium
+
+      - name: Build binary kancil (UI tertanam)
+        run: |
+          (cd ui && npm ci --no-audit --no-fund && npm run build:embed)
+          go build -o "$RUNNER_TEMP/kancil" ./cmd/kancil
+
+      - name: Jalankan migrasi contoh dan server
+        env:
+          DATABASE_URL: postgres://postgres:kancil@localhost:5432/kancil_notes?sslmode=disable
+          KANCIL_ENV: dev
+        run: |
+          "$RUNNER_TEMP/kancil" migrate up --migrations-dir examples/notes/migrations
+          nohup "$RUNNER_TEMP/kancil" serve --http 127.0.0.1:8090 --migrations-dir examples/notes/migrations \
+            --storage-dir "$RUNNER_TEMP/storage" > "$RUNNER_TEMP/kancil.log" 2>&1 &
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:8090/api/health && break; sleep 0.5; done
+
+      - name: Dev server Vite
+        working-directory: examples/notes
+        run: |
+          nohup npx vite --host 127.0.0.1 > "$RUNNER_TEMP/vite.log" 2>&1 &
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:5173/ >/dev/null && break; sleep 0.5; done
+
+      - name: E2E (peramban sungguhan)
+        working-directory: examples/notes
+        run: npm run e2e
+
+      - name: Log bila gagal
+        if: failure()
+        run: |
+          tail -n 80 "$RUNNER_TEMP/kancil.log" || true
+          tail -n 40 "$RUNNER_TEMP/vite.log" || true

@@ -15,6 +15,9 @@ backend, admin UI tersambung ke API, benchmark, JS SDK, situs dokumentasi, dan p
 
 ### Ditambahkan
 
+#### Contoh aplikasi (P3-F5)
+- `examples/notes`: aplikasi Vite + SDK `kancilbase` (login, catatan milik sendiri dengan rule `owner = @request.auth.id`, realtime, lampiran berkas), migrasi contoh, uji e2e Playwright, workflow `examples.yml`, dan GIF demo di README.
+
 #### Cakupan v0.1: inti backend
 - CLI `kancil`: `serve`, `dev`, `migrate` (`up`, `down`, `status`, `snapshot`), `superuser create`, `version`, dengan bantuan `--help` per perintah.
 - `kancil dev` menyalakan Postgres 16 lokal otomatis (diunduh sekali ke `~/.kancilbase`, data proyek di `kb_data`) bila `DATABASE_URL` kosong, menerapkan migrasi tertunda, dan mencetak alamat admin UI dan API.

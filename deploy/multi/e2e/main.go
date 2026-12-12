@@ -33,6 +33,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 const (
@@ -46,6 +48,7 @@ type cfg struct {
 	lb, a, b   string
 	dbURL      string
 	s3         bool
+	s3Admin    string
 	mockListen string
 	mockHost   string
 	skip       map[string]bool
@@ -77,6 +80,7 @@ func main() {
 	flag.StringVar(&c.lb, "lb", "", "alamat load balancer (bawaan: sama dengan -a)")
 	flag.StringVar(&c.dbURL, "db", os.Getenv("MULTI_DATABASE_URL"), "DATABASE_URL Postgres bersama (untuk cron, setelan OAuth2 tiruan)")
 	flag.BoolVar(&c.s3, "s3", false, "uji juga driver S3 (butuh MinIO yang sudah dikonfigurasi di kedua instance)")
+	flag.StringVar(&c.s3Admin, "s3-admin", "127.0.0.1:9000", "alamat MinIO dari host uji (untuk membuat bucket) bila -s3")
 	flag.StringVar(&c.mockListen, "mock-listen", "127.0.0.1:9999", "alamat server OAuth2 tiruan")
 	flag.StringVar(&c.mockHost, "mock-host", "127.0.0.1", "host server OAuth2 tiruan yang terlihat dari instance (di Docker: host.docker.internal)")
 	flag.StringVar(&skip, "skip", "", "lewati skenario, dipisah koma: lb,session,rules,realtime,files,cron,oauth,ratelimit")
@@ -538,6 +542,9 @@ func (r *runner) files(ctx context.Context) (string, error) {
 	drivers := []string{"postgres"}
 	if r.c.s3 {
 		drivers = []string{"s3", "postgres"} // bergantian
+		if err := r.ensureBucket(ctx); err != nil {
+			return "", fmt.Errorf("buat bucket MinIO: %w", err)
+		}
 	}
 	var parts []string
 	for _, drv := range drivers {
@@ -594,6 +601,19 @@ func (r *runner) files(ctx context.Context) (string, error) {
 		parts = append(parts, "s3 dilewati (-s3 tidak diisi)")
 	}
 	return strings.Join(parts, "; "), nil
+}
+
+// ensureBucket membuat bucket "kancil" di MinIO lewat minio-go (kredensial sama dengan docker-compose.yml).
+func (r *runner) ensureBucket(ctx context.Context) error {
+	cl, err := minio.New(r.c.s3Admin, &minio.Options{Creds: credentials.NewStaticV4("kancilminio", "kancilminio-secret", ""), Secure: false})
+	if err != nil {
+		return err
+	}
+	ok, err := cl.BucketExists(ctx, "kancil")
+	if err != nil || ok {
+		return err
+	}
+	return cl.MakeBucket(ctx, "kancil", minio.MakeBucketOptions{Region: "us-east-1"})
 }
 
 func (r *runner) upload(ctx context.Context, base string, data []byte) (string, error) {

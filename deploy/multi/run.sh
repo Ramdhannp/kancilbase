@@ -25,8 +25,10 @@ trap cleanup EXIT
 dc --profile tools down -v --remove-orphans >/dev/null 2>&1 || true
 dc build kancil-a
 # Postgres + MinIO dulu; instance dinaikkan SETELAH migrate bersamaan agar skenario itu murni dua proses migrate.
-dc up -d --wait postgres minio
-dc up minio-init >/dev/null
+dc up -d --wait postgres
+dc up -d minio
+for _ in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:9000/minio/health/live 2>/dev/null && break; sleep 1; done
+curl -fsS -o /dev/null http://127.0.0.1:9000/minio/health/live || { echo "MinIO tidak siap"; exit 1; }
 
 # 1. migrate up bersamaan dari dua container: keduanya sukses, file proyek dijalankan tepat sekali.
 echo "== migrate up bersamaan"
@@ -48,7 +50,7 @@ cd "$root"
 set +e
 go run ./deploy/multi/e2e -a http://127.0.0.1:8091 -b http://127.0.0.1:8092 -lb http://127.0.0.1:8080 \
   -db 'postgres://kancil:kancil-multi@127.0.0.1:55432/kancil?sslmode=disable' \
-  -mock-listen 0.0.0.0:9999 -mock-host host.docker.internal -s3 -out "$out/e2e.md"
+  -mock-listen 0.0.0.0:9999 -mock-host host.docker.internal -s3 -s3-admin 127.0.0.1:9000 -out "$out/e2e.md"
 rc=$?
 set -e
 {
